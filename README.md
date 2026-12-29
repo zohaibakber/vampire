@@ -8,7 +8,7 @@ An opinionated desktop environment for Arch Linux, built from scratch in [Blood]
 
 ## Try it in a window
 
-Use Blood 0.0.26 with Clang, Make, pkgconf and these Arch packages: `wayland`, `wayland-protocols`, `sdl3`, `sdl3_ttf`, `libxkbcommon`, `libinput`, `systemd-libs`, `pam`, `fontconfig`, `libpulse`, `libdrm`, `mesa` and `noto-fonts`. Install a terminal too, such as `foot`.
+Use Blood 0.0.26 with Clang, Make, pkgconf and these Arch packages: `wayland`, `wayland-protocols`, `sdl3`, `sdl3_ttf`, `libxkbcommon`, `libxcb`, `libinput`, `systemd-libs`, `pam`, `fontconfig`, `libpulse`, `libdrm`, `mesa` and `noto-fonts`. Install a terminal too, such as `foot`.
 
 ```sh
 make

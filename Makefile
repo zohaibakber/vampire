@@ -1,0 +1,43 @@
+PROTOCOLS := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
+GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration idle-inhibit linux-dmabuf viewporter wlr-layer-shell ext-data-control wlr-data-control,native/generated/$(p).c native/generated/$(p).h)
+
+.PHONY: build prepare check smoke
+build: prepare
+	blood build -o vampire
+
+prepare: $(GENERATED)
+
+native/generated/xwayland-shell.%: XML = $(PROTOCOLS)/staging/xwayland-shell/xwayland-shell-v1.xml
+native/generated/xdg-shell.%: XML = $(PROTOCOLS)/stable/xdg-shell/xdg-shell.xml
+native/generated/xdg-decoration.%: XML = $(PROTOCOLS)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
+
+native/generated/idle-inhibit.%: XML = $(PROTOCOLS)/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml
+
+native/generated/linux-dmabuf.%: XML = $(PROTOCOLS)/stable/linux-dmabuf/linux-dmabuf-v1.xml
+native/generated/viewporter.%: XML = $(PROTOCOLS)/stable/viewporter/viewporter.xml
+native/generated/wlr-layer-shell.%: XML = native/protocols/wlr-layer-shell-unstable-v1.xml
+
+native/generated/ext-data-control.%: XML = native/protocols/ext-data-control-v1.xml
+native/generated/wlr-data-control.%: XML = native/protocols/wlr-data-control-unstable-v1.xml
+
+native/generated/%.c:
+	mkdir -p $(@D)
+	wayland-scanner private-code $(XML) $@
+
+native/generated/%.h:
+	mkdir -p $(@D)
+	wayland-scanner server-header $(XML) $@
+
+check: prepare
+	blood check
+	blood test
+	blood lint
+
+# Each runs on its own private display, socket and bus, so they run side by side.
+SMOKE := input popup layer bus greeter job sound shot notify settings files xwayland
+.PHONY: $(SMOKE:%=smoke-%)
+smoke: build
+	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)
+
+$(SMOKE:%=smoke-%): smoke-%:
+	$(if $(wildcard tests/$*.sh),bash tests/$*.sh,python3 tests/$*.py ./vampire)

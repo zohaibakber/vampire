@@ -1,0 +1,200 @@
+namespace vampire
+
+/// A desktop the greeter can start.
+@derive(Eq, Show)
+struct Session { name: str, exec: str }
+
+/// What the lock screen and the greeter have collected so far.
+@derive(Eq, Show)
+struct Login {
+    user: str = ""
+    secret: str = ""
+    status: str = ""
+    /// Typing goes to the user name.
+    naming: bool = false
+    /// The helper checking the password. Answers from any other are stale.
+    job: u32 = 0
+    attempts: u32 = 0
+    users: Vec<str> = []
+    sessions: Vec<Session> = []
+    session: u64 = 0
+}
+
+fn Login.busy(l: Login) -> bool { l.job != 0 }
+
+fn Login.reset(mut l: Login) {
+    l.secret = ""
+    l.status = ""
+    l.job = 0
+}
+
+fn Login.edit(mut l: Login, key: i32, typed: str) {
+    if l.busy() { return }
+    let field = if l.naming { std.mem.take(mut l.user) } else { std.mem.take(mut l.secret) }
+    match key {
+        27 => field = "",
+        8 => field = drop_last(field),
+        _ => if field.len() + typed.len() <= 512 { field.push(typed) },
+    }
+    if l.naming { l.user = field } else { l.secret = field }
+    l.status = ""
+}
+
+/// Starts a helper with the password on its stdin. Never in its arguments, which others can read.
+fn Login.submit(mut l: Login, greeter: bool) needs { Jobs } {
+    if l.busy() { return }
+    if greeter && l.user.is_empty() {
+        l.naming = true
+        l.status = "Enter your user name"
+        return
+    }
+    let hint = "Press Enter again to continue without a password"
+    if l.secret.is_empty() && l.status != hint {
+        l.naming = false
+        l.status = hint
+        return
+    }
+    l.attempts += 1
+    let secret = std.mem.take(mut l.secret)
+    let argv = "/proc/self/exe\0auth\0lock\0"
+    if greeter {
+        let exec = if l.session < l.sessions.len() { l.sessions[l.session].exec.clone() } else { "vampire-session" }
+        argv = "/proc/self/exe\0auth\0greet\0${l.user}\0$exec\0"
+    }
+    if Jobs.start(l.attempts, argv, secret) {
+        l.job = l.attempts
+        l.status = "Checking…"
+    } else {
+        l.status = "Could not start the password check"
+    }
+}
+
+/// True when the helper accepted the password.
+fn Login.finish(mut l: Login, id: u32, status: i32, output: str) -> bool {
+    if id != l.job || l.job == 0 { return false }
+    l.job = 0
+    let why = output.trim()
+    l.status = if status == 0 { "" } else if !why.is_empty() { why.clone() }
+        else if status == 1 { "That did not match. Try again." }
+        else { "The password check failed. See the system log." }
+    status == 0
+}
+
+fn Login.pick_user(mut l: Login, step: u64) {
+    let n = l.users.len()
+    if n == 0 || l.busy() { return }
+    let at = l.users.find_index({ u => u == l.user }) ?? 0
+    l.user = l.users[(at + step) % n].clone()
+    l.secret = ""
+    l.status = ""
+}
+
+/// People, not services: the range useradd gives to regular accounts.
+fn parse_users(passwd: str) -> Vec<str> {
+    let users: Vec<str> = []
+    for line in passwd.lines() {
+        let f = line.split(":")
+        if f.len() < 7 { continue }
+        let id = std.num.parse_u64(f[2]) ?? 0
+        if id < 1000 || id > 60000 || f[6].ends_with("nologin") || f[6].ends_with("/false") { continue }
+        users.push(f[0].clone())
+    }
+    users
+}
+
+fn discover_sessions() -> Vec<Session> needs { std.sys.Fs } {
+    let sessions: Vec<Session> = []
+    for dir in ["/usr/local/share/wayland-sessions", "/usr/share/wayland-sessions"] {
+        for entry in std.sys.Fs.list(dir) ?? Vec.new() {
+            if !entry.name.ends_with(".desktop") { continue }
+            let text = std.sys.Fs.read_text(std.path.join(dir, entry.name)) ?? ""
+            if parse_app(text) is .Some(app) { sessions.push(Session { name: app.name.clone(), exec: app.exec.clone() }) }
+        }
+    }
+    if sessions.find_index({ s => s.name == "Vampire" }) is .None {
+        sessions.push(Session { name: "Vampire", exec: "vampire-session" })
+    }
+    sessions
+}
+
+priv const REMEMBER: str = "/var/lib/vampire/last"
+
+/// The previous user and desktop come first, so most people only type a password.
+fn Login.prepare(mut l: Login) needs { std.sys.Fs } {
+    l.users = parse_users(std.sys.Fs.read_text("/etc/passwd") ?? "")
+    l.sessions = discover_sessions()
+    let last = (std.sys.Fs.read_text(REMEMBER) ?? "").split("\n")
+    let user = last[0].clone()
+    let name = if last.len() > 1 { last[1].clone() } else { "Vampire" }
+    l.session = l.sessions.find_index({ s => s.name == name }) ?? 0
+    if !user.is_empty() { l.user = user } else if !l.users.is_empty() { l.user = l.users[0].clone() }
+    l.naming = l.user.is_empty()
+}
+
+fn Login.remember(l: Login) needs { std.sys.Fs, std.sys.Stdio } {
+    let name = if l.session < l.sessions.len() { l.sessions[l.session].name.clone() } else { "" }
+    // Losing this costs a keystroke at the next login.
+    try { std.sys.Fs.write_atomic(REMEMBER, "${l.user}\n$name\n")? } catch { e => std.sys.Stdio.eprintln("cannot remember this login: $e") }
+}
+
+priv fn json(s: str) -> str { std.json.encode(s) }
+
+priv fn field(reply: str, name: str) -> str {
+    let v = try { std.json.Value.parse(reply)? } catch { std.json.Bad { .. } => return "" }
+    if v.get_view(name) is .Some(f) { f.as_str() ?? "" } else { "" }
+}
+
+/// `vampire auth lock` and `vampire auth greet USER COMMAND`, with the password on stdin.
+/// Prints why it refused. Exits with 0 accepted, 1 refused, 2 broken.
+fn authenticate(args: Vec<str>) -> u8 needs { Auth, std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Stdio.read_all_bytes(4096) ?? std.bytes.Bytes.new()
+    let password = std.text.from_utf8_lossy(bytes)
+    if args.len() == 2 && args[1] == "lock" {
+        let status = Auth.check("$password\0")
+        if status == 2 { std.sys.Stdio.write_out("The system could not check passwords. See the system log.\n")? }
+        return status.to_u8()
+    }
+    if args.len() != 4 || args[1] != "greet" { return 2 }
+    let (status, why) = greet(args[2], args[3], password)
+    if status != 0 { std.sys.Stdio.write_out("$why\n")? }
+    status
+}
+
+priv fn greet(user: str, command: str, password: str) -> (u8, str) needs { Auth } {
+    let reply = ask("{\"type\":\"create_session\",\"username\":${json(user)}}")
+    let used = false
+    // PAM may send notices before and after the password. Eight rounds is far more than any needs.
+    for _ in 0..8 {
+        match field(reply, "type") {
+            "success" => {
+                // greetd joins cmd with spaces and runs it through sh after the profile.
+                let cmd = json(command)
+                let started = ask("{\"type\":\"start_session\",\"cmd\":[$cmd],\"env\":[]}")
+                if field(started, "type") == "success" { return (0, "") }
+                return (2, "Could not start that desktop")
+            },
+            "auth_message" => {
+                let kind = field(reply, "auth_message_type")
+                if kind == "secret" && !used {
+                    used = true
+                    reply = ask("{\"type\":\"post_auth_message_response\",\"response\":${json(password)}}")
+                } else if kind == "info" || kind == "error" {
+                    reply = ask("{\"type\":\"post_auth_message_response\"}")
+                } else {
+                    let _ = ask("{\"type\":\"cancel_session\"}")
+                    return (2, "This account needs more than a password")
+                }
+            },
+            "error" => {
+                let refused = field(reply, "error_type") == "auth_error"
+                let _ = ask("{\"type\":\"cancel_session\"}")
+                return if refused { (1, "That did not match. Try again.") } else { (2, "The login service refused the request") }
+            },
+            _ => return (2, "The login service is not answering"),
+        }
+    }
+    let _ = ask("{\"type\":\"cancel_session\"}")
+    (2, "The login service asked too many questions")
+}
+
+priv fn ask(request: str) -> str needs { Auth } { Auth.greetd(request).to_str() ?? "" }

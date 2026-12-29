@@ -1,0 +1,473 @@
+namespace vampire
+
+@derive(Copy, Eq, Show)
+struct Theme {
+    background: u32 = 0x110F15
+    surface: u32 = 0x18151F
+    raised: u32 = 0x231F29
+    line: u32 = 0x39333F
+    text: u32 = 0xF6EEF0
+    muted: u32 = 0xB3A5AF
+    accent: u32 = 0xFF617B
+}
+
+/// The accent laid over the background, for selections and active title bars.
+fn Theme.tint(t: Theme, strength: u32) -> u32 { blend(t.background, t.accent, strength) }
+
+const SHIFT: i32 = 1
+const CTRL: i32 = 2
+const ALT: i32 = 4
+const SUPER: i32 = 8
+
+const KEY_BACKSPACE: i32 = 8
+const KEY_TAB: i32 = 9
+const KEY_RETURN: i32 = 13
+const KEY_ESCAPE: i32 = 27
+const KEY_SPACE: i32 = 32
+const KEY_DELETE: i32 = 127
+const KEY_PRINT: i32 = 0x40000046
+const KEY_HOME: i32 = 0x4000004A
+const KEY_PAGE_UP: i32 = 0x4000004B
+const KEY_END: i32 = 0x4000004D
+const KEY_PAGE_DOWN: i32 = 0x4000004E
+const KEY_ARROW_RIGHT: i32 = 0x4000004F
+const KEY_ARROW_LEFT: i32 = 0x40000050
+const KEY_ARROW_DOWN: i32 = 0x40000051
+const KEY_ARROW_UP: i32 = 0x40000052
+const KEY_F1: i32 = 0x4000003A
+const KEY_F2: i32 = 0x4000003B
+const KEY_F3: i32 = 0x4000003C
+const KEY_F12: i32 = 0x40000045
+
+/// Built-in commands: (label, command). The first BUILTINS_COUNT appear in the app launcher.
+const BUILTINS_COUNT: u64 = 17
+const COMMANDS: [(str, str); 33] = [
+    ("Files", "files"), ("Settings", "settings"),
+    ("Terminal", "terminal"), ("Screenshot", "screenshot"), ("Calculator", "calculator"), ("System monitor", "monitor"),
+    ("Lock", "lock"), ("Sleep", "sleep"), ("Log out", "logout"),
+    ("Restart", "restart"), ("Shut down", "shutdown"),
+    ("Network", "network"), ("Bluetooth", "bluetooth"), ("Sound", "sound"),
+    ("Notifications", "notifications"), ("Do not disturb", "quiet"), ("Reload settings", "reload"),
+    ("App launcher", "apps"), ("Power menu", "power"),
+    ("Screenshot screen", "screenshot screen"), ("Screenshot window", "screenshot window"),
+    ("Focus next window", "focus next"), ("Maximize window", "maximize"), ("Close window", "close"),
+    ("Volume up", "volume up"), ("Volume down", "volume down"),
+    ("Mute audio", "volume mute"), ("Mute microphone", "volume mic"),
+    ("Brightness up", "brightness up"), ("Brightness down", "brightness down"),
+    ("Play or pause media", "media play"), ("Next track", "media next"), ("Previous track", "media previous"),
+]
+
+const KEY_NAMES: [(str, i32); 25] = [
+    ("Plus", '+'), ("Return", KEY_RETURN), ("Escape", KEY_ESCAPE), ("Tab", KEY_TAB),
+    ("Space", KEY_SPACE), ("Backspace", KEY_BACKSPACE), ("Delete", KEY_DELETE),
+    ("Print", KEY_PRINT), ("Home", KEY_HOME), ("PageUp", KEY_PAGE_UP),
+    ("End", KEY_END), ("PageDown", KEY_PAGE_DOWN), ("Right", KEY_ARROW_RIGHT),
+    ("Left", KEY_ARROW_LEFT), ("Down", KEY_ARROW_DOWN), ("Up", KEY_ARROW_UP),
+    ("Mute", 0x4000007F), ("VolumeUp", 0x40000080), ("VolumeDown", 0x40000081),
+    ("MicMute", 0x1008FFB2), ("BrightnessUp", 0x1008FF02), ("BrightnessDown", 0x1008FF03),
+    ("NextTrack", 0x4000010B), ("PreviousTrack", 0x4000010C), ("PlayPause", 0x4000010F),
+]
+
+/// chord is what hints show, such as "Alt+Return".
+@derive(Eq, Show)
+struct Bind { mods: i32, key: i32, chord: str, action: Action }
+
+@derive(Eq, Show)
+struct Config {
+    /// The modifier that "Mod" stands for in key bindings.
+    main: i32 = ALT
+    theme: Theme = Theme {}
+    font: str = "sans-serif"
+    font_size: i32 = 14
+    workspaces: u64 = 4
+    gap: i32 = 5
+    /// Width of the first window, in percent.
+    split: i32 = 50
+    /// The top bar. Hide it to run a layer-shell panel of your own.
+    bar: bool = true
+    clock_24h: bool = true
+    hints: bool = true
+    /// A PNG or BMP path, "night" for the built-in scene, or "none".
+    wallpaper: str = "night"
+    layout: str = ""
+    variant: str = ""
+    options: str = ""
+    repeat_rate: i32 = 25
+    repeat_delay: i32 = 600
+    /// A command, or "builtin". Switchblade falls back to builtin when it is not installed.
+    launcher: str = "switchblade"
+    /// Empty picks the first installed terminal.
+    terminal: str = ""
+    /// Where screenshots go. Empty is Screenshots in the pictures folder.
+    shots: str = ""
+    /// Minutes without input. 0 never locks.
+    lock_after: i32 = 0
+    autostart: Vec<str> = []
+    binds: Vec<Bind> = []
+    /// Command lines that Action.Run refers to by index.
+    commands: Vec<str> = []
+}
+
+/// Bind the defaults for a main modifier. Nested in another desktop, Super belongs to the host.
+fn Config.default(main: i32) -> Config {
+    let c = Config { main }
+    let keys = [
+        ("Mod+Space", "apps"), ("F2", "apps"), ("F3", "power"),
+        ("Mod+Return", "terminal"), ("Mod+E", "files"), ("Mod+I", "settings"), ("Mod+C", "calculator"), ("Mod+M", "monitor"),
+        ("Mod+N", "network"), ("Mod+B", "bluetooth"), ("Mod+A", "notifications"),
+        ("PlayPause", "media play"), ("NextTrack", "media next"), ("PreviousTrack", "media previous"),
+        ("Print", "screenshot"), ("Shift+Print", "screenshot screen"), ("Mod+Print", "screenshot window"),
+        ("Mod+J", "focus next"), ("Mod+F", "maximize"), ("Mod+Q", "close"), ("Mod+L", "lock"),
+        ("VolumeUp", "volume up"), ("VolumeDown", "volume down"), ("Mute", "volume mute"),
+        ("MicMute", "volume mic"), ("BrightnessUp", "brightness up"), ("BrightnessDown", "brightness down"),
+    ]
+    for pair in keys { let _ = c.bind(pair.0, pair.1) }
+    for i in 1..=9u64 {
+        let _ = c.bind("Mod+$i", "workspace $i")
+        let _ = c.bind("Mod+Shift+$i", "send $i")
+    }
+    c
+}
+
+/// The last binding for a chord wins, so a config file overrides the defaults.
+fn Config.bind(mut c: Config, chord: str, command: str) -> bool {
+    let .Some(k) = parse_chord(c.main, chord) else { return false }
+    let .Some(action) = c.action(command) else { return false }
+    for i in 0..c.binds.len() {
+        if c.binds[i].mods == k.0 && c.binds[i].key == k.1 {
+            c.binds[i].action = action
+            c.binds[i].chord = c.shown(chord)
+            return true
+        }
+    }
+    let shown = c.shown(chord)
+    c.binds.push(Bind { mods: k.0, key: k.1, chord: shown, action })
+    true
+}
+
+priv fn Config.shown(c: Config, chord: str) -> str {
+    let name = if c.main == SUPER { "Super" } else if c.main == CTRL { "Ctrl" } else { "Alt" }
+    chord.replace("Mod", name).replace("mod", name)
+}
+
+/// The chord that runs an action, or "" when nothing does.
+fn Config.chord(c: Config, action: Action) -> str {
+    for b in c.binds { if b.action == action { return b.chord.clone() } }
+    ""
+}
+
+fn Config.lookup(c: Config, mods: i32, key: i32) -> Action {
+    for b in c.binds { if b.mods == mods && b.key == key { return b.action } }
+    .Ignore
+}
+
+/// The one command language: key bindings, `vampire ctl` and launcher extensions all use it.
+fn Config.action(mut c: Config, command: str) -> Option<Action> {
+    let words = command.trim().splitn(" ", 2)
+    let rest = if words.len() > 1 { words[1].trim() } else { "" }
+    if words[0] == "run" {
+        if rest.is_empty() { return .None }
+        if c.commands.find_index({ known => known == rest }) is .Some(slot) { return .Some(.Run { slot }) }
+        c.commands.push(rest.clone())
+        return .Some(.Run { slot: c.commands.len() - 1 })
+    }
+    parse_action(command)
+}
+
+/// Every action but "run", which needs somewhere to keep its command.
+fn parse_action(command: str) -> Option<Action> {
+    let words = command.trim().splitn(" ", 2)
+    let rest = if words.len() > 1 { words[1].trim() } else { "" }
+    if words[0] == "workspace" || words[0] == "send" {
+        let n = std.num.parse_u64(rest) ?? 0
+        if n == 0 || n > MAX_DESKS { return .None }
+        return .Some(.Select { desk: n - 1, send: words[0] == "send" })
+    }
+    if words[0] == "screenshot" {
+        return match rest {
+            "" => .Some(.Shoot { shot: .Area }),
+            "window" => .Some(.Shoot { shot: .Window }),
+            "screen" => .Some(.Shoot { shot: .Screen }),
+            _ => .None,
+        }
+    }
+    if words[0] == "focus" { return if rest == "next" { .Some(.Cycle) } else { .None } }
+    if words[0] == "volume" {
+        return match rest {
+            "up" => .Some(.Volume { delta: VOLUME_STEP }),
+            "down" => .Some(.Volume { delta: -VOLUME_STEP }),
+            "mute" => .Some(.Mute),
+            "mic" => .Some(.MicMute),
+            _ => .None,
+        }
+    }
+    if words[0] == "brightness" {
+        return match rest {
+            "up" => .Some(.Brightness { delta: BRIGHTNESS_STEP }),
+            "down" => .Some(.Brightness { delta: -BRIGHTNESS_STEP }),
+            _ => .None,
+        }
+    }
+    if words[0] == "media" {
+        return match rest {
+            "play" => .Some(.Media { cmd: .Play }),
+            "next" => .Some(.Media { cmd: .Next }),
+            "previous" => .Some(.Media { cmd: .Previous }),
+            _ => .None,
+        }
+    }
+    if !rest.is_empty() { return .None }
+    let action: Action = match words[0] {
+        "none" => .Ignore,
+        "apps" => .Show { overlay: .Apps },
+        "power" => .Show { overlay: .Power },
+        "network" => .Show { overlay: .Network },
+        "bluetooth" => .Show { overlay: .Bluetooth },
+        "notifications" => .Show { overlay: .Notices },
+        "quiet" => .Quiet,
+        "sound" => .Show { overlay: .Sound },
+        "files" => .Start { app: .Files },
+        "settings" => .Start { app: .Settings },
+        "terminal" => .Terminal,
+        "calculator" => .Calculate,
+        "monitor" => .Monitor,
+        "maximize" => .Zoom,
+        "close" => .Close,
+        "lock" => .Power { act: .Lock },
+        "sleep" => .Power { act: .Sleep },
+        "logout" => .Power { act: .Logout },
+        "restart" => .Power { act: .Restart },
+        "shutdown" => .Power { act: .Shutdown },
+        "reload" => .Reload,
+        _ => return .None,
+    }
+    .Some(action)
+}
+
+/// "Mod+Shift+Return" as modifier bits and an SDL keycode.
+priv fn parse_chord(main: i32, chord: str) -> Option<(i32, i32)> {
+    let mods = 0i32
+    let key = 0i32
+    for part in chord.split("+") {
+        if key != 0 { return .None }
+        match std.text.lower(part.trim()) {
+            "mod" => mods |= main,
+            "shift" => mods |= SHIFT,
+            "ctrl" => mods |= CTRL,
+            "alt" => mods |= ALT,
+            "super" => mods |= SUPER,
+            name => {
+                key = keycode(name)
+                if key == 0 { return .None }
+            },
+        }
+    }
+    if key == 0 { .None } else { .Some((mods, key)) }
+}
+
+/// Symbols the grammar uses itself have names. Other letters, such as "ä", stand for themselves.
+fn keycode(name: str) -> i32 {
+    if name.len() == 1 && name.byte(0) > 32 && name.byte(0) < 127 { return name.byte(0).to_i32() }
+    if name.starts_with("f") {
+        let n = std.num.parse_u64(name.strip_prefix("f") ?? "") ?? 0
+        if n >= 1 && n <= 12 { return KEY_F1 - 1 + n.to_i32() }
+    }
+    let letters: Vec<i32> = []
+    for letter in name.chars() { letters.push(letter.to_i32()) }
+    if letters.len() == 1 { return letters[0] }
+    if name == "enter" { return KEY_RETURN }
+    for entry in KEY_NAMES {
+        if std.text.lower(entry.0) == name { return entry.1 }
+    }
+    0
+}
+
+/// Inverse of `keycode`: formats an SDL keycode back into the grammar name.
+fn key_name(key: i32) -> Option<str> {
+    if key >= KEY_F1 && key <= KEY_F12 { return .Some("F${key - KEY_F1 + 1}") }
+    for entry in KEY_NAMES {
+        if entry.1 == key { return .Some(entry.0.clone()) }
+    }
+    if key > 32 && key < 127 {
+        let ch = if key >= 'a' && key <= 'z' { (key - 32).to_u8() } else { key.to_u8() }
+        let s = ""
+        s.push_byte(ch & 127)
+        return .Some(s)
+    }
+    if key > 127 && key < 0x110000 {
+        let out = std.text.Builder.new()
+        out.push_scalar(key.to_u32())
+        return .Some(out.finish())
+    }
+    .None
+}
+
+struct Loaded {
+    explicit_size: bool = false
+    config: Config
+    /// One line per rejected setting. Those settings keep their defaults.
+    problems: Vec<str> = []
+}
+
+priv fn whole(mut l: Loaded, v: toml.Value, name: str, low: i64, high: i64, fallback: i32) -> i32 {
+    if v is .Int { v: n } { if n >= low && n <= high { return n.to_i32() } }
+    l.problems.push("$name must be a whole number from $low to $high")
+    fallback
+}
+
+priv fn quoted(mut l: Loaded, v: toml.Value, name: str, fallback: str) -> str {
+    if v is .Str { v: s } { return s.clone() }
+    l.problems.push("$name must be text in quotes")
+    fallback.clone()
+}
+
+priv fn flag(mut l: Loaded, v: toml.Value, name: str, fallback: bool) -> bool {
+    if v is .Bool { v: b } { return b }
+    l.problems.push("$name must be true or false")
+    fallback
+}
+
+priv fn color(mut l: Loaded, v: toml.Value, name: str, fallback: u32) -> u32 {
+    if v is .Str { v: s } {
+        if s.len() == 7 && s.starts_with("#") {
+            let n = std.num.parse_u64_radix(s.strip_prefix("#") ?? "", 16) ?? std.u64.MAX
+            if n <= 0xFFFFFF { return n.to_u32() }
+        }
+    }
+    l.problems.push("$name must look like \"#ff617b\"")
+    fallback
+}
+
+/// Settings from one file, with its path for messages.
+struct Layer { path: str, doc: toml.Value }
+
+/// Later layers win, one setting at a time. A bad setting leaves the earlier value.
+fn merge(layers: Vec<Layer>, main: i32) -> Loaded {
+    let mod_key = main
+    for layer in layers {
+        let .Some(keyboard) = layer.doc.get_table("keyboard") else { continue }
+        if keyboard.get_str("mod") is .Some(name) {
+            mod_key = match std.text.lower(name) { "super" => SUPER, "alt" => ALT, "ctrl" => CTRL, _ => mod_key }
+        }
+    }
+    let l = Loaded { config: Config.default(mod_key) }
+    for layer in layers {
+        let known = l.problems.len()
+        l.apply(layer.doc)
+        for n in known..l.problems.len() { l.problems[n] = "${layer.path}: ${l.problems[n]}" }
+    }
+    l
+}
+
+priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
+    let d = l.config.clone()
+    let .Table { entries: sections } = doc else { return }
+    for section in sections {
+        let .Table { entries } = section.value else {
+            l.problems.push("unknown setting ${section.key}")
+            continue
+        }
+        for e in entries {
+            let name = "${section.key}.${e.key}"
+            let v = e.value
+            match name {
+                "session.autostart" => {
+                    if v is .Array { items } {
+                        let known = l.problems.len()
+                        let commands: Vec<str> = []
+                        for item in items { commands.push(quoted(mut l, item, name, "")) }
+                        if l.problems.len() == known { l.config.autostart = commands }
+                    } else { l.problems.push("$name must be a list of commands") }
+                },
+                "theme.background" => l.config.theme.background = color(mut l, v, name, d.theme.background),
+                "theme.surface" => l.config.theme.surface = color(mut l, v, name, d.theme.surface),
+                "theme.raised" => l.config.theme.raised = color(mut l, v, name, d.theme.raised),
+                "theme.line" => l.config.theme.line = color(mut l, v, name, d.theme.line),
+                "theme.text" => l.config.theme.text = color(mut l, v, name, d.theme.text),
+                "theme.muted" => l.config.theme.muted = color(mut l, v, name, d.theme.muted),
+                "theme.accent" => l.config.theme.accent = color(mut l, v, name, d.theme.accent),
+                "theme.font" => l.config.font = quoted(mut l, v, name, d.font),
+                "theme.font_size" => {
+                    l.config.font_size = whole(mut l, v, name, 8, 32, d.font_size)
+                    l.explicit_size = true
+                },
+                "theme.wallpaper" => l.config.wallpaper = quoted(mut l, v, name, d.wallpaper),
+                "layout.workspaces" => l.config.workspaces = whole(mut l, v, name, 1, MAX_DESKS.to_i64(), d.workspaces.to_i32()).to_u64(),
+                "layout.gap" => l.config.gap = whole(mut l, v, name, 0, 64, d.gap),
+                "layout.split_percent" => l.config.split = whole(mut l, v, name, 20, 80, d.split),
+                "panel.show" => l.config.bar = flag(mut l, v, name, d.bar),
+                "panel.clock_24h" => l.config.clock_24h = flag(mut l, v, name, d.clock_24h),
+                "panel.hints" => l.config.hints = flag(mut l, v, name, d.hints),
+                "keyboard.mod" => {
+                    let chosen = std.text.lower(quoted(mut l, v, name, "alt"))
+                    if chosen != "alt" && chosen != "super" && chosen != "ctrl" {
+                        l.problems.push("$name must be \"Super\", \"Alt\" or \"Ctrl\"")
+                    }
+                },
+                "keyboard.layout" => l.config.layout = quoted(mut l, v, name, d.layout),
+                "keyboard.variant" => l.config.variant = quoted(mut l, v, name, d.variant),
+                "keyboard.options" => l.config.options = quoted(mut l, v, name, d.options),
+                "keyboard.repeat_rate" => l.config.repeat_rate = whole(mut l, v, name, 0, 100, d.repeat_rate),
+                "keyboard.repeat_delay" => l.config.repeat_delay = whole(mut l, v, name, 100, 2000, d.repeat_delay),
+                "apps.launcher" => l.config.launcher = quoted(mut l, v, name, d.launcher),
+                "apps.terminal" => l.config.terminal = quoted(mut l, v, name, d.terminal),
+                "screenshot.folder" => l.config.shots = quoted(mut l, v, name, d.shots),
+                "lock.after_minutes" => l.config.lock_after = whole(mut l, v, name, 0, 1440, d.lock_after),
+                _ => {
+                    if section.key != "keys" {
+                        l.problems.push("unknown setting $name")
+                        continue
+                    }
+                    let .Str { v: command } = v else {
+                        l.problems.push("$name must be text in quotes")
+                        continue
+                    }
+                    if !l.config.bind(e.key, command) {
+                        l.problems.push("cannot bind \"${e.key}\" to \"$command\"")
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// The first of names found in PATH, or "".
+fn find_program(names: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
+    let dirs = (std.sys.Env.var("PATH") ?? "/usr/bin").split(":")
+    for name in names {
+        for dir in dirs {
+            if !dir.is_empty() && (std.sys.Fs.exists("$dir/$name") ?? false) { return name.clone() }
+        }
+    }
+    ""
+}
+
+/// Changes whenever the file is edited, replaced, created or removed.
+fn config_stamp(paths: Vec<str>) -> str needs { std.sys.Fs } {
+    let stamp = ""
+    for path in paths { stamp.push(file_stamp(path)) }
+    stamp
+}
+
+priv fn file_stamp(path: str) -> str needs { std.sys.Fs } {
+    // The target's times matter: people keep their settings behind symbolic links.
+    try {
+        let real = std.sys.Fs.resolve(path)?
+        let s = std.sys.Fs.stat(real)?
+        "$real ${s.modified} ${s.changed} ${s.len}\n"
+    } catch { std.sys.IoError { .. } => "$path unreadable" }
+}
+
+/// Every settings file there is, weakest first: the system's, then the user's.
+fn config_paths() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
+    let system = std.sys.Env.var_non_empty("XDG_CONFIG_DIRS") ?? "/etc/xdg"
+    let dirs: Vec<str> = [home]
+    for dir in system.split(":") { dirs.push(dir.clone()) }
+    let paths: Vec<str> = []
+    for i in 0..dirs.len() {
+        let path = "${dirs[dirs.len() - 1 - i]}/vampire/vampire.toml"
+        if std.sys.Fs.exists(path) ?? false { paths.push(path) }
+    }
+    paths
+}

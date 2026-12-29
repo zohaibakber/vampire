@@ -1,0 +1,201 @@
+namespace vampire
+
+priv fn nm_fixture_main() -> str {
+    "{\"path\":\"\",\"member\":\"\",\"body\":[{\"/org/freedesktop/NetworkManager\":{\"org.freedesktop.NetworkManager\":{\"WirelessEnabled\":true,\"WirelessHardwareEnabled\":true}},\"/org/freedesktop/NetworkManager/Devices/1\":{\"org.freedesktop.NetworkManager.Device\":{\"DeviceType\":1,\"State\":30,\"Interface\":\"eth0\",\"ActiveConnection\":\"/\"}},\"/org/freedesktop/NetworkManager/Devices/2\":{\"org.freedesktop.NetworkManager.Device\":{\"DeviceType\":2,\"State\":100,\"Interface\":\"wlan0\",\"ActiveConnection\":\"/org/freedesktop/NetworkManager/ActiveConnection/1\"},\"org.freedesktop.NetworkManager.Device.Wireless\":{\"ActiveAccessPoint\":\"/org/freedesktop/NetworkManager/AccessPoint/1\",\"AccessPoints\":[\"/org/freedesktop/NetworkManager/AccessPoint/1\",\"/org/freedesktop/NetworkManager/AccessPoint/2\",\"/org/freedesktop/NetworkManager/AccessPoint/3\",\"/org/freedesktop/NetworkManager/AccessPoint/4\",\"/org/freedesktop/NetworkManager/AccessPoint/5\",\"/org/freedesktop/NetworkManager/AccessPoint/6\",\"/org/freedesktop/NetworkManager/AccessPoint/7\"]}},\"/org/freedesktop/NetworkManager/AccessPoint/1\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[72,111,109,101,78,101,116],\"Strength\":70,\"Flags\":1,\"WpaFlags\":256,\"RsnFlags\":256}},\"/org/freedesktop/NetworkManager/AccessPoint/2\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[72,111,109,101,78,101,116],\"Strength\":92,\"Flags\":1,\"WpaFlags\":256,\"RsnFlags\":256}},\"/org/freedesktop/NetworkManager/AccessPoint/3\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[67,97,102,101,71,117,101,115,116],\"Strength\":55,\"Flags\":0,\"WpaFlags\":0,\"RsnFlags\":0}},\"/org/freedesktop/NetworkManager/AccessPoint/4\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[79,102,102,105,99,101,69,65,80],\"Strength\":80,\"Flags\":1,\"WpaFlags\":0,\"RsnFlags\":512}},\"/org/freedesktop/NetworkManager/AccessPoint/5\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[78,101,119,83,65,69],\"Strength\":65,\"Flags\":1,\"WpaFlags\":0,\"RsnFlags\":1024}},\"/org/freedesktop/NetworkManager/AccessPoint/6\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[],\"Strength\":88,\"Flags\":1,\"WpaFlags\":0,\"RsnFlags\":256}},\"/org/freedesktop/NetworkManager/AccessPoint/7\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[75,110,111,119,110,78,101,116],\"Strength\":60,\"Flags\":1,\"WpaFlags\":0,\"RsnFlags\":256}},\"/org/freedesktop/NetworkManager/Settings/1\":{\"org.freedesktop.NetworkManager.Settings.Connection\":{}},\"/org/freedesktop/NetworkManager/Settings/2\":{\"org.freedesktop.NetworkManager.Settings.Connection\":{}},\"/org/freedesktop/NetworkManager/ActiveConnection/1\":{\"org.freedesktop.NetworkManager.Connection.Active\":{\"Connection\":\"/org/freedesktop/NetworkManager/Settings/1\",\"SpecificObject\":\"/org/freedesktop/NetworkManager/AccessPoint/1\",\"Id\":\"HomeNet\",\"Type\":\"802-11-wireless\",\"State\":2}}}]}"
+}
+
+priv fn settings_reply(id: str, ssid_bytes: str, key_mgmt: str) -> str {
+    if key_mgmt.is_empty() {
+        "{\"path\":\"\",\"member\":\"\",\"body\":[{\"connection\":{\"id\":\"$id\",\"type\":\"802-11-wireless\"},\"802-11-wireless\":{\"ssid\":[$ssid_bytes]}}]}"
+    } else {
+        "{\"path\":\"\",\"member\":\"\",\"body\":[{\"connection\":{\"id\":\"$id\",\"type\":\"802-11-wireless\"},\"802-11-wireless\":{\"ssid\":[$ssid_bytes]},\"802-11-wireless-security\":{\"key-mgmt\":\"$key_mgmt\"}}]}"
+    }
+}
+
+const HOME_NET: str = "72,111,109,101,78,101,116"
+const KNOWN_NET: str = "75,110,111,119,110,78,101,116"
+const WIFI_DEV: str = "/org/freedesktop/NetworkManager/Devices/2"
+
+/// Answers the newest call of `method` on `path`, whatever id it went out under.
+priv fn net_answer(mut n: Network, mut ops: Vec<BusOp>, path: str, method: str, ok: bool, text: str) -> bool {
+    let id = bus_call_id(ops, path, method)
+    n.step_event(id, ok, text, mut ops)
+}
+
+priv fn net_read(mut n: Network, mut ops: Vec<BusOp>, objects: str) -> bool {
+    net_answer(mut n, mut ops, NM_OM_PATH, "GetManagedObjects", true, objects)
+}
+
+/// A started service that has read the main fixture and both saved profiles.
+priv fn net_loaded(mut ops: Vec<BusOp>) -> Network {
+    let n = Network {}
+    n.step_start(mut ops)
+    assert net_read(mut n, mut ops, nm_fixture_main())
+    assert net_answer(mut n, mut ops, "$NM_PATH/Settings/1", "GetSettings", true, settings_reply("HomeNet", HOME_NET, "wpa-psk"))
+    assert net_answer(mut n, mut ops, "$NM_PATH/Settings/2", "GetSettings", true, settings_reply("KnownNet", KNOWN_NET, "wpa-psk"))
+    ops.clear()
+    n
+}
+
+priv fn net_row(n: Network, title: str) -> u64 {
+    let found = n.rows().find_index({ r => r.title == title })
+    assert found is .Some(_)
+    found ?? 0
+}
+
+/// The Wi-Fi device goes from (new, old, reason).
+priv fn net_device_signal(mut n: Network, mut ops: Vec<BusOp>, body: str) -> bool {
+    n.step_event(NET_SIG_DEV_STATE, true, bus_message(WIFI_DEV, "StateChanged", body), mut ops)
+}
+
+priv fn net_owner(mut n: Network, mut ops: Vec<BusOp>, old: str, new: str) -> bool {
+    let body = "\"$NM_SERVICE\",\"$old\",\"$new\""
+    n.step_event(NET_SIG_OWNER, true, bus_message("/org/freedesktop/DBus", "NameOwnerChanged", body), mut ops)
+}
+
+/// NetworkManager's answer to AddAndActivateConnection.
+priv fn net_added(mut n: Network, mut ops: Vec<BusOp>) {
+    let body = "\"$NM_PATH/Settings/99\",\"$NM_PATH/ActiveConnection/99\""
+    assert net_answer(mut n, mut ops, NM_PATH, "AddAndActivateConnection", true, bus_reply(body))
+}
+
+test "network absent service and absent hardware report empty summary" {
+    let n = Network {}
+    let ops: Vec<BusOp> = []
+    n.step_start(mut ops)
+    assert bus_count(ops, "GetManagedObjects") == 1
+    assert net_answer(mut n, mut ops, NM_OM_PATH, "GetManagedObjects", false, "ServiceUnknown")
+    assert n.summary() == ""
+    assert n.rows()[0].detail == "NetworkManager unavailable"
+
+    let no_hw = bus_reply("{\"$NM_PATH\":{\"$NM_IFACE\":{\"WirelessEnabled\":false,\"WirelessHardwareEnabled\":true}}}")
+    assert net_read(mut n, mut ops, no_hw)
+    assert n.summary() == ""
+    assert n.rows()[0].detail == "No Wi-Fi adapter"
+}
+
+test "network merges duplicate APs, hides unnamed, sorts connected then known then others" {
+    let ops: Vec<BusOp> = []
+    let n = net_loaded(mut ops)
+    assert n.summary() == "HomeNet"
+    let rows = n.rows()
+    // Radio, HomeNet (two access points, strongest 92, connected), KnownNet (saved),
+    // then OfficeEAP (80), NewSAE (65), CafeGuest (55). The hidden AP is skipped.
+    assert rows.len() == 6
+    assert rows[0].title == "Wi-Fi" && rows[0].on
+    assert rows[1].title == "HomeNet" && rows[1].on && rows[1].level == 92
+    assert rows[2].title == "KnownNet" && !rows[2].on && rows[2].detail == "Saved · WPA2"
+    assert rows[3].title == "OfficeEAP" && rows[3].detail == "Enterprise (unsupported)"
+    assert rows[4].title == "NewSAE" && rows[4].detail == "WPA3"
+    assert rows[5].title == "CafeGuest" && rows[5].detail == "Open"
+}
+
+test "network ethernet-only and rfkill blocked states" {
+    let n = Network {}
+    let ops: Vec<BusOp> = []
+    n.step_start(mut ops)
+    let eth = "{\"path\":\"\",\"member\":\"\",\"body\":[{\"/org/freedesktop/NetworkManager\":{\"org.freedesktop.NetworkManager\":{\"WirelessEnabled\":true,\"WirelessHardwareEnabled\":true}},\"/org/freedesktop/NetworkManager/Devices/1\":{\"org.freedesktop.NetworkManager.Device\":{\"DeviceType\":1,\"State\":100,\"Interface\":\"en0\",\"ActiveConnection\":\"/ac/1\"}}}]}"
+    assert net_read(mut n, mut ops, eth)
+    assert n.summary() == "Ethernet"
+    assert n.rows()[1].title == "Ethernet (en0)"
+    n.step_choose(1, mut ops)
+    assert bus_ops_text(ops).contains("DeactivateConnection|o|/ac/1")
+
+    let blocked = "{\"path\":\"\",\"member\":\"\",\"body\":[{\"/org/freedesktop/NetworkManager\":{\"org.freedesktop.NetworkManager\":{\"WirelessEnabled\":false,\"WirelessHardwareEnabled\":false}},\"/org/freedesktop/NetworkManager/Devices/2\":{\"org.freedesktop.NetworkManager.Device\":{\"DeviceType\":2,\"State\":20,\"Interface\":\"wl0\",\"ActiveConnection\":\"/\"}}}]}"
+    assert net_read(mut n, mut ops, blocked)
+    assert n.summary() == "Offline"
+    assert n.rows()[0].detail == "Blocked by switch"
+}
+
+test "network enterprise is refused and never prompts" {
+    let ops: Vec<BusOp> = []
+    let n = net_loaded(mut ops)
+    n.step_choose(net_row(n, "OfficeEAP"), mut ops)
+    assert n.prompt() == .None
+    assert n.take_error().contains("Enterprise")
+    assert n.take_error() == ""
+    assert ops.is_empty()
+}
+
+test "network wrong password deletes broken profile and re-prompts" {
+    let ops: Vec<BusOp> = []
+    let n = net_loaded(mut ops)
+
+    n.step_choose(net_row(n, "NewSAE"), mut ops)
+    assert n.prompt() is .Some(p) && p.secret && p.entry && p.title == "NewSAE"
+
+    // Short password rejected locally without sending a bus call.
+    n.step_respond(true, "abc", mut ops)
+    assert n.prompt() is .Some(_)
+    assert ops.is_empty()
+
+    // Valid-length wrong password sends AddAndActivateConnection.
+    n.step_respond(true, "wrongpass1", mut ops)
+    assert n.prompt() == .None
+    assert bus_ops_text(ops).contains("|sae|psk|s|wrongpass1|")
+
+    // NM replies with the new connection and active connection paths.
+    net_added(mut n, mut ops)
+    ops.clear()
+
+    // Device fails with NO_SECRETS (7).
+    assert net_device_signal(mut n, mut ops, "120,60,7")
+    assert bus_ops_text(ops).contains("/org/freedesktop/NetworkManager/Settings/99|org.freedesktop.NetworkManager.Settings.Connection|Delete|")
+    assert n.take_error() == "Wrong password"
+    assert n.prompt() is .Some(again) && again.detail.contains("Wrong password")
+}
+
+test "network coalesces signal bursts to one in flight and one queued" {
+    let n = Network {}
+    let ops: Vec<BusOp> = []
+    n.step_start(mut ops)
+    assert bus_count(ops, "GetManagedObjects") == 1
+    // 5 signals while the first read is in flight send 0 extra reads.
+    for _ in 0..5 {
+        let _ = n.step_event(NET_SIG_PROPS, true, bus_message("/", "PropertiesChanged", ""), mut ops)
+    }
+    assert bus_count(ops, "GetManagedObjects") == 1
+    // Completing it dispatches the single queued read.
+    let _ = net_read(mut n, mut ops, nm_fixture_main())
+    assert bus_count(ops, "GetManagedObjects") == 2
+    // Completing that one does not dispatch a third.
+    let _ = net_read(mut n, mut ops, nm_fixture_main())
+    assert bus_count(ops, "GetManagedObjects") == 2
+}
+
+test "network distinguishes non-UTF-8 SSIDs and handles service restart" {
+    let n = Network {}
+    let ops: Vec<BusOp> = []
+    n.step_start(mut ops)
+    let raw = "{\"path\":\"\",\"member\":\"\",\"body\":[{\"/org/freedesktop/NetworkManager\":{\"org.freedesktop.NetworkManager\":{\"WirelessEnabled\":true,\"WirelessHardwareEnabled\":true}},\"/org/freedesktop/NetworkManager/Devices/2\":{\"org.freedesktop.NetworkManager.Device\":{\"DeviceType\":2,\"State\":30,\"Interface\":\"wl0\",\"ActiveConnection\":\"/\"}},\"/org/freedesktop/NetworkManager/AccessPoint/1\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[255,65],\"Strength\":80,\"Flags\":0,\"WpaFlags\":0,\"RsnFlags\":0}},\"/org/freedesktop/NetworkManager/AccessPoint/2\":{\"org.freedesktop.NetworkManager.AccessPoint\":{\"Ssid\":[254,65],\"Strength\":70,\"Flags\":0,\"WpaFlags\":0,\"RsnFlags\":0}}}]}"
+    assert net_read(mut n, mut ops, raw)
+    assert n.rows().len() == 3
+
+    // Service disappears.
+    assert net_owner(mut n, mut ops, ":1.9", "")
+    assert n.summary() == ""
+    assert n.rows().len() == 1
+
+    // Service restarts with a new owner.
+    ops.clear()
+    assert net_owner(mut n, mut ops, "", ":1.12")
+    assert bus_count(ops, "GetManagedObjects") == 1
+}
+
+test "a saved network with a new password replaces its old profile only once connected" {
+    let ops: Vec<BusOp> = []
+    let n = net_loaded(mut ops)
+    n.step_choose(net_row(n, "KnownNet"), mut ops)
+    assert net_answer(mut n, mut ops, NM_PATH, "ActivateConnection", true, bus_reply("\"$NM_PATH/ActiveConnection/98\""))
+    ops.clear()
+    assert net_device_signal(mut n, mut ops, "120,60,7")
+    assert n.prompt() is .Some(_)
+    assert !bus_ops_text(ops).contains("Delete|")
+    n.step_respond(true, "newpassword", mut ops)
+    net_added(mut n, mut ops)
+    ops.clear()
+    assert net_device_signal(mut n, mut ops, "100,90,0")
+    let done = bus_ops_text(ops)
+    assert done.contains("Settings/2|org.freedesktop.NetworkManager.Settings.Connection|Delete|")
+    assert !done.contains("Settings/99|org.freedesktop.NetworkManager.Settings.Connection|Delete|")
+}

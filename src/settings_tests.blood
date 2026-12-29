@@ -1,0 +1,258 @@
+namespace vampire
+
+priv fn k(section: str, key: str) -> TomlKey { TomlKey { section: section.clone(), key: key.clone() } }
+
+priv fn get_tbl(doc: toml.Value, name: str) -> toml.Value {
+    match doc.get_table(name) {
+        .Some(t) => t,
+        .None => toml.Value.Table { entries: [] },
+    }
+}
+
+test "set_value updates in place and keeps comments, spacing and unknown settings" {
+    let input = "# Top banner\n\n[theme]\nbackground = \"#110f15\"\nsurface = \"#18151f\"       # panels and login\naccent = \"#ff617b\" # main highlight\n\n[custom]\nkeep = [1, 2, 3] # user's own section\n"
+    let out = set_value(input, k("theme", "surface"), "\"#22202a\"")
+    let want = "# Top banner\n\n[theme]\nbackground = \"#110f15\"\nsurface = \"#22202a\"       # panels and login\naccent = \"#ff617b\" # main highlight\n\n[custom]\nkeep = [1, 2, 3] # user's own section\n"
+    assert out == want
+    let doc = toml.parse(out)?
+    assert get_tbl(doc, "theme").get_str("surface") == .Some("#22202a")
+    let .Some(keep) = get_tbl(doc, "custom").get_array("keep") else { assert false; return }
+    assert keep.len() == 3
+}
+
+test "set_value adds new key at end of section without splitting next section comment" {
+    let input = "[theme]\naccent = \"#ff617b\"\n\n# Layout settings\n[layout]\ngap = 5\n"
+    let out = set_value(input, k("theme", "font_size"), "16")
+    assert out == "[theme]\naccent = \"#ff617b\"\nfont_size = 16\n\n# Layout settings\n[layout]\ngap = 5\n"
+}
+
+test "set_value adds a new section to empty, normal, and no-trailing-newline files" {
+    assert set_value("", k("layout", "gap"), "10") == "[layout]\ngap = 10\n"
+    assert set_value("[theme]\naccent = \"#112233\"", k("layout", "gap"), "8")
+        == "[theme]\naccent = \"#112233\"\n\n[layout]\ngap = 8\n"
+    assert set_value("[layout]\ngap = 5", k("layout", "workspaces"), "6")
+        == "[layout]\ngap = 5\nworkspaces = 6\n"
+}
+
+test "set_value and remove_value handle CRLF files" {
+    let input = "# Windows-style file\r\n[theme]\r\naccent = \"#ff617b\" # keep\r\n[layout]\r\ngap = 5\r\n"
+    let step1 = set_value(input, k("theme", "accent"), "\"#00ff00\"")
+    assert step1 == "# Windows-style file\r\n[theme]\r\naccent = \"#00ff00\" # keep\r\n[layout]\r\ngap = 5\r\n"
+    let step2 = set_value(step1, k("theme", "font_size"), "18")
+    assert step2 == "# Windows-style file\r\n[theme]\r\naccent = \"#00ff00\" # keep\r\nfont_size = 18\r\n[layout]\r\ngap = 5\r\n"
+    let step3 = set_value(step2, k("lock", "after_minutes"), "10")
+    assert step3.ends_with("\r\n\r\n[lock]\r\nafter_minutes = 10\r\n")
+    let step4 = remove_value(step3, k("theme", "font_size"))
+    assert step4 == "# Windows-style file\r\n[theme]\r\naccent = \"#00ff00\" # keep\r\n[layout]\r\ngap = 5\r\n\r\n[lock]\r\nafter_minutes = 10\r\n"
+}
+
+test "set_value and remove_value handle quoted keys and unicode keys" {
+    let input = "[keys]\n\"Mod+Return\" = \"terminal\" # launch shell\n'Mod+Space' = \"apps\"\n\"Mod+ö\" = \"close\"\n"
+    let u1 = set_value(input, k("keys", "Mod+Return"), "\"run foot\"")
+    assert u1.contains("\"Mod+Return\" = \"run foot\" # launch shell")
+    let u2 = set_value(u1, k("keys", "Mod+Space"), "\"none\"")
+    assert u2.contains("'Mod+Space' = \"none\"")
+    let u3 = set_value(u2, k("keys", "Mod+W"), "\"run firefox\"")
+    assert u3.contains("\"Mod+W\" = \"run firefox\"")
+    let u4 = remove_value(u3, k("keys", "Mod+ö"))
+    assert !u4.contains("Mod+ö")
+    let doc = toml.parse(u4)?
+    let keys = get_tbl(doc, "keys")
+    assert keys.get_str("Mod+Return") == .Some("run foot")
+    assert keys.get_str("Mod+Space") == .Some("none")
+    assert keys.get_str("Mod+W") == .Some("run firefox")
+    assert keys.get("Mod+ö") is .None
+}
+
+test "set_value and remove_value handle multi-line arrays and multi-line strings" {
+    let input = "# Start\n[session]\nautostart = [\n    \"waybar\", # top bar\n    \"mako\",\n] # end array\n\n[theme]\nwallpaper = \"\"\"\n/home/user/pic.png\"\"\" # multi\nfont = '''DejaVu Sans'''\n"
+    let u1 = set_value(input, k("session", "autostart"), "[\"waybar\", \"swaync\"]")
+    assert u1.contains("autostart = [\"waybar\", \"swaync\"] # end array") && !u1.contains("mako")
+    let u2 = set_value(u1, k("theme", "wallpaper"), "\"night\"")
+    assert u2.contains("wallpaper = \"night\" # multi") && u2.contains("font = '''DejaVu Sans'''")
+    let u3 = remove_value(u2, k("theme", "font"))
+    assert !u3.contains("DejaVu")
+    let doc = toml.parse(u3)?
+    let .Some(auto) = get_tbl(doc, "session").get_array("autostart") else { assert false; return }
+    assert auto.len() == 2
+    assert get_tbl(doc, "theme").get_str("wallpaper") == .Some("night")
+    assert get_tbl(doc, "theme").get("font") is .None
+}
+
+test "apply_changes refuses broken input or unverifiable values" {
+    assert apply_changes("[theme]\naccent = ", [.Set { at: k("layout", "gap"), value: "8" }]) is .None
+    assert apply_changes("[theme]\naccent = \"#112233\"\n", [.Set { at: k("layout", "gap"), value: "not valid [" }]) is .None
+}
+
+test "random edits on a messy file never corrupt comments, unknown settings or TOML validity" (seed: u64, mut t: std.Tape) {
+    let cur = "# User's hand-crafted config\n# Do not touch this note!\n\n[theme]\naccent = \"#ff617b\"   # rosy\nwallpaper = \"\"\"night\"\"\"\nunknown_theme_flag = true\n\n[session]\nautostart = [\n  \"waybar\", # status\n  \"mako\",\n]\n\n[custom]\nmagic = 42 # keep forever\n\n[keys]\n\"Mod+Return\" = \"terminal\" # term\n\"Mod+Q\" = \"close\"\n"
+    let sections = ["theme", "layout", "panel", "keyboard", "keys", "lock", "session"]
+    let theme_keys = ["accent", "background", "font_size", "wallpaper"]
+    let wall_vals = ["\"night\"", "\"none\"", "\"/tmp/a b.png\""]
+    let layout_keys = ["workspaces", "gap", "split_percent"]
+    let panel_keys = ["show", "clock_24h", "hints"]
+    let kbd_keys = ["mod", "layout", "repeat_rate"]
+    let key_chords = ["Mod+Return", "Mod+W", "Mod+T", "F4"]
+    let key_cmds = ["\"terminal\"", "\"none\"", "\"run foot\"", "\"close\""]
+    for _ in 0..35u64 {
+        let sec = sections[t.pick(sections.len())].clone()
+        let op = t.pick(3)
+        let (key, val) = match sec {
+            "theme" => {
+                let tk = theme_keys[t.pick(4)].clone()
+                let v = if tk == "font_size" { "${8 + t.pick(24)}" }
+                    else if tk == "wallpaper" { wall_vals[t.pick(3)].clone() }
+                    else { format_toml_str(format_hex(t.pick(0x1000000).to_u32())) }
+                (tk, v)
+            },
+            "layout" => {
+                let lk = layout_keys[t.pick(3)].clone()
+                let v = if lk == "workspaces" { "${1 + t.pick(10)}" }
+                    else if lk == "gap" { "${t.pick(65)}" } else { "${20 + t.pick(61)}" }
+                (lk, v)
+            },
+            "panel" => (panel_keys[t.pick(3)].clone(), if t.pick(2) == 0 { "true" } else { "false" }),
+            "keyboard" => (kbd_keys[t.pick(3)].clone(), if t.pick(2) == 0 { "\"us\"" } else { "\"de\"" }),
+            "keys" => (key_chords[t.pick(4)].clone(), key_cmds[t.pick(4)].clone()),
+            "lock" => ("after_minutes", "${t.pick(120)}"),
+            _ => ("autostart", format_toml_array(if t.pick(2) == 0 { ["waybar"] } else { ["waybar", "mako"] })),
+        }
+        let change: TomlChange = if op == 0 { .Remove { at: k(sec, key) } } else { .Set { at: k(sec, key), value: val } }
+        let .Some(next) = apply_changes(cur, [change]) else { assert false; return }
+        cur = next
+        assert cur.contains("# User's hand-crafted config")
+        assert cur.contains("# Do not touch this note!")
+        assert cur.contains("unknown_theme_flag = true")
+        assert cur.contains("magic = 42 # keep forever")
+        let doc = toml.parse(cur)?
+        assert get_tbl(doc, "custom").get_int("magic") == .Some(42)
+        assert get_tbl(doc, "theme").get_bool("unknown_theme_flag") == .Some(true)
+    }
+}
+
+test "save_changes follows symlinks, preserves file mode, detects external edits and refuses broken files" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = "/tmp/vampire-settings-test-${std.sys.Process.pid()}"
+        std.sys.Fs.remove_tree(dir)?
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = std.sys.Fs.remove_tree(dir) ?? () }
+
+        let real_path = "$dir/real.toml"
+        let link_path = "$dir/vampire.toml"
+        std.sys.write_text(real_path, "# Mine\n[layout]\ngap = 5\n")?
+        let _ = std.sys.Process.run_status(std.sys.Command {
+            program: "chmod", args: ["0640", real_path.clone()],
+            cwd: "", env: .None, stdout: .Null, stderr: .Null, timeout_ns: 0, raw_win_args: .None,
+        })?
+        let before_mode = std.sys.Fs.stat(real_path)?.mode & 0o777
+        assert before_mode == 0o640
+        let _ = std.sys.Process.run_status(std.sys.Command {
+            program: "ln", args: ["-s", real_path.clone(), link_path.clone()],
+            cwd: "", env: .None, stdout: .Null, stderr: .Null, timeout_ns: 0, raw_win_args: .None,
+        })?
+
+        let (txt, stmp, issue) = read_user_config(link_path)
+        assert issue is .None
+        let (txt1, stmp1) = match save_changes(link_path, txt, stmp, [.Set { at: k("layout", "gap"), value: "12" }]) {
+            .Saved { text, stamp } => (text, stamp),
+            _ => { assert false; ("", "") },
+        }
+        assert std.sys.Fs.lstat(link_path)?.kind == .Symlink
+        assert (std.sys.Fs.stat(real_path)?.mode & 0o777) == before_mode
+        assert std.sys.Fs.read_text(real_path)? == "# Mine\n[layout]\ngap = 12\n"
+
+        std.sys.write_text(real_path, "# Mine\n[layout]\ngap = 12\n[panel]\nhints = false\n")?
+        let r2 = save_changes(link_path, txt1, stmp1, [.Set { at: k("layout", "workspaces"), value: "6" }])
+        // Undo goes back to what someone else wrote, not to what this app last read.
+        assert r2 is .Saved { before, .. } && before.contains("hints = false")
+        let after_ext = std.sys.Fs.read_text(real_path)?
+        assert after_ext.contains("hints = false") && after_ext.contains("workspaces = 6")
+
+        // The same key changed elsewhere, or comments inside a list: neither may be written over.
+        let list = "[session]\nautostart = [\n  \"mako\", # bar\n]\n"
+        std.sys.write_text(real_path, list)?
+        let run = k("session", "autostart")
+        for known in [txt1.clone(), list.clone()] {
+            assert save_changes(link_path, known, stmp1, [.Set { at: run.clone(), value: "[]" }]) is .Refused { .. }
+        }
+        assert std.sys.Fs.read_text(real_path)? == list
+
+        let broken = "[theme]\naccent = \n"
+        std.sys.write_text(real_path, broken)?
+        match save_changes(link_path, txt1, stmp1, [.Set { at: k("layout", "gap"), value: "4" }]) {
+            .ParseFailed { issue: err } => assert err.line == 2,
+            _ => assert false,
+        }
+        assert std.sys.Fs.read_text(real_path)? == broken
+    }
+}
+
+test "every command in the shared table parses and every named key round-trips" {
+    let cfg = Config.default(SUPER)
+    for entry in all_shortcut_commands() {
+        let .Some(act) = parse_action(entry.1) else { assert false; return }
+        assert action_to_command(cfg, act) == entry.1
+    }
+    for entry in KEY_NAMES {
+        assert keycode(std.text.lower(entry.0)) == entry.1
+        assert key_name(entry.1) == .Some(entry.0.clone())
+    }
+    for n in 1..=12i32 {
+        let code = keycode("f$n")
+        assert key_name(code) == .Some("F$n")
+    }
+}
+
+test "colour hex and hsv conversions round-trip accurately" {
+    assert format_hex(0xFF617B) == "#ff617b"
+    assert format_hex(0x000A0F) == "#000a0f"
+    assert parse_hex("#FF617b") == .Some(0xFF617B)
+    assert parse_hex("123456") == .Some(0x123456)
+    assert parse_hex("#12345") is .None && parse_hex("gggggg") is .None
+    for c in [0xFF0000u32, 0x00FF00, 0x0000FF, 0xFFFFFF, 0x000000, 0xFF617B, 0x38BDF8] {
+        let (h, s, v) = rgb_to_hsv(c)
+        let back = hsv_to_rgb(h, s, v)
+        let dr = ((c >> 16) & 255).to_i32() - ((back >> 16) & 255).to_i32()
+        let dg = ((c >> 8) & 255).to_i32() - ((back >> 8) & 255).to_i32()
+        let db = (c & 255).to_i32() - (back & 255).to_i32()
+        assert dr >= -5 && dr <= 5 && dg >= -5 && dg <= 5 && db >= -5 && db <= 5
+    }
+}
+
+test "font families, evdev.lst parser, shortcuts, search and about parsers" {
+    let f = parse_font_families("Noto Sans\nDejaVu Sans\nNoto Sans\nsans-serif\n  \nAdwaita Sans\n")
+    assert f == ["sans-serif", "serif", "monospace", "Adwaita Sans", "DejaVu Sans", "Noto Sans"]
+
+    let sample = "! layout\n  us  English (US)\n  de  German\n! variant\n  dvorak  us: English (Dvorak)\n! option\n  caps  Caps\n  caps:escape  Make Caps Lock Escape\n"
+    let cat = parse_evdev_lst(sample)
+    assert cat.layouts.len() == 2 && cat.variants[0].parent == "us" && cat.options[0].code == "caps:escape"
+    assert toggle_csv_option("caps:escape", "grp:toggle") == "caps:escape,grp:toggle"
+    assert toggle_csv_option("caps:escape,grp:toggle", "caps:escape") == "grp:toggle"
+
+    let cfg = Config.default(SUPER)
+    assert format_chord(SUPER, SUPER, 't') == .Some("Mod+T")
+    assert format_chord(SUPER, SUPER | SHIFT, KEY_RETURN) == .Some("Mod+Shift+Return")
+    assert find_shortcut_conflict(cfg, SUPER, 'q', "terminal") == .Some("Close window")
+    assert find_shortcut_conflict(cfg, SUPER, 'q', "close") is .None
+
+    let .Some(toml1) = apply_changes("", plan_rebind(cfg, [], "terminal", "Mod+T")) else { assert false; return }
+    let l1 = merge([Layer { path: "u", doc: toml.parse(toml1)? }], SUPER)
+    assert l1.config.lookup(SUPER, KEY_RETURN) == .Ignore && l1.config.lookup(SUPER, 't') == .Terminal
+
+    let uk = extract_user_keys(toml.parse(toml1)?)
+    let .Some(toml2) = apply_changes(toml1, plan_reset_shortcut(cfg, uk, "terminal")) else { assert false; return }
+    let l2 = merge([Layer { path: "u", doc: toml.parse(toml2)? }], SUPER)
+    assert l2.config.lookup(SUPER, KEY_RETURN) == .Terminal && l2.config.lookup(SUPER, 't') == .Ignore
+
+    assert parse_page("appearance") == .Some(.Appearance) && parse_page("sound") == .Some(.Panels) && parse_page("nope") is .None
+    assert !search_settings(setting_catalog(), "wallpaper").is_empty()
+    assert search_settings(setting_catalog(), "zzzz_no_match").is_empty()
+    assert parse_os_release("PRETTY_NAME=\"Arch Linux\"\n") == "Arch Linux"
+    assert parse_cpuinfo("processor\t: 0\nmodel name\t: AMD Ryzen 7\nprocessor\t: 1\n") == "AMD Ryzen 7 (2 threads)"
+    assert parse_meminfo_total("MemTotal:       16384000 kB\n") == "15.6 GiB"
+    assert parse_drm_uevent("DRIVER=amdgpu\nPCI_ID=1002:744C\n") == "AMD (amdgpu)"
+
+    let desktop = provide { std.sys.SystemFs } { std.sys.Fs.read_text("packaging/vampire-settings.desktop")? }
+    let .Some(app) = parse_app(desktop) else { assert false; return }
+    assert app.name == "Settings" && app.exec == "vampire settings" && !app.terminal
+}

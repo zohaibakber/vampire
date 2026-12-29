@@ -1,0 +1,68 @@
+namespace vampire
+
+test "only a matching helper's success unlocks" {
+    let l = Login { job: 4, attempts: 4 }
+    assert !l.finish(3, 0, "")
+    assert l.busy()
+    assert !l.finish(4, 1, "")
+    assert !l.busy() && !l.status.is_empty()
+    assert !l.finish(4, 0, "")
+    l.job = 5
+    assert !l.finish(5, 255, "")
+    l.job = 6
+    assert l.finish(6, 0, "")
+    l.reset()
+    assert !l.finish(6, 0, "")
+}
+
+test "Backspace removes a whole character and typing waits while checking" {
+    let l = Login {}
+    l.edit('p', "p")
+    l.edit(0, "é")
+    l.edit(8, "")
+    assert l.secret == "p"
+    l.job = 1
+    l.edit('x', "x")
+    assert l.secret == "p"
+}
+
+test "a locked session takes a password, and no key opens anything" {
+    let d = Desktop { standalone: true, overlay: .Locked }
+    for key in [KEY_F2, KEY_F3, 32, 9, 27] { assert overlay_key(mut d, key, "") == .Redraw }
+    assert overlay_key(mut d, 13, "") == .Submit
+    assert d.overlay == .Locked
+}
+
+test "the login screen lists people and not services" {
+    let users = parse_users("root:x:0:0::/root:/bin/bash\nhttp:x:33:33::/:/usr/bin/nologin\nana:x:1000:1000::/home/ana:/bin/zsh\nnobody:x:65534:65534::/:/usr/bin/nologin\nbo:x:1001:1001::/home/bo:/bin/bash\n")
+    assert users == ["ana", "bo"]
+}
+
+test "the login screen offers power but nothing from a session" {
+    let d = Desktop { greeter: true, overlay: .Power }
+    assert d.lines() == 3
+    assert d.pick(1) == .Power { act: .Restart }
+    assert overlay_key(mut d, 27, "") == .Show { overlay: .Greet }
+}
+
+test "commands from programs do nothing behind the lock or before login" {
+    let d = Desktop {}
+    assert d.outside("lock") == .Power { act: .Lock }
+    assert d.outside("workspace 2") == .Select { desk: 1, send: false }
+    for overlay in [Overlay.Locked, Overlay.Asleep, Overlay.Greet] {
+        d.overlay = overlay
+        for command in ["lock", "power", "terminal", "run true", "apps", "reload"] { assert d.outside(command) == .Ignore }
+    }
+    d.overlay = .Power
+    d.greeter = true
+    assert d.outside("terminal") == .Ignore
+}
+
+test "locking again drops a password check already under way" {
+    let d = Desktop { standalone: true }
+    d.show(.Locked)
+    d.login.job = 3
+    d.show(.Locked)
+    assert !d.login.finish(3, 0, "")
+    assert d.overlay == .Locked
+}

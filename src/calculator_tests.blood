@@ -1,0 +1,77 @@
+namespace vampire
+
+/// Presses one key per byte: `~` negates, `<` is backspace.
+fn typed(keys: str) -> str {
+    let calc = Calculator {}
+    for i in 0..keys.len() {
+        let b = keys.byte(i)
+        let key: i32 = match b { '<' => 8, '~' => '_', _ => b.to_i32() }
+        calc.key(key, b == '~')
+    }
+    if calc.error.len() > 0 { calc.error.clone() } else { calc.entry.clone() }
+}
+
+test "arithmetic chains left to right with exact decimals" {
+    assert typed("0.1+0.2=") == "0.3"
+    assert typed("2+3*4=") == "20"
+    assert typed("7-10=") == "-3"
+    assert typed("2/3=") == "0.666667"
+    assert typed("1.5*1.5=") == "2.25"
+    assert typed("5+=") == "10"
+    assert typed("8+*2=") == "16"
+    assert typed("1234567.5*1000.000002=") == "1234567502.469135"
+    assert typed("100000000000/3=") == "33333333333.333333"
+    assert typed("999999999999/999999999999=") == "1"
+    assert typed("3~/8=") == "-0.375"
+    assert typed("2+3=7") == "7"
+    assert typed("2+3=*2=") == "10"
+}
+
+test "editing the entry" {
+    assert typed("007") == "7"
+    assert typed("1..5") == "1.5"
+    assert typed("12<") == "1"
+    assert typed("5<<") == "0"
+    assert typed("5~<") == "0"
+    assert typed("9~") == "-9"
+    assert typed("8+~3=") == "5"
+    assert typed("2+3=<") == "5"
+    assert typed("1234567890123") == "123456789012"
+    assert typed("0.12345678") == "0.123456"
+}
+
+test "errors recover on the next key" {
+    assert typed("1/0=") == "Cannot divide by zero"
+    assert typed("1/0+") == "Cannot divide by zero"
+    assert typed("1/0=4+1=") == "5"
+    assert typed("999999999999*999999999999=") == "Out of range"
+    assert typed("999999999999*999999999999=c") == "0"
+    assert typed("999999999999/0.000001=") == "Out of range"
+    assert typed("999999999999+1=") == "Out of range"
+}
+
+test "shifted and keypad keys" {
+    let calc = Calculator {}
+    calc.key('6', false)
+    calc.key('8', true)
+    calc.key(0x4000005F, false)
+    calc.key('=', true)
+    calc.key(0x40000062, false)
+    calc.key('2', false)
+    calc.key(13, false)
+    assert calc.entry == "44"
+}
+
+test "clicks press the button under the pointer and gaps do nothing" {
+    let area = Rect { x: 10, y: 20, w: 400, h: 400 }
+    let calc = Calculator {}
+    // Cells are 100 x 60 below a 100 px display.
+    calc.click(area, 60, 210) // 7
+    calc.click(area, 360, 330) // +
+    calc.click(area, 190, 390) // the wide 0
+    calc.click(area, 360, 390) // =
+    assert calc.entry == "7"
+    calc.click(area, 210, 390)
+    calc.click(area, 60, 60)
+    assert calc.entry == "7"
+}

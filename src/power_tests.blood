@@ -1,0 +1,86 @@
+namespace vampire
+
+test "logind replies map to one sleep state and only yes allows sleep" {
+    for reply in ["yes", "challenge", "inhibited", "na", "no", "", "maybe"] {
+        let sleep = parse_sleep(reply)
+        assert (sleep == .Ready) == (reply == "yes")
+        assert sleep.reason().is_empty() == (reply == "yes")
+        assert request(.Sleep, sleep) == if reply == "yes" { Overlay.Asleep } else { Overlay.Power }
+    }
+    assert parse_sleep("no") == .Denied
+    assert parse_sleep("na") == .Unsupported
+    assert parse_sleep("") == .Unknown
+}
+
+test "destructive actions ask first" {
+    for act in [Act.Logout, Act.Restart, Act.Shutdown] {
+        assert request(act, .Ready) == .Ask { act }
+    }
+}
+
+test "every key wakes into the lock screen and only Enter unlocks" {
+    let d = Desktop { overlay: .Asleep }
+    for key in [13i32, 27, 97, KEY_F2] {
+        assert overlay_key(mut d, key, std.text.from_utf8_lossy([key.to_u8()])) == .Show { overlay: .Locked }
+    }
+    d.overlay = .Locked
+    for key in [27i32, 'a', 32, KEY_F2, KEY_F3] { assert overlay_key(mut d, key, std.text.from_utf8_lossy([key.to_u8()])) == .Ignore }
+    assert overlay_key(mut d, 13, "") == .Show { overlay: .None }
+}
+
+test "windows get no input under any overlay" {
+    let d = Desktop {}
+    d.open(1)
+    let area = d.area(1040, 660)
+    assert target(d, area, 500, 300) is .Some(_)
+    for overlay in [Overlay.Apps, Overlay.Power, Overlay.Network, Overlay.Greet, Overlay.Ask { act: .Logout }, Overlay.Locked, Overlay.Asleep] {
+        d.overlay = overlay
+        assert target(d, area, 500, 300) == .None
+    }
+}
+
+test "typing narrows the launcher and Enter runs the choice" {
+    let d = Desktop { apps: command_apps() }
+    d.apps.push(App { name: "Slack", exec: "slack", terminal: false })
+    d.show(.Apps)
+    assert d.hits.len() == BUILTINS_COUNT + 1
+    assert overlay_key(mut d, KEY_ARROW_UP, "") == .Redraw
+    assert overlay_key(mut d, 13, "") == .Launch { app: BUILTINS_COUNT }
+    for key in [115i32, 'l', 'e'] { assert overlay_key(mut d, key, std.text.from_utf8_lossy([key.to_u8()])) == .Redraw }
+    assert d.query == "sle"
+    assert overlay_key(mut d, 13, "") == .Power { act: .Sleep }
+    assert overlay_key(mut d, 'q', "q") == .Redraw
+    assert overlay_key(mut d, 13, "") == .Ignore
+    assert overlay_key(mut d, 8, "") == .Redraw
+    assert overlay_key(mut d, 13, "") == .Power { act: .Sleep }
+}
+
+test "a click opens the launcher row it lands on after scrolling" {
+    let d = Desktop { apps: command_apps() }
+    for i in 0..12u64 { d.apps.push(App { name: "App $i", exec: "true", terminal: false }) }
+    d.show(.Apps)
+    let area = d.area(1040, 660)
+    d.choice = 11 // four rows past the first page
+    let top = d.row_at(panel(d, area), 0)
+    assert overlay_click(d, area, top.x + 5, top.y + 5, 272) == d.pick(4) && d.pick(4) != d.pick(0)
+    assert overlay_click(d, area, top.x + 5, top.y + 5, 273) == .Ignore
+    assert overlay_click(d, area, 1, 60, 272) == .Show { overlay: .None }
+}
+
+test "shortcuts work from a panel, but typing and closing stay in it" {
+    provide { Wayland } {
+        let d = Desktop {}
+        d.configure(Config.default(SUPER))
+        d.open(1)
+        d.show(.Apps)
+        assert key_down(mut d, Event { key: 'e' }, "e", true) == .Redraw && d.query == "e"
+        assert key_down(mut d, Event { mods: SUPER, key: 'q' }, "", true) == .Show { overlay: .None }
+        assert d.overlay == .Apps
+        assert key_down(mut d, Event { mods: SUPER, key: 'e' }, "", true) == d.cfg.lookup(SUPER, 'e')
+        assert d.overlay == .None && !(d.cfg.lookup(SUPER, 'e') is .Ignore)
+
+        d.greeter = true // nothing opens before login
+        d.show(.Power)
+        assert key_down(mut d, Event { mods: SUPER, key: 'e' }, "", true) == .Ignore && d.overlay == .Power
+    }
+}

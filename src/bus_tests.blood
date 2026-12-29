@@ -1,0 +1,58 @@
+namespace vampire
+
+// Helpers for the service tests: what was asked of the bus, and what comes back.
+
+/// A bus message as native/bus.c hands it over.
+priv fn bus_message(path: str, member: str, body: str) -> str {
+    "{\"path\":\"$path\",\"member\":\"$member\",\"body\":[$body]}"
+}
+
+priv fn bus_reply(body: str) -> str { bus_message("", "", body) }
+
+priv fn bus_parts(fields: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for b in fields {
+        if b == 0 {
+            out.push(cur.to_str() ?? "")
+            cur.clear()
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    out
+}
+
+/// One line for each queued op.
+priv fn bus_ops_text(ops: Vec<BusOp>) -> str {
+    let out = ""
+    for op in ops {
+        match op {
+            .Watch { id, .. } => out.push("WATCH:$id\n"),
+            .Answer { accept, value } => out.push("ANSWER:$accept:$value\n"),
+            .Call { id, fields } => out.push("CALL:$id:${std.text.join(bus_parts(fields.view_of()), "|")}\n"),
+        }
+    }
+    out
+}
+
+/// The id that the newest queued call of `method` on `path` will be answered under.
+priv fn bus_call_id(ops: Vec<BusOp>, path: str, method: str) -> u32 {
+    let found = 0u32
+    for op in ops {
+        if op is .Call { id, fields } {
+            let parts = bus_parts(fields.view_of())
+            if parts[1] == path && parts[3] == method { found = id }
+        }
+    }
+    assert found != 0
+    found
+}
+
+priv fn bus_count(ops: Vec<BusOp>, method: str) -> u64 {
+    let n = 0u64
+    for op in ops {
+        if op is .Call { fields, .. } && bus_parts(fields.view_of())[3] == method { n += 1 }
+    }
+    n
+}

@@ -1,0 +1,306 @@
+namespace vampire
+
+// Values are fixed point with six decimals, so 0.1 + 0.2 is exactly 0.3.
+priv const SCALE: i64 = 1_000_000
+priv const LIMIT: i64 = 999_999_999_999_999_999
+
+struct Calculator {
+    size: i32 = 14
+    entry: str = "0"
+    total: i64 = 0
+    /// The pending operator byte, or 0.
+    op: u8 = 0
+    /// The next digit replaces the entry.
+    fresh: bool = true
+    error: str = ""
+}
+
+fn Calculator.key(mut calc: Calculator, key: i32, shift: bool) {
+    let code: u8 = match key {
+        '=' if shift => '+',
+        '8' if shift => '*',
+        '-' if shift => '_',
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => if shift { return } else { key.to_u8() },
+        '/' => if shift { return } else { '/' },
+        '.' | ',' => '.',
+        '+' | '-' | '*' | '=' | '_' => key.to_u8(),
+        13 | 0x40000058 => '=',
+        8 => 8,
+        127 | 'c' => 'c',
+        // SDL keypad: / * - +, then 1-9, 0 and period.
+        0x40000054 => '/',
+        0x40000055 => '*',
+        0x40000056 => '-',
+        0x40000057 => '+',
+        0x40000059 | 0x4000005A | 0x4000005B | 0x4000005C | 0x4000005D
+            | 0x4000005E | 0x4000005F | 0x40000060 | 0x40000061 => '1' + (key - 0x40000059).to_u8(),
+        0x40000062 => '0',
+        0x40000063 => '.',
+        _ => return,
+    }
+    calc.press(code)
+}
+
+fn Calculator.click(mut calc: Calculator, area: Rect, x: i32, y: i32) {
+    for i in 0..BUTTONS {
+        if calc.button_rect(area, i).contains(x, y) {
+            calc.press(button_code(i))
+            return
+        }
+    }
+}
+
+priv fn Calculator.press(mut calc: Calculator, code: u8) {
+    if code == 'c' || calc.error.len() > 0 {
+        calc.entry = "0"
+        calc.total = 0
+        calc.op = 0
+        calc.fresh = true
+        calc.error = ""
+    }
+    match code {
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => calc.digit(code),
+        '.' => {
+            if calc.fresh { calc.digit('0') }
+            if !calc.entry.contains(".") { calc.entry.push(".") }
+        },
+        8 => if !calc.fresh {
+            let n = calc.entry.len() - 1
+            calc.entry = if n == 0 || (n == 1 && calc.entry.starts_with("-")) { "0" } else { calc.entry[0..n].clone() }
+        },
+        '_' => {
+            if calc.fresh && calc.op != 0 {
+                calc.entry = "-0"
+                calc.fresh = false
+            } else if calc.entry.starts_with("-") {
+                calc.entry = calc.entry[1..calc.entry.len()].clone()
+            } else if calc.entry != "0" {
+                let negated = "-"
+                negated.push(calc.entry)
+                calc.entry = negated
+            }
+        },
+        '+' | '-' | '*' | '/' => {
+            // A second operator in a row only replaces the first.
+            if calc.op == 0 || !calc.fresh { calc.apply() }
+            if calc.error.len() == 0 { calc.op = code }
+        },
+        '=' => if calc.op != 0 {
+            calc.apply()
+            calc.op = 0
+        },
+        _ => {},
+    }
+}
+
+priv fn Calculator.digit(mut calc: Calculator, code: u8) {
+    if calc.fresh || calc.entry == "0" || calc.entry == "-0" {
+        let sign = !calc.fresh && calc.entry == "-0"
+        calc.entry = if sign { "-" } else { "" }
+        calc.fresh = false
+    } else {
+        // At most 12 whole digits and 6 decimals.
+        let whole = 0u64
+        let decimals = 0u64
+        let point = false
+        for i in 0..calc.entry.len() {
+            let b = calc.entry.byte(i)
+            if b == '.' { point = true }
+            else if b != '-' {
+                if point { decimals += 1 } else { whole += 1 }
+            }
+        }
+        if (point && decimals >= 6) || (!point && whole >= 12) { return }
+    }
+    calc.entry.push_byte(code & 127)
+}
+
+/// Folds the entry into the total using the pending operator.
+priv fn Calculator.apply(mut calc: Calculator) {
+    let lhs = calc.total
+    let rhs = parse_fixed(calc.entry)
+    if calc.op == '/' && rhs == 0 {
+        calc.error = "Cannot divide by zero"
+        return
+    }
+    let result: Option<i64> = match calc.op {
+        '+' => in_range(lhs + rhs),
+        '-' => in_range(lhs - rhs),
+        '*' => scaled(lhs, rhs, false),
+        '/' => scaled(lhs, rhs, true),
+        _ => .Some(rhs),
+    }
+    let .Some(value) = result else {
+        calc.error = "Out of range"
+        return
+    }
+    calc.total = value
+    calc.entry = format_fixed(value)
+    calc.fresh = true
+}
+
+priv fn in_range(value: i64) -> Option<i64> {
+    if value > LIMIT || value < -LIMIT { .None } else { .Some(value) }
+}
+
+priv fn scaled(a: i64, b: i64, divide: bool) -> Option<i64> {
+    let x = (if a < 0 { -a } else { a }).to_u64()
+    let y = (if b < 0 { -b } else { b }).to_u64()
+    let .Some(magnitude) = if divide { quotient(x, y) } else { product(x, y) } else { return .None }
+    let value = magnitude.to_i64()
+    in_range(if (a < 0) == (b < 0) { value } else { -value })
+}
+
+/// x * y / SCALE, split into whole and fraction parts to stay within 64 bits.
+priv fn product(x: u64, y: u64) -> Option<u64> {
+    let scale = SCALE.to_u64()
+    let xw = x / scale
+    let xf = x % scale
+    let yw = y / scale
+    let yf = y % scale
+    if xw != 0 && yw > LIMIT.to_u64() / scale / xw { return .None }
+    .Some(xw * yw * scale + xw * yf + xf * yw + (xf * yf + scale / 2) / scale)
+}
+
+/// x * SCALE / y by long division, rounding half up. y is nonzero.
+priv fn quotient(x: u64, y: u64) -> Option<u64> {
+    let q = x / y
+    if q > LIMIT.to_u64() / SCALE.to_u64() { return .None }
+    let r = x % y
+    for _ in 0..6 {
+        r *= 10
+        q = q * 10 + r / y
+        r %= y
+    }
+    .Some(if r >= y - r { q + 1 } else { q })
+}
+
+/// Reads an entry that `digit` or `format_fixed` built.
+priv fn parse_fixed(s: str) -> i64 {
+    let value = 0i64
+    let place = 0i64
+    let point = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '.' {
+            point = true
+            place = SCALE
+        } else if b != '-' {
+            let digit = (b - '0').to_i64()
+            if point {
+                place /= 10
+                value += digit * place
+            } else {
+                value = value * 10 + digit * SCALE
+            }
+        }
+    }
+    if s.starts_with("-") { -value } else { value }
+}
+
+priv fn format_fixed(value: i64) -> str {
+    let magnitude = if value < 0 { -value } else { value }
+    let out = if value < 0 { "-" } else { "" }
+    out.push("${magnitude / SCALE}")
+    let fraction = magnitude % SCALE
+    if fraction != 0 {
+        out.push(".")
+        let place = SCALE / 10
+        while fraction != 0 {
+            out.push_byte(('0' + (fraction / place).to_u8()) & 127)
+            fraction %= place
+            place /= 10
+        }
+    }
+    out
+}
+
+// Layout: a display over a 4 x 5 grid. The "0" key spans two columns.
+priv const BUTTONS: u64 = 19
+
+priv fn button_code(i: u64) -> u8 {
+    let codes: [u8; 19] = [
+        'c', '_', 8, '/',
+        '7', '8', '9', '*',
+        '4', '5', '6', '-',
+        '1', '2', '3', '+',
+        '0', '.', '=',
+    ]
+    codes[i]
+}
+
+priv fn button_name(code: u8) -> str {
+    match code {
+        'c' => "C",
+        '_' => "+/-",
+        8 => "Del",
+        '/' => "÷",
+        '*' => "×",
+        '-' => "−",
+        _ => {
+            let s = ""
+            s.push_byte(code & 127)
+            s
+        },
+    }
+}
+
+priv fn Calculator.display_rect(calc: Calculator, area: Rect) -> Rect {
+    let line = pixels(calc.size, 20)
+    let height = if area.h < 7 * line { std.num.min(area.h / 4, pixels(calc.size, 26)) } else { area.h / 4 }
+    Rect { h: height, ..area }
+}
+
+/// Splits at cumulative boundaries so the grid never leaves `area`.
+fn Calculator.button_rect(calc: Calculator, area: Rect, i: u64) -> Rect {
+    let display = calc.display_rect(area)
+    let top = area.y + display.h
+    let height = area.h - display.h
+    // Button 16 covers grid cells 16 and 17.
+    let cell = if i > 16 { i + 1 } else { i }
+    let column = (cell % 4).to_i32()
+    let row = (cell / 4).to_i32()
+    let span = if i == 16 { 2 } else { 1 }
+    let left = area.x + area.w * column / 4
+    let right = area.x + area.w * (column + span) / 4
+    let upper = top + height * row / 5
+    let lower = top + height * (row + 1) / 5
+    let gap = if right - left >= pixels(calc.size, 24) && lower - upper >= pixels(calc.size, 26) { pixels(calc.size, 3) } else { 0 }
+    inset(Rect { x: left, y: upper, w: right - left, h: lower - upper }, gap)
+}
+
+fn Calculator.paint(calc: Calculator, c: Canvas, area: Rect) needs { Host } {
+    c.box(area, c.t.background)
+
+    let display = calc.display_rect(area)
+    let screen = inset(display, if display.h >= c.px(30) { c.px(3) } else { 0 })
+    c.box(screen, c.t.raised)
+    c.fill(screen.x, screen.y + screen.h - c.px(2), screen.w, c.px(2), c.t.accent)
+    let text = if calc.error.is_empty() { calc.entry } else { calc.error }
+    let room = screen.w - c.px(16)
+    if screen.h >= c.px(22) {
+        if calc.op != 0 && screen.h >= c.px(48) {
+            c.label_in(screen.x + c.px(8), screen.y + c.px(6), room, c.t.muted, "${format_fixed(calc.total)} ${button_name(calc.op)}")
+        }
+        // A shortened number would be a wrong one.
+        if c.width(text) > room { text = if calc.error.is_empty() { "…" } else { "Error" } }
+        if c.width(text) <= room { c.label_right(screen.x + screen.w - c.px(8), screen.y + screen.h - c.px(24), c.t.text, text) }
+    }
+
+    for i in 0..BUTTONS {
+        let b = calc.button_rect(area, i)
+        let code = button_code(i)
+        let fill: u32 = match code {
+            '=' => c.t.accent,
+            '+' | '-' | '*' | '/' => c.t.tint(60),
+            'c' | '_' | 8 => c.t.line,
+            _ => c.t.raised,
+        }
+        c.box(b, fill)
+        let name = button_name(code)
+        if b.h >= c.px(18) && b.w >= c.width(name) + c.px(4) {
+            let ink: u32 = if code == '=' { c.t.background } else { c.t.text }
+            c.label_mid(b.x + b.w / 2, b.y + b.h / 2 - c.px(10), ink, name)
+        }
+    }
+}

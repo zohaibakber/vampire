@@ -1,0 +1,175 @@
+namespace vampire
+
+/// What the bar, the panels and the on-screen display show of the services below.
+@derive(Eq)
+struct Gauges {
+    /// Empty hides the item.
+    network: str = ""
+    bluetooth: str = ""
+    sound: str = ""
+    battery: str = ""
+    /// -1 without an output.
+    volume: i32 = -1
+    muted: bool = false
+    osd: Osd = Osd {}
+    unread: bool = false
+    quiet: bool = false
+}
+
+/// The parts of the system the shell shows and controls. They keep the truth. The desktop gets a copy.
+struct Services {
+    /// Off in the preview and on the login screen, where every call does nothing.
+    live: bool = false
+    net: Network = Network {}
+    blue: Bluetooth = Bluetooth {}
+    status: Status = Status {}
+    notices: Notices = Notices {}
+}
+
+fn Services.start(mut v: Services) needs { Host, Wayland, Bus, Sound, Notify, std.sys.Fs } {
+    v.live = true
+    v.net.start()
+    v.blue.start()
+    v.status.start(Host.ticks())
+    v.notices.start(Wayland.event_loop())
+}
+
+fn Services.stop(mut v: Services) needs { Sound, Notify } {
+    if !v.live { return }
+    v.status.stop()
+    v.notices.stop()
+}
+
+/// A reply or signal from the system bus. True when there is something new to sync.
+fn Services.event(mut v: Services, mut d: Desktop, id: u32, ok: bool, text: str) -> bool needs { Bus, std.sys.Fs } {
+    let news = if id >= STATUS_BUS_START && id < STATUS_BUS_END { v.status.event(id, ok, text) }
+        else if id >= 100 && id < 200 { v.net.event(id, ok, text) }
+        else { v.blue.event(id, ok, text) }
+    // A device asking to pair cannot wait for someone to open the panel.
+    if id == 0 && v.blue.prompt() is .Some(_) && d.overlay == .None { d.show(.Bluetooth) }
+    news
+}
+
+/// Whatever is due by now. True when it changed anything on screen.
+fn Services.turn(mut v: Services, mut d: Desktop, now: u64) -> bool needs { Sound, Notify, std.sys.Fs } {
+    if !v.live { return false }
+    v.notices.hidden = d.overlay.secure()
+    let changed = v.status.turn(now)
+    let message = v.status.take_message()
+    if !message.is_empty() { v.notices.post(message, "", now) }
+    let cards = v.notices.turn(now) || !message.is_empty()
+    ((changed || cards) && v.sync(mut d)) || (cards && d.overlay == .None)
+}
+
+/// How long the loop may sleep, at most `most` milliseconds.
+fn Services.wait(v: Services, now: u64, most: i32) -> i32 {
+    if !v.live { return most }
+    let wait = most
+    for due in [v.status.wait(now), v.notices.wait(now)] {
+        if due >= 0 { wait = std.num.min(wait, due) }
+    }
+    wait
+}
+
+/// Copy what shows into the desktop. True when something on screen changed:
+/// radios report every second, mostly nothing new.
+fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
+    let radio = v.blue.summary()
+    let gauges = Gauges {
+        network: v.net.summary()
+        bluetooth: if radio == "On" || radio == "Off" || radio == "Blocked" { "Bluetooth ${std.text.lower(radio)}" } else { radio }
+        sound: v.status.sound_summary()
+        battery: v.status.battery_summary()
+        volume: v.status.current_volume()
+        muted: v.status.current_muted()
+        osd: v.status.osd.clone()
+        unread: v.notices.has_unread()
+        quiet: v.notices.quiet
+    }
+    let changed = gauges != d.gauges
+    d.gauges = gauges
+    let rows: Vec<Row> = []
+    let asked: Option<Prompt> = .None
+    let error = ""
+    match d.overlay {
+        .Network => {
+            rows = v.net.rows()
+            asked = v.net.prompt()
+            error = v.net.take_error()
+        },
+        .Bluetooth => {
+            rows = v.blue.rows()
+            asked = v.blue.prompt()
+            error = v.blue.take_error()
+        },
+        .Sound => rows = v.status.rows(),
+        .Notices => rows = v.notices.rows(),
+        _ => return changed,
+    }
+    if asked != d.prompt {
+        d.prompt = asked
+        std.text.zeroize(mut d.entry)
+        changed = true
+    }
+    if rows != d.rows {
+        d.rows = rows
+        d.choice = std.num.min(d.choice, std.num.max(1u64, d.rows.len()) - 1)
+        changed = true
+    }
+    if !error.is_empty() && error != d.notice {
+        d.notice = error
+        changed = true
+    }
+    changed
+}
+
+/// The panel for this overlay came up or went away. Radios scan only while theirs is open.
+fn Services.opened(mut v: Services, mut d: Desktop) needs { Bus } {
+    match d.overlay {
+        .Network => v.net.open(),
+        .Bluetooth => v.blue.open(),
+        .Notices => v.notices.mark_read(),
+        _ => {},
+    }
+    let _ = v.sync(mut d)
+}
+
+fn Services.leave(mut v: Services, overlay: Overlay) needs { Bus } {
+    match overlay {
+        .Bluetooth => v.blue.close(),
+        _ => {},
+    }
+}
+
+/// Actions that leave open panels, notices and held buttons as they are. False for any other.
+fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs { Host, Bus, Sound, Notify } {
+    let now = Host.ticks()
+    match action {
+        .Volume { delta } => v.status.volume(delta, now),
+        .SetVolume { percent } => v.status.set_volume(percent, now),
+        .Mute => v.status.mute(now),
+        .MicMute => v.status.mic(now),
+        .Brightness { delta } => v.status.brightness(delta, now),
+        .Media { cmd } => v.notices.media(cmd),
+        .Quiet => v.notices.toggle_quiet(),
+        .Choose { row } => match d.overlay {
+            .Network => v.net.choose(row),
+            .Bluetooth => v.blue.choose(row),
+            .Sound => v.status.choose(row),
+            _ => v.notices.choose(row),
+        },
+        .Forget { row } => match d.overlay {
+            .Network => v.net.forget(row),
+            .Bluetooth => v.blue.forget(row),
+            _ => {},
+        },
+        .Respond { accept } => {
+            let value = std.mem.take(mut d.entry)
+            if d.overlay == .Network { v.net.respond(accept, value) } else { v.blue.respond(accept, value) }
+            std.text.zeroize(mut value)
+            d.prompt = .None
+        },
+        _ => return false,
+    }
+    true
+}

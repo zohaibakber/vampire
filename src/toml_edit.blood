@@ -1,0 +1,327 @@
+namespace vampire
+
+// Comment-preserving TOML edits backed by `toml.parse` readback verification.
+
+@derive(Eq, Show) struct TomlKey { section: str, key: str }
+@derive(Eq, Show) enum TomlChange { Set { at: TomlKey, value: str }, Remove { at: TomlKey } }
+@derive(Eq, Show) struct ParseIssue { path: str, line: u64, col: u64, msg: str }
+enum SaveResult { Saved { before: str, text: str, stamp: str }, ParseFailed { issue: ParseIssue }, Refused { reason: str } }
+
+fn format_toml_str(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len() + 2)
+    out.push_byte('"')
+    for ch in s.chars() {
+        let esc = match ch {
+            0x22 => "\\\"", 0x5C => "\\\\", 0x08 => "\\b", 0x09 => "\\t",
+            0x0A => "\\n", 0x0C => "\\f", 0x0D => "\\r", _ => "",
+        }
+        if !esc.is_empty() { out.push_str(esc) }
+        else if ch < 0x20 || ch == 0x7F { out.push_str("\\u${std.text.fmt_hex_u64(ch.to_u64(), 4)}") }
+        else { out.push_char(ch) }
+    }
+    out.push_byte('"')
+    out.finish()
+}
+
+fn format_toml_key(k: str) -> str {
+    if k.is_empty() { return "\"\"" }
+    let bytes: [u8] = k
+    for b in bytes {
+        let bare = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !bare { return format_toml_str(k) }
+    }
+    k.clone()
+}
+
+fn format_toml_array(items: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for item in items { parts.push(format_toml_str(item)) }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+priv fn unquote_key(raw: str) -> str {
+    let s = raw.trim()
+    let q = s.len() >= 2 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'")))
+    if q { s[1..s.len() - 1].clone() } else { s }
+}
+
+priv fn line_end(bytes: [u8], start: u64) -> (u64, bool) {
+    let i = start
+    while i < bytes.len() && bytes[i] != '\n' { i += 1 }
+    if i < bytes.len() { (i + 1, true) } else { (i, false) }
+}
+
+priv fn scan_string(bytes: [u8], i: u64) -> u64 {
+    let (n, q) = (bytes.len(), bytes[i])
+    let multi = i + 2 < n && bytes[i + 1] == q && bytes[i + 2] == q
+    let p = i + if multi { 3u64 } else { 1u64 }
+    while p < n {
+        if q == '"' && bytes[p] == '\\' { p += 2; continue }
+        if multi && bytes[p] == q && p + 2 < n && bytes[p + 1] == q && bytes[p + 2] == q {
+            let run = 3u64
+            while p + run < n && bytes[p + run] == q && run < 5 { run += 1 }
+            return p + run
+        }
+        if !multi && (bytes[p] == q || bytes[p] == '\n') { return if bytes[p] == q { p + 1 } else { p } }
+        p += 1
+    }
+    n
+}
+
+priv fn scan_value(bytes: [u8], start: u64) -> u64 {
+    let (n, i) = (bytes.len(), start)
+    while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+    if i >= n { return i }
+    let b = bytes[i]
+    if b == '"' || b == '\'' { return scan_string(bytes, i) }
+    if b == '[' || b == '{' {
+        let (depth, p) = (1u64, i + 1)
+        while p < n && depth > 0 {
+            let c = bytes[p]
+            if c == '"' || c == '\'' { p = scan_string(bytes, p) }
+            else if c == '#' { while p < n && bytes[p] != '\n' { p += 1 } }
+            else { depth = depth + (if c == '[' || c == '{' { 1 } else { 0 }) - (if c == ']' || c == '}' { 1 } else { 0 }); p += 1 }
+        }
+        return p
+    }
+    let p = i
+    while p < n && bytes[p] != '#' && bytes[p] != '\r' && bytes[p] != '\n' { p += 1 }
+    while p > i && (bytes[p - 1] == ' ' || bytes[p - 1] == '\t') { p -= 1 }
+    p
+}
+
+priv fn find_eq(bytes: [u8], start: u64, limit: u64) -> Option<u64> {
+    let i = start
+    while i < limit {
+        let b = bytes[i]
+        if b == '=' { return .Some(i) }
+        if b == '#' { return .None }
+        i = if b == '"' || b == '\'' { scan_string(bytes, i) } else { i + 1 }
+    }
+    .None
+}
+
+@derive(Copy)
+struct Hit {
+    found: bool = false, line_start: u64 = 0, val_start: u64 = 0, val_end: u64 = 0, entry_end: u64 = 0
+    sec_found: bool = false, sec_insert: u64 = 0, sec_needs_nl: bool = false
+}
+
+priv fn scan_key(text: str, at: TomlKey) -> Hit {
+    let bytes: [u8] = text
+    let (n, hit, cur, array_tbl, i) = (bytes.len(), Hit {}, "", false, 0u64)
+    while i < n {
+        let (after, had_nl) = line_end(bytes, i)
+        let trim_end = if had_nl { after - 1 } else { after }
+        if trim_end > i && bytes[trim_end - 1] == '\r' { trim_end -= 1 }
+        let line = text[i..trim_end].trim()
+        if line.is_empty() || line.starts_with("#") { i = after; continue }
+        if line.starts_with("[") {
+            array_tbl = line.starts_with("[[")
+            let body = line.splitn("#", 2)[0].trim()
+            if !array_tbl && body.ends_with("]") {
+                cur = unquote_key(body[1..body.len() - 1])
+                if !at.section.is_empty() && cur == at.section {
+                    hit.sec_found = true; hit.sec_insert = after; hit.sec_needs_nl = !had_nl
+                }
+            } else { cur = "" }
+            i = after; continue
+        }
+        if find_eq(bytes, i, trim_end) is .Some(eq) {
+            let vs = eq + 1
+            while vs < n && (bytes[vs] == ' ' || bytes[vs] == '\t') { vs += 1 }
+            let ve = scan_value(bytes, vs)
+            let (entry_after, entry_nl) = line_end(bytes, ve)
+            if !array_tbl && !at.section.is_empty() && cur == at.section {
+                hit.sec_insert = entry_after; hit.sec_needs_nl = !entry_nl
+            }
+            if !array_tbl && !hit.found && cur == at.section && unquote_key(text[i..eq]) == at.key {
+                hit.found = true; hit.line_start = i; hit.val_start = vs; hit.val_end = ve; hit.entry_end = entry_after
+            }
+            i = entry_after; continue
+        }
+        i = after
+    }
+    hit
+}
+
+fn set_value(text: str, at: TomlKey, value: str) -> str {
+    let hit = scan_key(text, at)
+    if hit.found { return "${text[0..hit.val_start]}$value${text[hit.val_end..]}" }
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let assign = "${format_toml_key(at.key)} = $value$eol"
+    if hit.sec_found {
+        let nl = if hit.sec_needs_nl { eol } else { "" }
+        return "${text[0..hit.sec_insert]}$nl$assign${text[hit.sec_insert..]}"
+    }
+    let pre = text.clone()
+    if !pre.is_empty() {
+        if !pre.ends_with("\n") { pre.push(eol) }
+        if !pre.ends_with("\n\n") && !pre.ends_with("\r\n\r\n") && !pre.trim().is_empty() { pre.push(eol) }
+    }
+    let hdr = if at.section.is_empty() { "" } else { "[${format_toml_key(at.section)}]$eol" }
+    "$pre$hdr$assign"
+}
+
+fn remove_value(text: str, at: TomlKey) -> str {
+    let hit = scan_key(text, at)
+    if !hit.found { return text.clone() }
+    "${text[0..hit.line_start]}${text[hit.entry_end..]}"
+}
+
+priv fn doc_get(doc: toml.Value, at: TomlKey) -> Option<toml.Value> {
+    if at.section.is_empty() { return doc.get(at.key) }
+    if doc.get_table(at.section) is .Some(t) { t.get(at.key) } else { .None }
+}
+
+priv fn toml_eq(a: toml.Value, b: toml.Value) -> bool {
+    match a {
+        .Str { v: x } => b is .Str { v: y } && x == y,
+        .Int { v: x } => b is .Int { v: y } && x == y,
+        .Float { v: x } => b is .Float { v: y } && x == y,
+        .Bool { v: x } => b is .Bool { v: y } && x == y,
+        .DateTime { raw: rx, kind: kx } => b is .DateTime { raw: ry, kind: ky } && rx == ry && kx == ky,
+        .Array { items: xs } => {
+            let .Array { items: ys } = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() { if !toml_eq(xs[i], ys[i]) { return false } }
+            true
+        },
+        .Table { entries: xs } => {
+            let .Table { entries: ys } = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for e in xs { if !(b.get(e.key) is .Some(o) && toml_eq(e.value, o)) { return false } }
+            true
+        },
+    }
+}
+
+priv fn change_key(ch: TomlChange) -> TomlKey {
+    match ch { .Set { at, .. } => at.clone(), .Remove { at } => at.clone() }
+}
+
+priv fn touched(changes: Vec<TomlChange>, at: TomlKey) -> bool {
+    for ch in changes { if change_key(ch) == at { return true } }
+    false
+}
+
+priv fn unchanged_preserved(before: toml.Value, after: toml.Value, changes: Vec<TomlChange>) -> bool {
+    let .Table { entries: top } = before else { return false }
+    for e in top {
+        let pairs: Vec<(str, str, toml.Value)> = []
+        if e.value is .Table { entries: sub } {
+            for item in sub { pairs.push((e.key.clone(), item.key.clone(), item.value.clone())) }
+        } else { pairs.push(("", e.key.clone(), e.value.clone())) }
+        for pair in pairs {
+            let at = TomlKey { section: pair.0.clone(), key: pair.1.clone() }
+            if !touched(changes, at) && !(doc_get(after, at) is .Some(g) && toml_eq(g, pair.2)) { return false }
+        }
+    }
+    true
+}
+
+/// Applies edits and refuses unless `toml.parse` confirms every target and every untouched key.
+fn apply_changes(text: str, changes: Vec<TomlChange>) -> Option<str> {
+    let before = try { toml.parse(text)? } catch { toml.Error { .. } => return .None }
+    let cur = text.clone()
+    for ch in changes {
+        cur = match ch { .Set { at, value } => set_value(cur, at, value), .Remove { at } => remove_value(cur, at) }
+    }
+    let after = try { toml.parse(cur)? } catch { toml.Error { .. } => return .None }
+    for i in 0..changes.len() {
+        let at = change_key(changes[i])
+        let later = false
+        for j in (i + 1)..changes.len() { if change_key(changes[j]) == at { later = true } }
+        if later { continue }
+        match changes[i] {
+            .Set { at: k, value } => {
+                let parsed = try { toml.parse("v = $value\n")? } catch { toml.Error { .. } => return .None }
+                let (.Some(want), .Some(got)) = (parsed.get("v"), doc_get(after, k)) else { return .None }
+                if !toml_eq(got, want) { return .None }
+            },
+            .Remove { at: k } => if doc_get(after, k) is .Some(_) { return .None },
+        }
+    }
+    if unchanged_preserved(before, after, changes) { .Some(cur) } else { .None }
+}
+
+fn user_config_path() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"}/vampire/vampire.toml"
+}
+
+fn resolve_config_target(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(path)? } catch {
+        std.sys.IoError { .. } => {
+            let cur = path.clone()
+            for _ in 0..16 {
+                let link = try { std.sys.Fs.read_link(cur)? } catch { std.sys.IoError { .. } => return cur }
+                cur = if link.starts_with("/") { link } else { std.path.join(std.path.parent(cur) ?? ".", link) }
+            }
+            cur
+        },
+    }
+}
+
+fn file_stamp_of(path: str) -> str needs { std.sys.Fs } { config_stamp([path.clone()]) }
+
+fn read_user_config(path: str) -> (str, str, Option<ParseIssue>) needs { std.sys.Fs } {
+    let stamp = file_stamp_of(path)
+    if !(std.sys.Fs.exists(path) ?? false) { return ("", stamp, .None) }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return ("", stamp, .Some(ParseIssue { path: path.clone(), line: 1, col: 1, msg: "cannot be read" })),
+        std.Malformed { .. } => return ("", stamp, .Some(ParseIssue { path: path.clone(), line: 1, col: 1, msg: "is not UTF-8 text" })),
+    }
+    try { let _ = toml.parse(text)?; (text, stamp, .None) } catch {
+        toml.Error { line, col, msg, .. } => (text, stamp, .Some(ParseIssue { path: path.clone(), line, col, msg })),
+    }
+}
+
+/// True when the key holds a list or table with comments inside, which a new value would lose.
+priv fn holds_comment(text: str, at: TomlKey) -> bool {
+    let bytes: [u8] = text
+    let hit = scan_key(text, at)
+    if !hit.found { return false }
+    let i = hit.val_start
+    while i < hit.val_end {
+        if bytes[i] == '#' { return true }
+        i = if bytes[i] == '"' || bytes[i] == '\'' { scan_string(bytes, i) } else { i + 1 }
+    }
+    false
+}
+
+/// Why these changes must not be made, or "". `known` is what the person saw, `now` what the file says.
+priv fn objection(known: str, now: str, changes: Vec<TomlChange>) -> str {
+    let (.Ok { value: seen }, .Ok { value: found }) = (try toml.parse(known), try toml.parse(now)) else { return "" }
+    for ch in changes {
+        let at = change_key(ch)
+        let same = match (doc_get(seen, at), doc_get(found, at)) {
+            (.Some(a), .Some(b)) => toml_eq(a, b),
+            (.None, .None) => true,
+            _ => false,
+        }
+        if !same { return "\"${at.key}\" was just changed outside Settings. Look at it, then try again." }
+        if holds_comment(now, at) { return "\"${at.key}\" has comments inside it. Change it in vampire.toml to keep them." }
+    }
+    ""
+}
+
+fn save_changes(path: str, known_text: str, known_stamp: str, changes: Vec<TomlChange>) -> SaveResult needs { std.sys.Fs } {
+    let base = if file_stamp_of(path) != known_stamp {
+        let (fresh, _, issue) = read_user_config(path)
+        if issue is .Some(err) { return .ParseFailed { issue: err } }
+        fresh
+    } else {
+        try { let _ = toml.parse(known_text)?; known_text.clone() } catch {
+            toml.Error { line, col, msg, .. } => return .ParseFailed { issue: ParseIssue { path: path.clone(), line, col, msg } },
+        }
+    }
+    let reason = objection(known_text, base, changes)
+    if !reason.is_empty() { return .Refused { reason } }
+    let .Some(next) = apply_changes(base, changes) else { return .Refused { reason: "Could not verify edit; file left unchanged." } }
+    let target = resolve_config_target(path)
+    let dir = std.path.parent(target) ?? ""
+    try { if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }; std.sys.write_text(target, next)? } catch {
+        std.sys.IoError { .. } => return .Refused { reason: "Could not write $target." },
+    }
+    .Saved { before: base, text: next, stamp: file_stamp_of(path) }
+}

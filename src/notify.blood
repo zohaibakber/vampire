@@ -1,0 +1,540 @@
+namespace vampire
+
+const MAX_POPUPS: u64 = 4
+const MAX_HISTORY: u64 = 50
+const MAX_PLAYERS: u64 = 32
+const MAX_CARD_ACTIONS: u64 = 3
+const DEFAULT_EXPIRE_MS: u64 = 5000
+
+const URGENCY_LOW: u8 = 0
+const URGENCY_NORMAL: u8 = 1
+const URGENCY_CRITICAL: u8 = 2
+
+const CLOSED_EXPIRED: u32 = 1
+const CLOSED_DISMISSED: u32 = 2
+const CLOSED_CLIENT: u32 = 3
+const CLOSED_UNDEFINED: u32 = 4
+
+/// Thin C adapter over sd-bus on the session bus. See native/notify.c.
+extern service Notify {
+    fn start(events: EventLoop) -> bool = "notify_start"
+    fn stop() = "notify_stop"
+    fn next() -> i32 = "notify_next"
+    fn id() -> u32 = "notify_id"
+    fn timeout() -> i32 = "notify_timeout"
+    fn urgency() -> u8 = "notify_urgency"
+    fn transient() -> bool = "notify_transient"
+    fn app() -> std.ffi.CStr = "notify_app"
+    fn summary() -> std.ffi.CStr = "notify_summary"
+    fn body() -> std.ffi.CStr = "notify_body"
+    fn action_count() -> u32 = "notify_action_count"
+    fn action_key(i: u32) -> std.ffi.CStr = "notify_action_key"
+    fn action_label(i: u32) -> std.ffi.CStr = "notify_action_label"
+    fn closed(id: u32, reason: u32) = "notify_closed"
+    fn invoked(id: u32, key: [u8]) = "notify_invoked"
+    fn mpris(dest: [u8], method: [u8]) = "notify_mpris"
+}
+
+@derive(Copy, Eq, Show)
+enum Media { Play, Next, Previous }
+
+fn Media.method(m: Media) -> str {
+    match m {
+        .Play => "PlayPause",
+        .Next => "Next",
+        .Previous => "Previous",
+    }
+}
+
+@derive(Eq, Show)
+struct NoticeAction {
+    key: str
+    label: str
+}
+
+@derive(Eq, Show)
+struct Notice {
+    id: u32
+    app: str = ""
+    summary: str = ""
+    /// Markup stripped, entities decoded, single-line for zero-alloc painting.
+    body: str = ""
+    actions: Vec<NoticeAction> = []
+    urgency: u8 = URGENCY_NORMAL
+    transient: bool = false
+    /// Monotonic ms when this popup expires, or 0 for never.
+    expires_at: u64 = 0
+    read: bool = false
+    /// False for Vampire's own messages (no D-Bus signals emitted).
+    remote: bool = true
+}
+
+@derive(Eq, Show)
+struct Player {
+    name: str
+    owner: str = ""
+    playing: bool = false
+    seen: u64 = 0
+}
+
+@derive(Eq, Show)
+enum ClickOutcome {
+    Miss,
+    Dismiss { id: u32, remote: bool },
+    Invoke { id: u32, key: str, remote: bool },
+}
+
+struct Notices {
+    size: i32 = 14
+    /// Active popups, newest first, at most MAX_POPUPS.
+    popups: Vec<Notice> = []
+    /// History, newest first, at most MAX_HISTORY.
+    history: Vec<Notice> = []
+    players: Vec<Player> = []
+    player_seq: u64 = 0
+    quiet: bool = false
+    unread: u64 = 0
+    local_id: u32 = 0xF0000000
+    running: bool = false
+    hidden: bool = false
+}
+
+/// Strip simple markup tags and decode the basic XML entities in a single pass.
+/// Preserves literal '<' when not starting a tag (e.g. "1 < 2").
+fn clean_body(raw: str) -> str {
+    let out = ""
+    let n = raw.len()
+    let i = 0u64
+    let last_space = true
+    while i < n {
+        let b = raw.byte(i)
+        if b == '<' && i + 1 < n {
+            let next = raw.byte(i + 1)
+            let tag_start = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '/' || next == '!'
+            if tag_start {
+                let j = i + 2
+                let quote = 0u8
+                let found = false
+                while j < n {
+                    let c = raw.byte(j)
+                    if quote != 0 {
+                        if c == quote { quote = 0 }
+                    } else if c == '"' || c == '\'' {
+                        quote = c
+                    } else if c == '>' {
+                        found = true
+                        break
+                    } else if c == '<' {
+                        break
+                    }
+                    j += 1
+                }
+                if found {
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        if b == '&' && entity_at(raw, i) is .Some(found) {
+            out.push(found.1)
+            i += found.0
+            last_space = false
+            continue
+        }
+        if b == '\r' {
+            i += 1
+            continue
+        }
+        if b == '\n' || b == '\t' || b == ' ' {
+            if !last_space {
+                out.push(" ")
+                last_space = true
+            }
+            i += 1
+            continue
+        }
+        let len = std.text.decode_char(raw, i).len
+        out.push(raw[i..i + len])
+        last_space = false
+        i += len
+    }
+    out.trim()
+}
+
+/// The basic XML entity at byte `at`: its length and the character it stands for.
+priv fn entity_at(s: str, at: u64) -> Option<(u64, str)> {
+    for e in [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&quot;", "\""), ("&apos;", "'")] {
+        if std.text.matches_at(s, at, e.0) { return .Some((e.0.len(), e.1.clone())) }
+    }
+    .None
+}
+
+priv fn clip_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    "${s[0..std.text.floor_char_boundary(s, max_bytes)]}…"
+}
+
+priv fn expiry_for(urgency: u8, timeout_ms: i32, now: u64) -> u64 {
+    if urgency == URGENCY_CRITICAL || timeout_ms == 0 { return 0 }
+    let wait = if timeout_ms < 0 { DEFAULT_EXPIRE_MS } else { timeout_ms.to_u64() }
+    now + wait
+}
+
+/// Insert or replace a notice. Returns an evicted remote popup id, if any.
+fn Notices.receive(mut n: Notices, move note: Notice, timeout_ms: i32, now: u64) -> Option<u32> {
+    note.expires_at = expiry_for(note.urgency, timeout_ms, now)
+    let id = note.id
+    if n.popups.find_index({ p => p.id == id }) is .Some(pi) {
+        let _ = n.popups.try_remove(pi)
+    }
+    let was_unread = false
+    if !note.transient {
+        if n.history.find_index({ h => h.id == id }) is .Some(hi) {
+            was_unread = !n.history[hi].read
+            let _ = n.history.try_remove(hi)
+        }
+        if !was_unread { n.unread += 1 }
+        n.history.insert(0, note.clone()) ?? ()
+        while n.history.len() > MAX_HISTORY {
+            let old = n.history.pop() ?? break
+            if !old.read && n.unread > 0 { n.unread -= 1 }
+        }
+    }
+    if n.hidden || (n.quiet && note.urgency != URGENCY_CRITICAL) { return .None }
+    n.popups.insert(0, move note) ?? ()
+    if n.popups.len() > MAX_POPUPS {
+        let evicted = n.popups.pop() ?? return .None
+        if evicted.remote { return .Some(evicted.id) }
+    }
+    .None
+}
+
+fn Notices.close_id(mut n: Notices, id: u32) -> Option<bool> {
+    let .Some(i) = n.popups.find_index({ p => p.id == id }) else { return .None }
+    let .Some(removed) = n.popups.try_remove(i) else { return .None }
+    .Some(removed.remote)
+}
+
+fn Notices.expire(mut n: Notices, now: u64) -> (bool, Vec<u32>) {
+    let changed = false
+    let closed: Vec<u32> = []
+    let i = 0u64
+    while i < n.popups.len() {
+        let exp = n.popups[i].expires_at
+        if exp != 0 && now >= exp {
+            if n.popups.try_remove(i) is .Some(gone) {
+                changed = true
+                if gone.remote { closed.push(gone.id) }
+            }
+        } else {
+            i += 1
+        }
+    }
+    (changed, closed)
+}
+
+/// Milliseconds until the next popup expires, or -1 if none have a deadline.
+fn Notices.wait(n: Notices, now: u64) -> i32 {
+    let soonest = 0u64
+    for p in n.popups {
+        if p.expires_at != 0 && (soonest == 0 || p.expires_at < soonest) {
+            soonest = p.expires_at
+        }
+    }
+    if soonest == 0 { return -1 }
+    if soonest <= now { return 0 }
+    std.num.min(soonest - now, 2147483647u64).to_i32()
+}
+
+fn Notices.post(mut n: Notices, title: str, body: str, now: u64) {
+    n.local_id += 1
+    let note = Notice {
+        id: n.local_id
+        app: "Vampire"
+        summary: clean_body(title)
+        body: clean_body(body)
+        urgency: URGENCY_NORMAL
+        remote: false
+    }
+    let _ = n.receive(move note, -1, now)
+}
+
+fn Notices.toggle_quiet(mut n: Notices) {
+    n.quiet = !n.quiet
+    if n.quiet { n.popups.retain({ p => p.urgency == URGENCY_CRITICAL }) }
+}
+
+fn Notices.mark_read(mut n: Notices) {
+    n.unread = 0
+    for h in mut n.history { h.read = true }
+}
+
+fn Notices.clear(mut n: Notices) {
+    n.history = []
+    n.popups = []
+    n.unread = 0
+}
+
+/// The panel's first two rows are switches, the rest is history to read.
+fn Notices.choose(mut n: Notices, row: u64) {
+    if row == 0 { n.toggle_quiet() }
+    if row == 1 { n.clear() }
+}
+
+fn Notices.has_unread(n: Notices) -> bool { n.unread > 0 }
+
+fn Notices.rows(n: Notices) -> Vec<Row> {
+    let out: Vec<Row> = [
+        Row { title: "Do not disturb", detail: if n.quiet { "On" } else { "Off" }, on: n.quiet },
+        Row { title: "Clear all", detail: if n.history.is_empty() { "Empty" } else { "${n.history.len()}" } },
+    ]
+    for h in n.history {
+        let head = if !h.summary.is_empty() { h.summary.clone() }
+            else if !h.app.is_empty() { h.app.clone() }
+            else { "Notification" }
+        let title = if h.body.is_empty() { head } else { "$head — ${h.body}" }
+        let detail = if h.urgency == URGENCY_CRITICAL { "Critical" } else { clip_utf8(h.app, 18) }
+        out.push(Row { title, detail, on: !h.read })
+    }
+    out
+}
+
+fn Notices.mpris_seen(mut n: Notices, name: str, owner: str, status: str) {
+    if name.is_empty() { return }
+    n.player_seq += 1
+    let seq = n.player_seq
+    let has_status = !status.is_empty()
+    let playing = status == "Playing"
+    if n.players.find_index({ p => p.name == name }) is .Some(i) {
+        if !owner.is_empty() { n.players[i].owner = owner.clone() }
+        if has_status { n.players[i].playing = playing }
+        n.players[i].seen = seq
+        return
+    }
+    if n.players.len() >= MAX_PLAYERS {
+        let oldest = 0u64
+        for i in 1..n.players.len() {
+            if n.players[i].seen < n.players[oldest].seen { oldest = i }
+        }
+        let _ = n.players.try_remove(oldest)
+    }
+    n.players.push(Player { name: name.clone(), owner: owner.clone(), playing, seen: seq })
+}
+
+fn Notices.mpris_gone(mut n: Notices, name: str) {
+    if n.players.find_index({ p => p.name == name }) is .Some(i) {
+        let _ = n.players.try_remove(i)
+    }
+}
+
+fn Notices.mpris_status(mut n: Notices, owner: str, status: str) {
+    if owner.is_empty() || status.is_empty() { return }
+    if n.players.find_index({ p => p.owner == owner }) is .Some(i) {
+        n.player_seq += 1
+        n.players[i].playing = status == "Playing"
+        n.players[i].seen = n.player_seq
+    }
+}
+
+/// The player that is currently Playing (most recent if several), else the most recently seen.
+fn Notices.pick_player(n: Notices) -> Option<str> {
+    let best_playing: Option<u64> = .None
+    let best_any: Option<u64> = .None
+    for i in 0..n.players.len() {
+        if n.players[i].playing {
+            if best_playing is .Some(b) {
+                if n.players[i].seen > n.players[b].seen { best_playing = .Some(i) }
+            } else { best_playing = .Some(i) }
+        }
+        if best_any is .Some(b) {
+            if n.players[i].seen > n.players[b].seen { best_any = .Some(i) }
+        } else { best_any = .Some(i) }
+    }
+    let chosen = if best_playing is .Some(_) { best_playing } else { best_any }
+    match chosen { .Some(i) => .Some(n.players[i].name.clone()), .None => .None }
+}
+
+priv fn card_action_count(note: Notice) -> u64 {
+    let count = 0u64
+    for a in note.actions {
+        if a.key != "default" && count < MAX_CARD_ACTIONS { count += 1 }
+    }
+    count
+}
+
+priv fn has_default_action(note: Notice) -> bool {
+    for a in note.actions {
+        if a.key == "default" { return true }
+    }
+    false
+}
+
+priv fn Notices.px(n: Notices, value: i32) -> i32 { pixels(n.size, value) }
+
+fn Notices.popup_rect(n: Notices, area: Rect, idx: u64) -> Rect {
+    let w = std.num.min(n.px(340), area.w - n.px(16))
+    let x = area.x + area.w - w - n.px(8)
+    let y = area.y + n.px(8)
+    let i = 0u64
+    while i < idx {
+        y += (if card_action_count(n.popups[i]) > 0 { n.px(104) } else { n.px(72) }) + n.px(8)
+        i += 1
+    }
+    let h = if card_action_count(n.popups[idx]) > 0 { n.px(104) } else { n.px(72) }
+    Rect { x, y, w, h }
+}
+
+fn Notices.action_rect(n: Notices, card: Rect, count: u64, i: u64) -> Rect {
+    let gap = n.px(6)
+    let total = card.w - n.px(24) - gap * (count.to_i32() - 1)
+    let bw = total / count.to_i32()
+    Rect { x: card.x + n.px(14) + i.to_i32() * (bw + gap), y: card.y + n.px(66), w: bw, h: n.px(28) }
+}
+
+/// Pure hit test and state update for popup clicks. Caller emits the D-Bus signal.
+fn Notices.hit_click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> ClickOutcome {
+    if n.hidden || (code != 272 && code != 273) { return .Miss }
+    for i in 0..n.popups.len() {
+        let card = n.popup_rect(area, i)
+        if card.y + card.h > area.y + area.h { break }
+        if !card.contains(x, y) { continue }
+        let id = n.popups[i].id
+        let remote = n.popups[i].remote
+        if code == 272 {
+            let count = card_action_count(n.popups[i])
+            let slot = 0u64
+            for a in n.popups[i].actions {
+                if a.key == "default" || slot >= MAX_CARD_ACTIONS { continue }
+                if n.action_rect(card, count, slot).contains(x, y) {
+                    let key = a.key.clone()
+                    let _ = n.popups.try_remove(i)
+                    return .Invoke { id, key, remote }
+                }
+                slot += 1
+            }
+            if has_default_action(n.popups[i]) {
+                let _ = n.popups.try_remove(i)
+                return .Invoke { id, key: "default", remote }
+            }
+        }
+        let _ = n.popups.try_remove(i)
+        return .Dismiss { id, remote }
+    }
+    .Miss
+}
+
+fn Notices.start(mut n: Notices, events: EventLoop) needs { Notify } {
+    n.running = Notify.start(events)
+}
+
+fn Notices.stop(mut n: Notices) needs { Notify } {
+    if n.running { Notify.stop() }
+    n.running = false
+}
+
+fn Notices.media(n: Notices, cmd: Media) needs { Notify } {
+    if !n.running { return }
+    let .Some(dest) = n.pick_player() else { return }
+    Notify.mpris(dest, cmd.method())
+}
+
+/// Drain incoming session-bus events and expire due popups. True when visible state changed.
+fn Notices.turn(mut n: Notices, now: u64) -> bool needs { Notify } {
+    let changed = false
+    let had_unread = n.unread > 0
+    if n.running {
+        loop {
+            let kind = Notify.next()
+            if kind == 0 { break }
+            if kind == 1 {
+                let actions: Vec<NoticeAction> = []
+                let nact = Notify.action_count()
+                for i in 0..nact {
+                    actions.push(NoticeAction {
+                        key: Notify.action_key(i).to_str() ?? ""
+                        label: Notify.action_label(i).to_str() ?? ""
+                    })
+                }
+                let note = Notice {
+                    id: Notify.id()
+                    app: Notify.app().to_str() ?? ""
+                    summary: clean_body(Notify.summary().to_str() ?? "")
+                    body: clean_body(Notify.body().to_str() ?? "")
+                    actions
+                    urgency: Notify.urgency()
+                    transient: Notify.transient()
+                    remote: true
+                }
+                let timeout = Notify.timeout()
+                if n.receive(move note, timeout, now) is .Some(evicted) {
+                    Notify.closed(evicted, CLOSED_UNDEFINED)
+                }
+                changed = true
+            } else if kind == 2 {
+                let id = Notify.id()
+                if n.close_id(id) is .Some(remote) {
+                    if remote { Notify.closed(id, CLOSED_CLIENT) }
+                    changed = true
+                }
+            } else if kind == 3 {
+                n.mpris_seen(Notify.app().to_str() ?? "", Notify.summary().to_str() ?? "", Notify.body().to_str() ?? "")
+            } else if kind == 4 {
+                n.mpris_gone(Notify.app().to_str() ?? "")
+            } else if kind == 5 {
+                n.mpris_status(Notify.app().to_str() ?? "", Notify.body().to_str() ?? "")
+            }
+        }
+    }
+    let (expired, closed) = n.expire(now)
+    for id in closed { Notify.closed(id, CLOSED_EXPIRED) }
+    changed || expired || (n.unread > 0) != had_unread
+}
+
+fn Notices.click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> bool needs { Notify } {
+    match n.hit_click(area, x, y, code) {
+        .Miss => false,
+        .Dismiss { id, remote } => {
+            if remote && n.running { Notify.closed(id, CLOSED_DISMISSED) }
+            true
+        },
+        .Invoke { id, key, remote } => {
+            if remote && n.running {
+                Notify.invoked(id, key)
+                Notify.closed(id, CLOSED_DISMISSED)
+            }
+            true
+        },
+    }
+}
+
+/// Draw at most MAX_POPUPS cards at the top right below the bar. Draws nothing when hidden.
+fn Notices.paint(n: Notices, c: Canvas, area: Rect) needs { Host } {
+    if n.hidden || n.popups.is_empty() { return }
+    let t = c.t
+    for i in 0..n.popups.len() {
+        let note = n.popups[i]
+        let card = n.popup_rect(area, i)
+        if card.y + card.h > area.y + area.h { break }
+        let border = if note.urgency == URGENCY_CRITICAL { t.accent }
+            else if note.urgency == URGENCY_LOW { t.line }
+            else { t.tint(92) }
+        c.fill(card.x - 1, card.y - 1, card.w + 2, card.h + 2, border)
+        c.box(card, t.surface)
+        let stripe = if note.urgency == URGENCY_LOW { t.muted } else { t.accent }
+        c.fill(card.x, card.y, n.px(3), card.h, stripe)
+        let title = if !note.summary.is_empty() { note.summary } else { note.app }
+        c.label_in(card.x + n.px(14), card.y + n.px(12), card.w - n.px(28), t.text, title)
+        if !note.body.is_empty() {
+            c.label_in(card.x + n.px(14), card.y + n.px(38), card.w - n.px(28), t.muted, note.body)
+        }
+        let count = card_action_count(note)
+        let slot = 0u64
+        for a in note.actions {
+            if a.key == "default" || slot >= MAX_CARD_ACTIONS { continue }
+            let b = n.action_rect(card, count, slot)
+            c.box(b, t.raised)
+            c.label_in(b.x + n.px(8), b.y + n.px(5), b.w - n.px(16), t.text, a.label)
+            slot += 1
+        }
+    }
+}

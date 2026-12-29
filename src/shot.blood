@@ -1,0 +1,149 @@
+namespace vampire
+
+// Screenshots. The frame is kept as it was when the key went down, so menus and tooltips stay in the picture.
+
+@derive(Copy, Eq, Show)
+enum Shot { Area, Window, Screen }
+
+extern service Shots {
+    fn freeze(r: Renderer) -> bool = "shot_freeze"
+    fn draw(r: Renderer) = "shot_draw"
+    fn thaw() = "shot_thaw"
+    /// Encodes and saves in the background. SHOT_SAVED brings the outcome.
+    fn save(x: i32, y: i32, w: i32, h: i32, path: [u8]) -> bool = "shot_save"
+    fn ok() -> bool = "shot_ok"
+    /// The file, or what went wrong.
+    fn text() -> std.ffi.CStr = "shot_text"
+    fn time() -> std.ffi.CStr = "shot_time"
+}
+
+/// Choosing what to keep of the frozen frame.
+@derive(Copy)
+struct Framing { from: Option<(i32, i32)> = .None, x: i32 = 0, y: i32 = 0 }
+
+/// What the drag covers. .None for a plain click.
+fn Framing.area(f: Framing) -> Option<Rect> {
+    let .Some(from) = f.from else { return .None }
+    let x = std.num.min(from.0, f.x)
+    let y = std.num.min(from.1, f.y)
+    let r = Rect { x, y, w: std.num.max(from.0, f.x) - x, h: std.num.max(from.1, f.y) - y }
+    if r.w < 4 || r.h < 4 { .None } else { .Some(r) }
+}
+
+/// The whole tile under a point, title bar included, or the screen when there is none.
+fn Desktop.frame_at(d: Desktop, x: i32, y: i32) -> Rect {
+    let ws = d.desks[d.active]
+    let area = d.area(d.w, d.h)
+    let screen = Rect { x: 0, y: 0, w: d.w, h: d.h }
+    let .Some(i) = ws.hit(area, x, y) else { return screen }
+    let .Some(r) = ws.bounds(area, i) else { return screen }
+    inset(r, d.cfg.gap)
+}
+
+fn Desktop.focused_frame(d: Desktop) -> Rect {
+    let ws = d.desks[d.active]
+    let screen = Rect { x: 0, y: 0, w: d.w, h: d.h }
+    if ws.windows.is_empty() { return screen }
+    let .Some(r) = ws.bounds(d.area(d.w, d.h), ws.focus) else { return screen }
+    inset(r, d.cfg.gap)
+}
+
+/// XDG_PICTURES_DIR from user-dirs.dirs, or "".
+fn pictures(dirs: str, home: str) -> str {
+    for raw in dirs.lines() {
+        let line = raw.trim()
+        if !line.starts_with("XDG_PICTURES_DIR=\"") || !line.ends_with("\"") { continue }
+        let parts = line.split("\"")
+        if parts.len() >= 2 { return parts[1].replace("$$HOME", home) }
+    }
+    ""
+}
+
+/// A new file in the screenshot folder, which is created if need be. "" when it cannot be.
+fn shot_path(folder: str) -> str needs { Shots, std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dir = folder.clone()
+    if dir.starts_with("~/") { dir = "$home/${dir[2..]}" }
+    if dir.is_empty() {
+        let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+        let base = pictures(std.sys.Fs.read_text("$config/user-dirs.dirs") ?? "", home)
+        dir = "${if base.is_empty() || base == home { "$home/Pictures" } else { base }}/Screenshots"
+    }
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return "" }
+    let name = "$dir/Screenshot ${Shots.time().to_str() ?? ""}"
+    let path = "$name.png"
+    for n in 2..100u64 {
+        if !(std.sys.Fs.exists(path) ?? true) { return path }
+        path = "$name $n.png"
+    }
+    ""
+}
+
+/// Freeze the frame just drawn, before anyone sees it change.
+fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std.sys.Fs, std.sys.Env } {
+    d.shoot = .None
+    if d.overlay.secure() || d.greeter { return }
+    if !Shots.freeze(r) {
+        d.notice = "The screenshot could not be taken."
+        return
+    }
+    match shot {
+        .Screen => d.keep(Rect { x: 0, y: 0, w: d.w, h: d.h }),
+        .Window => d.keep(d.focused_frame()),
+        .Area => {
+            d.framing = Framing { x: -1, y: -1 }
+            d.show(.Shoot)
+        },
+    }
+}
+
+fn Desktop.keep(mut d: Desktop, area: Rect) needs { Shots, std.sys.Fs, std.sys.Env } {
+    let path = shot_path(d.cfg.shots)
+    if path.is_empty() { d.notice = "The screenshot folder could not be created. Check screenshot.folder in vampire.toml." }
+    else if !Shots.save(area.x, area.y, area.w, area.h, "$path\0") { d.notice = "The screenshot could not be taken." }
+}
+
+/// The mouse while framing: a drag keeps its area, a click the window under it.
+fn Desktop.framed(mut d: Desktop, kind: i32, e: Event) -> Action {
+    d.framing.x = std.num.clamp(e.x, 0, d.w)
+    d.framing.y = std.num.clamp(e.y, 0, d.h)
+    if kind == BUTTON_DOWN {
+        if e.code != 272 { return .Show { overlay: .None } }
+        d.framing.from = .Some((d.framing.x, d.framing.y))
+    } else if kind == BUTTON_UP && d.framing.from is .Some(_) {
+        return .Keep { area: d.framing.area() ?? d.frame_at(d.framing.x, d.framing.y) }
+    }
+    .Redraw
+}
+
+fn Desktop.paint_framing(d: Desktop, c: Canvas, w: i32, h: i32) needs { Host, Shots } {
+    Shots.draw(c.r)
+    let r = d.framing.area() ?? d.frame_at(d.framing.x, d.framing.y)
+    let _ = Host.blend(c.r, 1)
+    let _ = Host.color(c.r, 0, 0, 0, 130)
+    c.shade(0, 0, w, r.y)
+    c.shade(0, r.y + r.h, w, h - r.y - r.h)
+    c.shade(0, r.y, r.x, r.h)
+    c.shade(r.x + r.w, r.y, w - r.x - r.w, r.h)
+    let _ = Host.blend(c.r, 0)
+    c.fill(r.x, r.y, r.w, 1, c.t.accent)
+    c.fill(r.x, r.y + r.h - 1, r.w, 1, c.t.accent)
+    c.fill(r.x, r.y, 1, r.h, c.t.accent)
+    c.fill(r.x + r.w - 1, r.y, 1, r.h, c.t.accent)
+    let size = "${r.w} × ${r.h}"
+    let wide = c.width(size) + d.px(16)
+    let y = if r.y >= d.px(30) { r.y - d.px(30) } else { r.y + d.px(6) }
+    let x = std.num.min(r.x, w - wide)
+    c.fill(x, y, wide, d.px(26), c.t.background)
+    c.label(x + d.px(8), y + d.px(3), c.t.text, size)
+    let hint = "Drag an area or click a window        Enter  Whole screen        Esc  Cancel"
+    let room = std.num.min(c.width(hint) + d.px(40), w)
+    c.fill((w - room) / 2, h - d.px(88), room, d.px(36), c.t.background)
+    c.label_in((w - room) / 2 + d.px(20), h - d.px(80), room - d.px(40), c.t.text, hint)
+}
+
+/// Fills with the colour already set, for see-through shading.
+priv fn Canvas.shade(c: Canvas, x: i32, y: i32, w: i32, h: i32) needs { Host } {
+    if w <= 0 || h <= 0 { return }
+    let _ = Host.fill(c.r, BoxF { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() })
+}

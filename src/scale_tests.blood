@@ -1,0 +1,60 @@
+namespace vampire
+
+test "density defaults are bounded and bad physical dimensions are ignored" {
+    assert density_size(1.5) == 21
+    assert density_size(4.0) == 32
+    assert density_size(0.0) == 14
+    assert physical_size(3840, 2160, 508, 286) == 28
+    assert physical_size(3840, 2160, 0, 0) == 14
+    assert physical_size(3840, 2160, 160, 290) == 14
+    assert physical_size(1920, 1080, 510, 287) == 14
+    assert !merge([], ALT).explicit_size
+    let doc = toml.parse("[theme]\nfont_size = 14\n")?
+    assert merge([Layer { path: "test", doc }], ALT).explicit_size
+}
+
+test "scaled controls fit their panels and their centres select the drawn action" {
+    let screens: [(i32, i32, i32); 6] = [(640, 480, 32), (1920, 1080, 14), (1920, 1080, 20), (1920, 1080, 32), (3840, 2160, 28), (800, 600, 10)]
+    for (w, h, size) in screens {
+        let d = Desktop { w, h, gauges: Gauges { network: "Wi-Fi", sound: "50%", battery: "80%", bluetooth: "BT" } }
+        d.configure(Config { font_size: size })
+        let area = d.area(w, h)
+        d.bar.widths = [d.px(52), d.px(64), d.px(36), d.px(20), d.px(44)]
+        d.bar.items = d.bar_items(w)
+        let edge = d.bar_end(w)
+        for item in d.bar.items {
+            let b = item.at
+            assert b.x + b.w <= edge && b.x >= d.desk_button(d.desks.len(), w).x
+            if item.panel != .None {
+                assert d.bar_click(b.x + b.w / 2, b.y + b.h / 2) == .Show { overlay: item.panel }
+            }
+            edge = b.x
+        }
+        d.apps = command_apps()
+        for overlay in [Overlay.Apps, Overlay.Power, Overlay.Sound, Overlay.Network, Overlay.Bluetooth, Overlay.Notices] {
+            d.show(overlay)
+            let p = panel(d, area)
+            assert p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h
+            let rows = d.visible_rows(p)
+            assert rows >= 1 && rows <= 8
+            if d.lines() > 0 { d.choice = d.lines() - 1 }
+            for i in 0..rows {
+                let b = d.row_at(p, i)
+                assert p.contains(b.x, b.y) && p.contains(b.x + b.w - 1, b.y + b.h - 1)
+                assert b.y + b.h <= p.y + p.h - d.px(40)
+                assert overlay_click(d, area, b.x + b.w / 2, b.y + b.h / 2, 272) == d.pick(d.first_row(p) + i)
+            }
+        }
+        d.show(.Ask { act: .Logout })
+        let button = d.ask_button(panel(d, area), 1)
+        assert overlay_click(d, area, button.x + button.w / 2, button.y + button.h / 2, 272) == .Confirm { act: .Logout }
+        d.show(.None)
+        d.open(CALC)
+        let close = d.close_button(area)
+        assert click(d, area, close.x + close.w / 2, close.y + close.h / 2) == .Focus { index: 0, close: true }
+        let body = d.content(d.area(w, h))
+        let seven = d.calc.button_rect(body, 4)
+        d.calc.click(body, seven.x + seven.w / 2, seven.y + seven.h / 2)
+        assert d.calc.entry == "7"
+    }
+}

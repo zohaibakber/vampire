@@ -1,0 +1,845 @@
+namespace vampire
+
+const NET_SIG_PROPS: u32 = 100
+const NET_SIG_ADDED: u32 = 101
+const NET_SIG_REMOVED: u32 = 102
+const NET_SIG_OWNER: u32 = 103
+const NET_SIG_DEV_STATE: u32 = 104
+const NET_SIG_AC_STATE: u32 = 105
+const NET_READ: u32 = 110
+const NET_SCAN: u32 = 111
+const NET_RADIO: u32 = 112
+const NET_ACTIVATE: u32 = 113
+const NET_ADD_ACTIVATE: u32 = 114
+const NET_DEACTIVATE: u32 = 115
+const NET_DELETE: u32 = 116
+const NET_DELETE_BROKEN: u32 = 117
+const NET_SETTINGS_BASE: u32 = 120
+const NET_SETTINGS_END: u32 = 200
+
+const NM_SERVICE: str = "org.freedesktop.NetworkManager"
+const NM_PATH: str = "/org/freedesktop/NetworkManager"
+const NM_OM_PATH: str = "/org/freedesktop"
+const NM_IFACE: str = "org.freedesktop.NetworkManager"
+const NM_DEV_IFACE: str = "org.freedesktop.NetworkManager.Device"
+const NM_WIFI_IFACE: str = "org.freedesktop.NetworkManager.Device.Wireless"
+const NM_AP_IFACE: str = "org.freedesktop.NetworkManager.AccessPoint"
+const NM_AC_IFACE: str = "org.freedesktop.NetworkManager.Connection.Active"
+const NM_CONN_IFACE: str = "org.freedesktop.NetworkManager.Settings.Connection"
+
+const NM_DEV_ETHERNET: u64 = 1
+const NM_DEV_WIFI: u64 = 2
+const NM_DEV_STATE_DISCONNECTED: u64 = 30
+const NM_DEV_STATE_PREPARE: u64 = 40
+const NM_DEV_STATE_ACTIVATED: u64 = 100
+const NM_DEV_STATE_FAILED: u64 = 120
+const NM_AC_ACTIVATING: u64 = 1
+const NM_AC_ACTIVATED: u64 = 2
+const NM_AC_DEACTIVATED: u64 = 4
+
+const NM_AP_PRIVACY: u64 = 0x1
+const NM_SEC_PSK: u64 = 0x100
+const NM_SEC_802_1X: u64 = 0x200
+const NM_SEC_SAE: u64 = 0x400
+const NM_SEC_OWE: u64 = 0x800
+const NM_SEC_OWE_TM: u64 = 0x1000
+const NM_SEC_SUITE_B: u64 = 0x2000
+
+const NM_REASON_NO_SECRETS: u64 = 7
+const NM_REASON_SUPPLICANT_DISCONNECT: u64 = 8
+const NM_REASON_SUPPLICANT_TIMEOUT: u64 = 11
+const NM_REASON_USER_REQUESTED: u64 = 39
+const NM_REASON_SSID_NOT_FOUND: u64 = 53
+const NM_AC_REASON_USER_DISCONNECTED: u64 = 2
+const NM_AC_REASON_NO_SECRETS: u64 = 9
+const NM_AC_REASON_LOGIN_FAILED: u64 = 10
+
+@derive(Copy, Eq, Show)
+enum WifiSecurity { Open, Wep, WpaPsk, Sae, Owe, Enterprise }
+
+fn WifiSecurity.has_password(s: WifiSecurity) -> bool { s == .WpaPsk || s == .Sae || s == .Wep }
+
+struct NetDevice {
+    path: str = ""
+    kind: u64 = 0
+    state: u64 = 0
+    iface_name: str = ""
+    active_conn: str = ""
+    active_ap: str = ""
+}
+
+struct NetAp {
+    path: str = ""
+    device_path: str = ""
+    ssid: Vec<u8> = []
+    strength: i32 = 0
+    security: WifiSecurity = .Open
+}
+
+/// A profile NetworkManager keeps.
+struct NetSaved {
+    conn_type: str = ""
+    ssid: Vec<u8> = []
+    security: WifiSecurity = .Open
+}
+
+struct NetActive {
+    path: str = ""
+    conn_path: str = ""
+    specific_obj: str = ""
+    id: str = ""
+    conn_type: str = ""
+    state: u64 = 0
+}
+
+/// A network to join, and the access point to join it through.
+struct NetTarget {
+    ssid: Vec<u8>
+    display: str
+    key: str
+    security: WifiSecurity
+    device_path: str
+    ap_path: str
+}
+
+/// One line of the Wi-Fi list: every access point with the same name and security.
+struct NetWifi {
+    target: NetTarget
+    saved_conn: str
+    active_conn: str
+    strength: i32
+    /// Connected now.
+    on: bool
+    /// NetworkManager is bringing it up.
+    activating: bool
+}
+
+/// The password question on screen.
+struct NetAsk {
+    target: NetTarget
+    detail: str
+}
+
+/// The connection NetworkManager is making for us.
+struct NetPending {
+    target: NetTarget
+    /// Its profile and active connection, empty until NetworkManager names them.
+    conn_path: str = ""
+    ac_path: str = ""
+    /// This attempt made the profile, so a wrong password deletes it.
+    is_new: bool = false
+}
+
+/// How a connection attempt ended.
+enum NetEnd {
+    Connected
+    WrongPassword
+    /// `error` is empty when nothing needs saying.
+    Failed { error: str }
+}
+
+struct Network {
+    started: bool = false
+    service_present: bool = false
+    wireless_enabled: bool = false
+    wireless_hw_enabled: bool = true
+    radio_busy: bool = false
+    read: BusRead = BusRead {}
+    devices: Vec<NetDevice> = []
+    aps: Vec<NetAp> = []
+    saved: Map<str, NetSaved> = Map.new()
+    /// Profiles being read, by the call id that will answer.
+    pending_settings: Map<u32, str> = Map.new()
+    settings_queue: Vec<str> = []
+    active: Vec<NetActive> = []
+    /// The Wi-Fi list in row order, rebuilt when what it shows changes.
+    wifi: Vec<NetWifi> = []
+    error_msg: str = ""
+    asked: Option<NetAsk> = .None
+    pending: Option<NetPending> = .None
+    /// A saved profile whose password stopped working. Its replacement removes it.
+    outdated: str = ""
+}
+
+fn Network.start(mut x: Network) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_start(mut ops)
+    x.run(move ops)
+}
+
+fn Network.step_start(mut x: Network, mut ops: Vec<BusOp>) {
+    x.started = true
+    ops.push(.Watch { id: NET_SIG_PROPS, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'" })
+    ops.push(.Watch { id: NET_SIG_ADDED, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'" })
+    ops.push(.Watch { id: NET_SIG_REMOVED, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'" })
+    ops.push(.Watch { id: NET_SIG_OWNER, rule: c"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.NetworkManager'" })
+    ops.push(.Watch { id: NET_SIG_DEV_STATE, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Device',member='StateChanged'" })
+    ops.push(.Watch { id: NET_SIG_AC_STATE, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Connection.Active',member='StateChanged'" })
+    x.request_read(mut ops)
+}
+
+/// The panel came up: look for networks, or ask again who is there.
+fn Network.open(mut x: Network) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_open(mut ops)
+    x.run(move ops)
+}
+
+fn Network.step_open(mut x: Network, mut ops: Vec<BusOp>) {
+    if x.service_present && x.wireless_enabled && x.wireless_hw_enabled {
+        x.request_scan(mut ops)
+    } else if x.started && !x.read.busy {
+        x.request_read(mut ops)
+    }
+}
+
+fn Network.event(mut x: Network, id: u32, ok: bool, text: str) -> bool needs { Bus } {
+    let ops: Vec<BusOp> = []
+    let changed = x.step_event(id, ok, text, mut ops)
+    x.run(move ops)
+    changed
+}
+
+fn Network.step_event(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
+    let changed = x.apply(id, ok, text, mut ops)
+    if changed { x.wifi = x.networks() }
+    changed
+}
+
+priv fn Network.apply(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
+    if id >= NET_SETTINGS_BASE && id < NET_SETTINGS_END {
+        return x.on_settings_reply(id, ok, text, mut ops)
+    }
+    match id {
+        NET_READ => {
+            let changed = x.on_read_reply(ok, text, mut ops)
+            if x.read.finish() { x.request_read(mut ops) }
+            changed
+        },
+        NET_SIG_PROPS | NET_SIG_ADDED | NET_SIG_REMOVED | NET_DELETE_BROKEN => {
+            x.request_read(mut ops)
+            false
+        },
+        NET_SIG_OWNER => x.on_owner_changed(text, mut ops),
+        NET_SIG_DEV_STATE | NET_SIG_AC_STATE => {
+            let end = if id == NET_SIG_DEV_STATE { x.device_end(text) } else { x.active_end(text) }
+            let changed = x.settle(end, mut ops)
+            x.request_read(mut ops)
+            changed
+        },
+        NET_RADIO | NET_ACTIVATE | NET_ADD_ACTIVATE | NET_DEACTIVATE | NET_DELETE => {
+            x.on_call_reply(id, ok, text)
+            x.request_read(mut ops)
+            true
+        },
+        _ => false,
+    }
+}
+
+fn Network.rows(x: Network) -> Vec<Row> {
+    let out = [x.radio_row()]
+    for d in x.wired() {
+        let title = if d.iface_name.is_empty() { "Ethernet" } else { "Ethernet (${d.iface_name})" }
+        out.push(Row { title, detail: "Connected", on: true })
+    }
+    for w in x.wifi {
+        let busy = x.is_busy(w)
+        let detail = net_row_detail(w.on, busy, !w.saved_conn.is_empty(), w.target.security)
+        out.push(Row { title: w.target.display.clone(), detail, on: w.on, busy, level: w.strength })
+    }
+    out
+}
+
+fn Network.choose(mut x: Network, row: u64) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_choose(row, mut ops)
+    x.run(move ops)
+}
+
+fn Network.step_choose(mut x: Network, row: u64, mut ops: Vec<BusOp>) {
+    x.error_msg = ""
+    if row == 0 {
+        x.toggle_radio(mut ops)
+    } else if x.wired().get_cloned(row - 1) is .Some(d) {
+        if !d.active_conn.is_empty() { net_deactivate(d.active_conn, mut ops) }
+    } else if x.network_at(row) is .Some(w) {
+        x.join(w, mut ops)
+    }
+}
+
+fn Network.forget(mut x: Network, row: u64) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_forget(row, mut ops)
+    x.run(move ops)
+}
+
+fn Network.step_forget(mut x: Network, row: u64, mut ops: Vec<BusOp>) {
+    x.error_msg = ""
+    if x.network_at(row) is .Some(w) && !w.saved_conn.is_empty() {
+        x.delete(w.saved_conn, NET_DELETE, mut ops)
+        x.wifi = x.networks()
+    }
+}
+
+fn Network.prompt(x: Network) -> Option<Prompt> {
+    let .Some(ask) = x.asked else { return .None }
+    .Some(Prompt { title: ask.target.display.clone(), detail: ask.detail.clone(), entry: true, secret: true })
+}
+
+fn Network.respond(mut x: Network, accept: bool, value: str) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_respond(accept, value, mut ops)
+    x.run(move ops)
+}
+
+fn Network.step_respond(mut x: Network, accept: bool, value: str, mut ops: Vec<BusOp>) {
+    let .Some(ask) = std.mem.take(mut x.asked) else { return }
+    x.error_msg = ""
+    if !accept {
+        x.outdated = ""
+        return
+    }
+    let problem = net_password_problem(ask.target.security, value)
+    if !problem.is_empty() {
+        x.error_msg = problem.clone()
+        x.asked = .Some(NetAsk { target: ask.target.clone(), detail: problem })
+        return
+    }
+    x.add_and_activate(ask.target, value, mut ops)
+}
+
+fn Network.summary(x: Network) -> str {
+    if !x.service_present { return "" }
+    if x.active_wifi_name() is .Some(name) { return name }
+    if x.ethernet_connected() { return "Ethernet" }
+    if x.has_device(NM_DEV_WIFI) || x.has_device(NM_DEV_ETHERNET) { "Offline" } else { "" }
+}
+
+/// What went wrong since last asked.
+fn Network.take_error(mut x: Network) -> str {
+    std.mem.take(mut x.error_msg)
+}
+
+priv fn Network.run(mut x: Network, move ops: Vec<BusOp>) needs { Bus } {
+    for op in move ops {
+        if bus_send(move op) is .Some(id) { x.unsent(id) }
+    }
+}
+
+/// The bus would not take the call, so no reply will come.
+priv fn Network.unsent(mut x: Network, id: u32) {
+    match id {
+        NET_READ => x.read = BusRead {},
+        NET_RADIO => {
+            x.radio_busy = false
+            x.error_msg = "Could not change Wi-Fi state"
+        },
+        NET_ACTIVATE | NET_ADD_ACTIVATE => {
+            x.pending = .None
+            x.error_msg = "Could not connect"
+        },
+        NET_DEACTIVATE => x.error_msg = "Could not disconnect",
+        NET_DELETE => x.error_msg = "Could not forget network",
+        _ => { let _ = x.pending_settings.remove(id) },
+    }
+}
+
+/// The answer to something the user asked for.
+priv fn Network.on_call_reply(mut x: Network, id: u32, ok: bool, text: str) {
+    if id == NET_RADIO { x.radio_busy = false }
+    if !ok {
+        if id == NET_ACTIVATE || id == NET_ADD_ACTIVATE { x.pending = .None }
+        x.error_msg = bus_error(text, "Network error")
+    } else if id == NET_ACTIVATE || id == NET_ADD_ACTIVATE {
+        if std.mem.take(mut x.pending) is .Some(p) {
+            // AddAndActivateConnection answers (profile, active connection), the other only the latter.
+            if id == NET_ADD_ACTIVATE { p.conn_path = bus_string(text, 0) ?? "" }
+            p.ac_path = bus_string(text, if id == NET_ADD_ACTIVATE { 1u64 } else { 0u64 }) ?? ""
+            x.pending = .Some(move p)
+        }
+    }
+}
+
+priv fn Network.request_read(mut x: Network, mut ops: Vec<BusOp>) {
+    if x.read.start() {
+        ops.push(.Call { id: NET_READ, fields: bus_fields([NM_SERVICE, NM_OM_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", ""]) })
+    }
+}
+
+priv fn Network.request_scan(x: Network, mut ops: Vec<BusOp>) {
+    for d in x.devices {
+        if d.kind == NM_DEV_WIFI {
+            ops.push(.Call { id: NET_SCAN, fields: bus_fields([NM_SERVICE, d.path.clone(), NM_WIFI_IFACE, "RequestScan", "a{sv}", "0"]) })
+        }
+    }
+}
+
+priv fn Network.toggle_radio(mut x: Network, mut ops: Vec<BusOp>) {
+    if !x.service_present || !x.has_device(NM_DEV_WIFI) || !x.wireless_hw_enabled || x.radio_busy { return }
+    x.radio_busy = true
+    let next = if x.wireless_enabled { "false" } else { "true" }
+    ops.push(.Call { id: NET_RADIO, fields: bus_fields([NM_SERVICE, NM_PATH, "org.freedesktop.DBus.Properties", "Set", "ssv", NM_IFACE, "WirelessEnabled", "b", next]) })
+}
+
+/// A network's row was chosen: leave it, or connect, asking for the password if it is new.
+priv fn Network.join(mut x: Network, w: NetWifi, mut ops: Vec<BusOp>) {
+    let security = w.target.security
+    if x.is_busy(w) { return }
+    if w.on && !w.active_conn.is_empty() {
+        net_deactivate(w.active_conn, mut ops)
+    } else if security == .Enterprise {
+        x.error_msg = "Enterprise Wi-Fi is not supported in this version"
+    } else if !w.saved_conn.is_empty() {
+        ops.push(.Call { id: NET_ACTIVATE, fields: bus_fields([NM_SERVICE, NM_PATH, NM_IFACE, "ActivateConnection", "ooo", w.saved_conn.clone(), w.target.device_path.clone(), w.target.ap_path.clone()]) })
+        x.pending = .Some(NetPending { target: w.target.clone(), conn_path: w.saved_conn.clone() })
+    } else if security.has_password() {
+        x.asked = .Some(NetAsk { target: w.target.clone(), detail: net_security_label(security) })
+    } else {
+        x.add_and_activate(w.target, "", mut ops)
+    }
+}
+
+priv fn Network.add_and_activate(mut x: Network, target: NetTarget, secret: str, mut ops: Vec<BusOp>) {
+    // The security section: its size and entries. A password, when there is one, comes last.
+    let security: Vec<str> = match target.security {
+        .WpaPsk => ["2", "key-mgmt", "s", "wpa-psk", "psk", "s"],
+        .Sae => ["2", "key-mgmt", "s", "sae", "psk", "s"],
+        .Wep => ["3", "key-mgmt", "s", "none", "wep-key-type", "u", "1", "wep-key0", "s"],
+        .Owe => ["1", "key-mgmt", "s", "owe"],
+        .Open | .Enterprise => [],
+    }
+    let f = bus_fields([NM_SERVICE, NM_PATH, NM_IFACE, "AddAndActivateConnection", "a{sa{sv}}oo",
+        if security.is_empty() { "2" } else { "3" },
+        "connection", "2", "type", "s", "802-11-wireless", "id", "s", target.display.clone(),
+        "802-11-wireless", "2", "mode", "s", "infrastructure", "ssid", "ay", std.text.show(target.ssid.len())])
+    for byte in target.ssid { bus_push(mut f, std.text.show(byte)) }
+    if !security.is_empty() {
+        bus_push(mut f, "802-11-wireless-security")
+        for part in security { bus_push(mut f, part) }
+        if target.security.has_password() { bus_push(mut f, secret) }
+    }
+    bus_push(mut f, target.device_path)
+    bus_push(mut f, target.ap_path)
+    ops.push(.Call { id: NET_ADD_ACTIVATE, fields: f })
+    x.pending = .Some(NetPending { target: target.clone(), is_new: true })
+}
+
+priv fn Network.delete(mut x: Network, conn_path: str, id: u32, mut ops: Vec<BusOp>) {
+    ops.push(.Call { id, fields: bus_fields([NM_SERVICE, conn_path.clone(), NM_CONN_IFACE, "Delete", ""]) })
+    let _ = x.saved.remove(conn_path)
+}
+
+priv fn Network.on_owner_changed(mut x: Network, text: str, mut ops: Vec<BusOp>) -> bool {
+    let .Some(owner) = bus_new_owner(text, NM_SERVICE) else { return false }
+    // Everything learnt from the previous owner is void.
+    x.devices.clear()
+    x.aps.clear()
+    x.active.clear()
+    x.saved.clear()
+    x.pending_settings.clear()
+    x.settings_queue.clear()
+    x.pending = .None
+    x.asked = .None
+    x.service_present = !owner.is_empty()
+    if x.service_present {
+        x.request_read(mut ops)
+    } else {
+        x.wireless_enabled = false
+        x.radio_busy = false
+        x.read = BusRead {}
+    }
+    true
+}
+
+/// A device reports (new state, old state, reason). .Some when that ends our attempt.
+priv fn Network.device_end(x: Network, signal: str) -> Option<NetEnd> {
+    let .Some(p) = x.pending else { return .None }
+    if bus_header(signal, "path") != p.target.device_path { return .None }
+    let .Some(state) = bus_number(signal, 0) else { return .None }
+    let .Some(old) = bus_number(signal, 1) else { return .None }
+    let .Some(reason) = bus_number(signal, 2) else { return .None }
+    if state == NM_DEV_STATE_ACTIVATED { return .Some(.Connected) }
+    let dropped = state == NM_DEV_STATE_DISCONNECTED && old >= NM_DEV_STATE_PREPARE
+    if state != NM_DEV_STATE_FAILED && !dropped { return .None }
+    let supplicant = reason == NM_REASON_SUPPLICANT_DISCONNECT || reason == NM_REASON_SUPPLICANT_TIMEOUT
+    if reason == NM_REASON_NO_SECRETS || (supplicant && p.target.security.has_password()) {
+        return .Some(.WrongPassword)
+    }
+    .Some(.Failed { error: match reason {
+        0 | NM_REASON_USER_REQUESTED => "",
+        NM_REASON_SUPPLICANT_DISCONNECT => "Wrong password",
+        NM_REASON_SUPPLICANT_TIMEOUT => "Connection timed out",
+        NM_REASON_SSID_NOT_FOUND => "Network out of range",
+        _ => "Connection failed",
+    } })
+}
+
+/// An active connection reports (state, reason). .Some when that ends our attempt.
+priv fn Network.active_end(x: Network, signal: str) -> Option<NetEnd> {
+    let .Some(p) = x.pending else { return .None }
+    if p.ac_path.is_empty() || bus_header(signal, "path") != p.ac_path { return .None }
+    let .Some(state) = bus_number(signal, 0) else { return .None }
+    let .Some(reason) = bus_number(signal, 1) else { return .None }
+    match state {
+        NM_AC_ACTIVATED => .Some(.Connected),
+        NM_AC_DEACTIVATED => .Some(match reason {
+            NM_AC_REASON_NO_SECRETS | NM_AC_REASON_LOGIN_FAILED => .WrongPassword,
+            0 | NM_AC_REASON_USER_DISCONNECTED => .Failed { error: "" },
+            // NetworkManager's two activation timeouts.
+            6 | 7 => .Failed { error: "Connection timed out" },
+            _ => .Failed { error: "Connection failed" },
+        }),
+        _ => .None,
+    }
+}
+
+/// Closes the attempt. False when there was nothing to close.
+priv fn Network.settle(mut x: Network, move ended: Option<NetEnd>, mut ops: Vec<BusOp>) -> bool {
+    let .Some(end) = ended else { return false }
+    let .Some(p) = std.mem.take(mut x.pending) else { return false }
+    match end {
+        .Connected => {
+            let old = std.mem.take(mut x.outdated)
+            if p.is_new && !old.is_empty() { x.delete(old, NET_DELETE_BROKEN, mut ops) }
+            x.error_msg = ""
+        },
+        .WrongPassword => {
+            if !p.is_new {
+                x.outdated = p.conn_path.clone()
+            } else if !p.conn_path.is_empty() {
+                x.delete(p.conn_path, NET_DELETE_BROKEN, mut ops)
+            }
+            x.error_msg = "Wrong password"
+            if p.target.security.has_password() {
+                x.asked = .Some(NetAsk { target: p.target.clone(), detail: "Wrong password — try again" })
+            }
+        },
+        .Failed { error } => if !error.is_empty() { x.error_msg = error.clone() },
+    }
+    true
+}
+
+priv fn Network.on_read_reply(mut x: Network, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
+    if !ok {
+        x.service_present = false
+        x.devices.clear()
+        x.aps.clear()
+        x.active.clear()
+        return true
+    }
+    if (try x.read_objects(text)).is_err() { return false }
+    x.service_present = true
+    x.request_settings(mut ops)
+    true
+}
+
+/// Takes devices, access points and active connections from a GetManagedObjects reply,
+/// and queues the saved profiles not read yet.
+priv fn Network.read_objects(mut x: Network, reply: str) fails { std.json.Bad } {
+    let devices: Vec<NetDevice> = []
+    let aps: Vec<NetAp> = []
+    let active: Vec<NetActive> = []
+    let profiles: Vec<str> = []
+    let ap_devices: Map<str, str> = Map.new()
+    let objects = std.json.Cursor.new(reply).field("body")?.index(0)?
+
+    while objects.next_field()? is .Some(obj) {
+        let path = obj.key_str()?
+        let ifaces = obj.value
+        // A radio spreads over two interfaces, in either order.
+        let device = NetDevice { path: path.clone() }
+        let is_device = false
+        while ifaces.next_field()? is .Some(ifc) {
+            if ifc.key_eq(NM_IFACE) {
+                let props = ifc.value
+                x.wireless_enabled = props.bool_or("WirelessEnabled", x.wireless_enabled)?
+                x.wireless_hw_enabled = props.bool_or("WirelessHardwareEnabled", true)?
+            } else if ifc.key_eq(NM_DEV_IFACE) {
+                let props = ifc.value
+                is_device = true
+                device.kind = props.u64_or("DeviceType", device.kind)?
+                device.state = props.u64_or("State", 0)?
+                device.iface_name = props.str_or("Interface", "")?
+                device.active_conn = props.str_or("ActiveConnection", "")?
+            } else if ifc.key_eq(NM_WIFI_IFACE) {
+                let props = ifc.value
+                is_device = true
+                device.kind = NM_DEV_WIFI
+                device.active_ap = props.str_or("ActiveAccessPoint", "")?
+                if props.opt_field("AccessPoints")? is .Some(list) {
+                    let items = list
+                    while items.next_elem()? is .Some(item) { ap_devices.insert(item.as_str()?, path.clone()) }
+                }
+            } else if ifc.key_eq(NM_AP_IFACE) {
+                let props = ifc.value
+                let flags = props.u64_or("Flags", 0)?
+                let wpa = props.u64_or("WpaFlags", 0)?
+                let rsn = props.u64_or("RsnFlags", 0)?
+                aps.push(NetAp {
+                    path: path.clone(),
+                    ssid: net_read_bytes(props, "Ssid")?,
+                    strength: std.num.clamp(props.i64_or("Strength", 0)?, 0, 100).to_i32(),
+                    security: detect_security(flags, wpa, rsn),
+                })
+            } else if ifc.key_eq(NM_AC_IFACE) {
+                let props = ifc.value
+                active.push(NetActive {
+                    path: path.clone(),
+                    conn_path: props.str_or("Connection", "")?,
+                    specific_obj: props.str_or("SpecificObject", "")?,
+                    id: props.str_or("Id", "")?,
+                    conn_type: props.str_or("Type", "")?,
+                    state: props.u64_or("State", 0)?,
+                })
+            } else if ifc.key_eq(NM_CONN_IFACE) {
+                profiles.push(path.clone())
+            }
+        }
+        if is_device { devices.push(move device) }
+    }
+
+    // An access point its radio has not listed yet is still reached through the first one.
+    let radio = if devices.find_index({ d => d.kind == NM_DEV_WIFI }) is .Some(i) { devices[i].path.clone() } else { "" }
+    for ap in mut aps { ap.device_path = ap_devices.get_cloned(ap.path) ?? radio.clone() }
+
+    let gone = [k.clone() for k in x.saved.keys_view() if !profiles.contains(k)]
+    for k in gone { let _ = x.saved.remove(k) }
+    for p in profiles {
+        if !x.saved.contains_str(p) && !x.is_reading(p) { x.settings_queue.push(p.clone()) }
+    }
+
+    x.devices = devices
+    x.aps = aps
+    x.active = active
+}
+
+priv fn Network.is_reading(x: Network, path: str) -> bool {
+    for v in x.pending_settings.values_view() {
+        if v == path { return true }
+    }
+    x.settings_queue.contains(path)
+}
+
+/// Reads queued profiles while there are call ids free to hear the answers on.
+priv fn Network.request_settings(mut x: Network, mut ops: Vec<BusOp>) {
+    for id in NET_SETTINGS_BASE..NET_SETTINGS_END {
+        if x.settings_queue.is_empty() { return }
+        if x.pending_settings.contains(id) { continue }
+        let path = x.settings_queue.pop() ?? return
+        ops.push(.Call { id, fields: bus_fields([NM_SERVICE, path.clone(), NM_CONN_IFACE, "GetSettings", ""]) })
+        x.pending_settings.insert(id, path)
+    }
+}
+
+priv fn Network.on_settings_reply(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
+    let changed = false
+    if x.pending_settings.remove(id) is .Some(path) && ok {
+        if (try net_read_profile(text)).ok() is .Some(profile) {
+            x.saved.insert(path, profile)
+            changed = true
+        }
+    }
+    x.request_settings(mut ops)
+    changed
+}
+
+priv fn net_read_profile(reply: str) -> NetSaved fails { std.json.Bad } {
+    let settings = std.json.Cursor.new(reply).field("body")?.index(0)?
+    let profile = NetSaved {}
+    if settings.opt_field("connection")? is .Some(c) { profile.conn_type = c.str_or("type", "")? }
+    if settings.opt_field("802-11-wireless")? is .Some(w) { profile.ssid = net_read_bytes(w, "ssid")? }
+    if settings.opt_field("802-11-wireless-security")? is .Some(s) {
+        profile.security = match s.str_or("key-mgmt", "")? {
+            "wpa-psk" => .WpaPsk,
+            "sae" => .Sae,
+            "none" => .Wep,
+            "owe" => .Owe,
+            "wpa-eap" | "wpa-eap-suite-b-192" => .Enterprise,
+            _ => .Open,
+        }
+    }
+    profile
+}
+
+/// Connected wired links, listed under the Wi-Fi switch.
+priv fn Network.wired(x: Network) -> Vec<NetDevice> {
+    if !x.service_present { return [] }
+    [d.clone() for d in x.devices if d.kind == NM_DEV_ETHERNET && d.state == NM_DEV_STATE_ACTIVATED]
+}
+
+/// The Wi-Fi list: connected, then saved, then the rest, each strongest first.
+priv fn Network.networks(x: Network) -> Vec<NetWifi> {
+    if !x.service_present || !x.wireless_enabled || !x.wireless_hw_enabled || !x.has_device(NM_DEV_WIFI) {
+        return []
+    }
+    let out: Vec<NetWifi> = []
+    let by_key: Map<str, u64> = Map.new()
+    for ap in x.aps {
+        let in_use = x.devices.any({ d => d.kind == NM_DEV_WIFI && d.active_ap == ap.path })
+        if ap.ssid.is_empty() && !in_use { continue }
+        let key = net_merge_key(ap.ssid, ap.security)
+        if by_key.get_view_str(key) is .Some(i) {
+            // Join through the access point in use, or else the strongest.
+            if in_use || ap.strength > out[i].strength {
+                out[i].target.ap_path = ap.path.clone()
+                out[i].target.device_path = ap.device_path.clone()
+            }
+            out[i].strength = std.num.max(out[i].strength, ap.strength)
+            if in_use { out[i].on = true }
+            continue
+        }
+        let saved_conn = x.saved_for(ap.ssid, ap.security)
+        let current = x.active_for(ap.path, saved_conn)
+        by_key.insert(key.clone(), out.len())
+        out.push(NetWifi {
+            target: NetTarget { ssid: ap.ssid.clone(), display: net_ssid_name(ap.ssid), key, security: ap.security, device_path: ap.device_path.clone(), ap_path: ap.path.clone() },
+            saved_conn,
+            active_conn: current.path.clone(),
+            strength: ap.strength,
+            on: in_use || current.state == NM_AC_ACTIVATED,
+            activating: current.state == NM_AC_ACTIVATING,
+        })
+    }
+    out.sort_by { a, b => net_cmp(a, b) }
+    out
+}
+
+/// The network on a row. The rows above the list are the switch and the wired links.
+priv fn Network.network_at(x: Network, row: u64) -> Option<NetWifi> {
+    let first = 1 + x.wired().len()
+    if row < first { return .None }
+    x.wifi.get_cloned(row - first)
+}
+
+priv fn Network.is_busy(x: Network, w: NetWifi) -> bool {
+    w.activating || (x.pending is .Some(p) && p.target.key == w.target.key)
+}
+
+priv fn Network.radio_row(x: Network) -> Row {
+    let title = "Wi-Fi"
+    if !x.service_present { return Row { title, detail: "NetworkManager unavailable" } }
+    if !x.has_device(NM_DEV_WIFI) { return Row { title, detail: "No Wi-Fi adapter" } }
+    if !x.wireless_hw_enabled { return Row { title, detail: "Blocked by switch" } }
+    Row { title, detail: if x.wireless_enabled { "On" } else { "Off" }, on: x.wireless_enabled, busy: x.radio_busy }
+}
+
+priv fn Network.saved_for(x: Network, ssid: Vec<u8>, security: WifiSecurity) -> str {
+    for path in x.saved.keys_view() {
+        if x.saved.get_view_str(path) is .Some(s) && s.conn_type == "802-11-wireless" && s.ssid == ssid && s.security == security {
+            return path.clone()
+        }
+    }
+    ""
+}
+
+/// The live connection through this access point or saved profile, or an empty one.
+priv fn Network.active_for(x: Network, ap_path: str, saved_conn: str) -> NetActive {
+    for c in x.active {
+        if c.state != NM_AC_DEACTIVATED && (c.specific_obj == ap_path || (!saved_conn.is_empty() && c.conn_path == saved_conn)) {
+            return c.clone()
+        }
+    }
+    NetActive {}
+}
+
+priv fn Network.active_wifi_name(x: Network) -> Option<str> {
+    for d in x.devices {
+        if d.kind == NM_DEV_WIFI && d.state == NM_DEV_STATE_ACTIVATED {
+            for ap in x.aps {
+                if ap.path == d.active_ap { return .Some(net_ssid_name(ap.ssid)) }
+            }
+        }
+    }
+    for c in x.active {
+        if c.conn_type == "802-11-wireless" && c.state == NM_AC_ACTIVATED && !c.id.is_empty() {
+            return .Some(c.id.clone())
+        }
+    }
+    .None
+}
+
+priv fn Network.ethernet_connected(x: Network) -> bool {
+    !x.wired().is_empty() || x.active.any({ c => c.conn_type == "802-3-ethernet" && c.state == NM_AC_ACTIVATED })
+}
+
+priv fn Network.has_device(x: Network, kind: u64) -> bool {
+    x.devices.any({ d => d.kind == kind })
+}
+
+priv fn detect_security(flags: u64, wpa: u64, rsn: u64) -> WifiSecurity {
+    let sec = wpa | rsn
+    let has_eap = (sec & (NM_SEC_802_1X | NM_SEC_SUITE_B)) != 0
+    let has_psk = (sec & NM_SEC_PSK) != 0
+    let has_sae = (sec & NM_SEC_SAE) != 0
+    let has_owe = (sec & (NM_SEC_OWE | NM_SEC_OWE_TM)) != 0
+    if has_eap && !has_psk && !has_sae { return .Enterprise }
+    if has_psk { return .WpaPsk }
+    if has_sae { return .Sae }
+    if has_owe { return .Owe }
+    if (flags & NM_AP_PRIVACY) != 0 { return .Wep }
+    .Open
+}
+
+priv fn net_deactivate(active_conn: str, mut ops: Vec<BusOp>) {
+    ops.push(.Call { id: NET_DEACTIVATE, fields: bus_fields([NM_SERVICE, NM_PATH, NM_IFACE, "DeactivateConnection", "o", active_conn.clone()]) })
+}
+
+/// Why `secret` cannot be the password, or an empty string.
+priv fn net_password_problem(security: WifiSecurity, secret: str) -> str {
+    match security {
+        .WpaPsk | .Sae if secret.len() < 8 || secret.len() > 64 => "Password must be 8–64 characters",
+        .Wep if secret.is_empty() => "Enter the WEP key",
+        _ => "",
+    }
+}
+
+priv fn net_security_label(sec: WifiSecurity) -> str {
+    match sec {
+        .Open => "Open",
+        .Wep => "WEP",
+        .WpaPsk => "WPA2",
+        .Sae => "WPA3",
+        .Owe => "Enhanced Open",
+        .Enterprise => "Enterprise (unsupported)",
+    }
+}
+
+priv fn net_row_detail(connected: bool, busy: bool, saved: bool, sec: WifiSecurity) -> str {
+    let label = net_security_label(sec)
+    if busy { return "Connecting…" }
+    if connected { return "Connected · $label" }
+    if saved { return "Saved · $label" }
+    label
+}
+
+priv fn net_rank(w: NetWifi) -> u8 {
+    if w.on { 0 } else if !w.saved_conn.is_empty() { 1 } else { 2 }
+}
+
+priv fn net_cmp(a: NetWifi, b: NetWifi) -> Ordering {
+    if net_rank(a) != net_rank(b) { return net_rank(a).cmp(net_rank(b)) }
+    if a.strength != b.strength { return b.strength.cmp(a.strength) }
+    std.text.cmp(std.text.lower(a.target.display), std.text.lower(b.target.display))
+}
+
+/// SSIDs are bytes, so two can look alike once decoded. Group on the bytes.
+priv fn net_merge_key(ssid: Vec<u8>, sec: WifiSecurity) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in ssid { out.push_hex(b.to_u64(), 2, .Lower) }
+    "${out.to_str() ?? ""} $sec"
+}
+
+priv fn net_ssid_name(ssid: Vec<u8>) -> str {
+    if ssid.is_empty() { "Hidden network" } else { std.text.from_utf8_lossy(ssid.view_of()) }
+}
+
+priv fn net_read_bytes(props: std.json.Cursor, key: str) -> Vec<u8> fails { std.json.Bad } {
+    let out: Vec<u8> = []
+    if props.opt_field(key)? is .Some(arr) {
+        let cur = arr
+        while cur.next_elem()? is .Some(elem) {
+            out.push(std.num.clamp(elem.as_u64()?, 0, 255).to_u8())
+        }
+    }
+    out
+}

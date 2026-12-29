@@ -1,0 +1,352 @@
+// Included by xwayland.c. Only connection setup waits for X replies.
+#include <xcb/xcb.h>
+#include <xcb/xcbext.h>
+#include <xcb/composite.h>
+#include <xcb/xfixes.h>
+#define ATOMS(X)                                                                                           \
+    X(WL_SURFACE_SERIAL)                                                                                   \
+    X(WM_PROTOCOLS) X(WM_DELETE_WINDOW) X(WM_TAKE_FOCUS) X(WM_STATE) X(_NET_WM_NAME) X(_NET_WM_STATE)      \
+        X(_NET_WM_STATE_FULLSCREEN) X(_NET_SUPPORTED) X(_NET_SUPPORTING_WM_CHECK) X(_NET_ACTIVE_WINDOW)    \
+            X(UTF8_STRING) X(CLIPBOARD) X(TARGETS) X(INCR) X(VAMPIRE_SELECTION) X(WM_S0) X(_NET_WM_CM_S0)
+#define INDEX(a) A##a,
+#define NAME(a) #a,
+enum { ATOMS(INDEX) COUNT };
+static const char *names[] = {ATOMS(NAME)};
+static xcb_atom_t atoms[COUNT];
+#define A(a) atoms[A##a]
+static xcb_connection_t *conn;
+static uint32_t root, manager, focused;
+enum { LIMIT_X = 512, PROPS = 6 };
+typedef struct {
+    uint32_t id, parent;
+    uint64_t serial, surface;
+    int x, y, w, h;
+    bool menu, mapped, input, take, del, full;
+    char title[512], legacy[512];
+    unsigned pending[PROPS];
+    bool again[PROPS];
+} Window;
+static Window windows[LIMIT_X];
+static struct {
+    uint64_t id, serial;
+} waiting[LIMIT_X];
+static uint32_t props[PROPS];
+
+static Window *find_window(uint32_t id) {
+    if (id)
+        for (Window *w = windows; w < windows + LIMIT_X; w++)
+            if (w->id == id) return w;
+    return NULL;
+}
+static void publish(Window *w) {
+    if (!w->surface) return;
+    Window *p = find_window(w->parent);
+    vp_x_window(w->surface, w->id, *w->title ? w->title : w->legacy, p ? p->surface : 0,
+                w->x - (p ? p->x : 0), w->y - (p ? p->y : 0), w->menu, w->full);
+}
+static void pair_window(Window *w) {
+    if (!w->serial || !w->mapped || w->surface) return;
+    for (int i = 0; i < LIMIT_X; i++)
+        if (waiting[i].serial == w->serial) {
+            w->surface = waiting[i].id;
+            waiting[i].serial = waiting[i].id = 0;
+            if (w->menu && !w->parent) w->parent = focused;
+            publish(w);
+            return;
+        }
+}
+void x_commit(uint64_t id, uint64_t serial) {
+    for (int i = 0; i < LIMIT_X; i++)
+        if (!waiting[i].id) {
+            waiting[i].id = id;
+            waiting[i].serial = serial;
+            for (Window *w = windows; w < windows + LIMIT_X; w++)
+                if (w->serial == serial) pair_window(w);
+            return;
+        }
+}
+void x_forget(uint64_t id) {
+    for (int i = 0; i < LIMIT_X; i++) {
+        if (waiting[i].id == id) waiting[i].id = waiting[i].serial = 0;
+        if (windows[i].surface == id) windows[i].surface = windows[i].serial = 0;
+    }
+}
+static void property(uint32_t id, uint32_t key, uint32_t type, int n, const void *data) {
+    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, id, key, type, 32, n, data);
+}
+static void protocol(Window *w, uint32_t atom) {
+    xcb_client_message_event_t e = {.response_type = XCB_CLIENT_MESSAGE,
+                                    .window = w->id,
+                                    .type = A(WM_PROTOCOLS),
+                                    .format = 32,
+                                    .data.data32 = {atom, XCB_CURRENT_TIME}};
+    xcb_send_event(conn, 0, w->id, 0, (char *)&e);
+}
+void x_close(uint32_t id) {
+    Window *w = find_window(id);
+    if (!w) return;
+    if (w->del)
+        protocol(w, A(WM_DELETE_WINDOW));
+    else
+        xcb_kill_client(conn, id);
+    xcb_flush(conn);
+}
+void x_focus(uint32_t id) {
+    if (!conn || focused == id) return;
+    Window *w = find_window(id);
+    focused = w ? id : 0;
+    property(root, A(_NET_ACTIVE_WINDOW), XCB_ATOM_WINDOW, 1, &focused);
+    xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT, w && w->input ? id : XCB_NONE,
+                        XCB_CURRENT_TIME);
+    if (w && w->take) protocol(w, A(WM_TAKE_FOCUS));
+    xcb_flush(conn);
+}
+static void notify_size(Window *w) {
+    xcb_configure_notify_event_t e = {.response_type = XCB_CONFIGURE_NOTIFY,
+                                      .event = w->id,
+                                      .window = w->id,
+                                      .x = w->x,
+                                      .y = w->y,
+                                      .width = w->w,
+                                      .height = w->h};
+    char packet[32] = {0};
+    memcpy(packet, &e, sizeof e);
+    xcb_send_event(conn, 0, w->id, XCB_EVENT_MASK_STRUCTURE_NOTIFY, packet);
+}
+void x_configure(uint32_t id, int x, int y, int width, int height) {
+    Window *w = find_window(id);
+    if (!w || (w->x == x && w->y == y && w->w == width && w->h == height)) return;
+    w->x = x;
+    w->y = y;
+    w->w = width;
+    w->h = height;
+    xcb_configure_window(conn, id, 31, (uint32_t[]){x, y, width, height, 0});
+    notify_size(w);
+    xcb_flush(conn);
+}
+static void fetch(Window *w, int i) {
+    if (w->pending[i])
+        w->again[i] = true;
+    else
+        w->pending[i] = xcb_get_property(conn, 0, w->id, props[i], 0, 0, 128).sequence;
+}
+static bool contains(uint32_t *v, int n, uint32_t a) {
+    for (int i = 0; i < n; i++)
+        if (v[i] == a) return true;
+    return false;
+}
+static void properties(void) {
+    for (Window *w = windows; w < windows + LIMIT_X; w++)
+        if (w->id)
+            for (int i = 0; i < PROPS; i++) {
+                void *reply = NULL;
+                if (!w->pending[i] || !xcb_poll_for_reply(conn, w->pending[i], &reply, NULL)) continue;
+                w->pending[i] = 0;
+                if (w->again[i]) {
+                    w->again[i] = false;
+                    fetch(w, i);
+                }
+                xcb_get_property_reply_t *r = reply;
+                if (!r) continue;
+                uint32_t *v = xcb_get_property_value(r);
+                int len = xcb_get_property_value_length(r), n = r->format == 32 ? len / 4 : 0;
+                bool old_input = w->input, old_take = w->take;
+                if (i < 2) {
+                    char *s = i ? w->legacy : w->title;
+                    int bytes = r->format == 8 ? SDL_min(len, 511) : 0;
+                    memcpy(s, v, bytes);
+                    s[bytes] = 0;
+                } else if (i == 2) {
+                    w->del = contains(v, n, A(WM_DELETE_WINDOW));
+                    w->take = contains(v, n, A(WM_TAKE_FOCUS));
+                } else if (i == 3)
+                    w->input = n < 2 || !(v[0] & 1) || v[1];
+                else if (i == 4) {
+                    if (n) w->parent = v[0];
+                } else
+                    w->full = contains(v, n, A(_NET_WM_STATE_FULLSCREEN));
+                if (w->id == focused && (old_input != w->input || old_take != w->take)) {
+                    focused = 0;
+                    x_focus(w->id);
+                }
+                free(r);
+                publish(w);
+            }
+}
+#include "xselection.c"
+
+static void event(xcb_generic_event_t *e) {
+    int type = e->response_type & 127;
+    if (e->response_type & 128 && type != XCB_CLIENT_MESSAGE && type != XCB_SELECTION_NOTIFY) return;
+    selection_event(e, type);
+    switch (type) {
+    case XCB_CREATE_NOTIFY: {
+        xcb_create_notify_event_t *c = (void *)e;
+        if (c->parent != root || c->window == manager || find_window(c->window)) break;
+        for (Window *w = windows; w < windows + LIMIT_X; w++)
+            if (!w->id) {
+                *w = (Window){.id = c->window,
+                              .menu = c->override_redirect,
+                              .x = c->x,
+                              .y = c->y,
+                              .w = c->width,
+                              .h = c->height,
+                              .input = true};
+                xcb_change_window_attributes(conn, w->id, XCB_CW_EVENT_MASK,
+                                             (uint32_t[]){XCB_EVENT_MASK_PROPERTY_CHANGE});
+                break;
+            }
+        break;
+    }
+    case XCB_MAP_REQUEST:
+    case XCB_MAP_NOTIFY: {
+        uint32_t id = ((xcb_map_notify_event_t *)e)->window;
+        Window *w = find_window(id);
+        if (!w || w->mapped) break;
+        w->mapped = true;
+        if (type == XCB_MAP_NOTIFY) w->menu = ((xcb_map_notify_event_t *)e)->override_redirect;
+        for (int i = 0; i < PROPS; i++)
+            fetch(w, i);
+        if (type == XCB_MAP_REQUEST) {
+            property(id, A(WM_STATE), A(WM_STATE), 2, (uint32_t[]){1, 0});
+            xcb_map_window(conn, id);
+        }
+        pair_window(w);
+        break;
+    }
+    case XCB_UNMAP_NOTIFY:
+    case XCB_DESTROY_NOTIFY: {
+        Window *w = find_window(((xcb_destroy_notify_event_t *)e)->window);
+        if (!w) break;
+        if (focused == w->id) x_focus(0);
+        if (w->surface) vp_x_window(w->surface, 0, NULL, 0, 0, 0, false, false);
+        w->mapped = false;
+        w->surface = w->serial = 0;
+        if (type == XCB_DESTROY_NOTIFY) {
+            for (int i = 0; i < PROPS; i++)
+                if (w->pending[i]) xcb_discard_reply(conn, w->pending[i]);
+            *w = (Window){0};
+        } else
+            xcb_delete_property(conn, w->id, A(WM_STATE));
+        break;
+    }
+    case XCB_CONFIGURE_REQUEST: {
+        xcb_configure_request_event_t *q = (void *)e;
+        Window *w = find_window(q->window);
+        if (!w) break;
+        if (w->mapped)
+            notify_size(w);
+        else {
+            uint32_t values[] = {q->x,       q->y,         q->width, q->height, q->border_width,
+                                 q->sibling, q->stack_mode};
+            int n = 0;
+            for (int i = 0; i < 7; i++)
+                if (q->value_mask & (1 << i)) values[n++] = values[i];
+            xcb_configure_window(conn, w->id, q->value_mask, values);
+        }
+        break;
+    }
+    case XCB_CONFIGURE_NOTIFY: {
+        xcb_configure_notify_event_t *q = (void *)e;
+        Window *w = find_window(q->window);
+        if (w && (w->menu || !w->mapped)) {
+            w->x = q->x;
+            w->y = q->y;
+            w->w = q->width;
+            w->h = q->height;
+            publish(w);
+        }
+        break;
+    }
+    case XCB_PROPERTY_NOTIFY: {
+        xcb_property_notify_event_t *p = (void *)e;
+        Window *w = find_window(p->window);
+        if (w && w->mapped)
+            for (int i = 0; i < PROPS; i++)
+                if (props[i] == p->atom) fetch(w, i);
+        break;
+    }
+    case XCB_CLIENT_MESSAGE: {
+        xcb_client_message_event_t *m = (void *)e;
+        Window *w = find_window(m->window);
+        if (!w || m->format != 32) break;
+        uint32_t *d = m->data.data32;
+        if (m->type == A(_NET_ACTIVE_WINDOW) && w->mapped && !w->menu && w->surface)
+            vp_x_activate(w->surface);
+        if (m->type == A(WL_SURFACE_SERIAL)) {
+            w->serial = ((uint64_t)d[1] << 32) | d[0];
+            pair_window(w);
+        }
+        if (m->type == A(_NET_WM_STATE) && d[0] <= 2 && contains(d + 1, 2, A(_NET_WM_STATE_FULLSCREEN))) {
+            w->full = d[0] == 2 ? !w->full : d[0];
+            property(w->id, A(_NET_WM_STATE), XCB_ATOM_ATOM, w->full, &A(_NET_WM_STATE_FULLSCREEN));
+            publish(w);
+        }
+        break;
+    }
+    }
+}
+static int receive(int fd, uint32_t mask, void *data) {
+    xcb_generic_event_t *e;
+    while ((e = xcb_poll_for_event(conn))) {
+        event(e);
+        free(e);
+    }
+    properties();
+    selection_reply();
+    while ((e = xcb_poll_for_queued_event(conn))) {
+        event(e);
+        free(e);
+    }
+    xcb_flush(conn);
+    if (xcb_connection_has_error(conn)) kill(pid, SIGKILL);
+
+    return 0;
+}
+static void xwm_stop(void) {
+    if (!conn) return;
+    selection_stop();
+    xcb_disconnect(conn);
+    conn = NULL;
+    focused = 0;
+    memset(windows, 0, sizeof windows);
+    memset(waiting, 0, sizeof waiting);
+}
+static bool xwm_start(int fd) {
+    wm = -1;
+    conn = xcb_connect_to_fd(fd, NULL);
+    if (xcb_connection_has_error(conn)) return false;
+    root = xcb_setup_roots_iterator(xcb_get_setup(conn)).data->root;
+    xcb_intern_atom_cookie_t cookies[COUNT];
+    for (int i = 0; i < COUNT; i++)
+        cookies[i] = xcb_intern_atom(conn, 0, strlen(names[i]), names[i]);
+    for (int i = 0; i < COUNT; i++) {
+        xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(conn, cookies[i], NULL);
+        if (!r) return false;
+        atoms[i] = r->atom;
+        free(r);
+    }
+    memcpy(props,
+           (uint32_t[]){A(_NET_WM_NAME), XCB_ATOM_WM_NAME, A(WM_PROTOCOLS), XCB_ATOM_WM_HINTS,
+                        XCB_ATOM_WM_TRANSIENT_FOR, A(_NET_WM_STATE)},
+           sizeof props);
+    manager = xcb_generate_id(conn);
+    xcb_create_window(conn, 0, manager, root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, 0,
+                      XCB_CW_EVENT_MASK, (uint32_t[]){XCB_EVENT_MASK_PROPERTY_CHANGE});
+    uint32_t supported[] = {A(_NET_WM_NAME), A(_NET_WM_STATE), A(_NET_WM_STATE_FULLSCREEN),
+                            A(_NET_SUPPORTING_WM_CHECK), A(_NET_ACTIVE_WINDOW)};
+    property(root, A(_NET_SUPPORTED), XCB_ATOM_ATOM, sizeof supported / sizeof *supported, supported);
+    property(root, A(_NET_SUPPORTING_WM_CHECK), XCB_ATOM_WINDOW, 1, &manager);
+    property(manager, A(_NET_SUPPORTING_WM_CHECK), XCB_ATOM_WINDOW, 1, &manager);
+    xcb_change_property(conn, 0, manager, A(_NET_WM_NAME), A(UTF8_STRING), 8, 7, "Vampire");
+    xcb_set_selection_owner(conn, manager, A(WM_S0), 0);
+    xcb_set_selection_owner(conn, manager, A(_NET_WM_CM_S0), 0);
+    selection_start();
+    xcb_change_window_attributes(
+        conn, root, XCB_CW_EVENT_MASK,
+        (uint32_t[]){XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY});
+    xcb_composite_redirect_subwindows(conn, root, XCB_COMPOSITE_REDIRECT_MANUAL);
+    io = wl_event_loop_add_fd(loop, xcb_get_file_descriptor(conn), WL_EVENT_READABLE, receive, NULL);
+    receive(0, 0, NULL);
+    return io != NULL;
+}

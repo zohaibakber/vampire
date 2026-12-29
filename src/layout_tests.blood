@@ -1,0 +1,112 @@
+namespace vampire
+
+test "one window fills the output and the right window gets the odd pixel" {
+    let screen = Rect { x: 0, y: 0, w: 801, h: 600 }
+    assert tile(screen, 1, 0, 50) == screen
+    assert tile(screen, 2, 0, 50) == Rect { w: 400, ..screen }
+    assert tile(screen, 2, 1, 50) == Rect { x: 400, w: 401, ..screen }
+}
+
+test "tiles exactly partition an offset work area" (seed: u64, mut t: std.Tape) {
+    let area = Rect { x: 7, y: 32, w: t.pick(4096).to_i32() + 2, h: t.pick(2160).to_i32() + 1 }
+    let count = t.pick(20) + 2
+    let percent = t.pick(61).to_i32() + 20
+    let first = tile(area, count, 0, percent)
+    let bottom = area.y
+    for i in 1..count {
+        let r = tile(area, count, i, percent)
+        assert r.x == first.x + first.w
+        assert r.x + r.w == area.x + area.w
+        assert r.y == bottom
+        assert r.h >= 0
+        bottom += r.h
+    }
+    assert bottom == area.y + area.h
+}
+
+test "hit testing agrees with tile edges" {
+    let ws = Workspace { windows: [1, 2, 3] }
+    let area = Rect { x: 0, y: 32, w: 800, h: 600 }
+    assert ws.hit(area, 40, 31) == .None
+    assert ws.hit(area, 399, 332) == .Some(0)
+    assert ws.hit(area, 400, 331) == .Some(1)
+    assert ws.hit(area, 400, 332) == .Some(2)
+    assert ws.hit(area, 800, 332) == .None
+}
+
+test "closing a background window preserves the focused window" {
+    let d = Desktop {}
+    d.open(10)
+    d.open(20)
+    d.open(30)
+    d.close(10)
+    assert d.desks[0].focused() == .Some(30)
+    d.close(30)
+    assert d.desks[0].focused() == .Some(20)
+    d.close(20)
+    d.desks[0].cycle()
+    assert d.desks[0].focused() == .None
+}
+
+test "sending a window keeps the source active and desks remember focus" {
+    let d = Desktop {}
+    d.open(10)
+    d.open(20)
+    d.desks[0].cycle()
+    d.select(1, true)
+    assert d.active == 0
+    assert d.desks[0].focused() == .Some(20)
+    d.select(1, false)
+    assert d.desks[1].focused() == .Some(10)
+    d.close(20)
+    assert d.desks[0].focused() == .None
+    d.select(1, true)
+    assert d.desks[1].windows.len() == 1
+}
+
+test "shortcuts translate the visible workspace number and preserve shift" {
+    assert shortcut('4', true) == .Select { desk: 3, send: true }
+    assert shortcut('1', false) == .Select { desk: 0, send: false }
+    assert shortcut('5', false) == .Ignore
+    assert shortcut('x', false) == .Close
+}
+
+test "clicks in the gaps never close a window" {
+    let d = Desktop {}
+    d.open(1)
+    d.open(2)
+    let area = d.area(1040, 660)
+    assert click(d, area, 7, 60) == .Ignore
+    assert click(d, area, 520, 60) == .Ignore
+    assert click(d, area, 490, 60) == .Focus { index: 0, close: true }
+    assert click(d, area, 490, 110) == .Focus { index: 0, close: false }
+    assert click(d, area, 179, 20) == .Select { desk: 1, send: false }
+}
+
+test "short outputs keep the focused window reachable" {
+    let ws = Workspace { windows: [1, 2, 3, 4], focus: 2 }
+    let area = Desktop {}.area(720, 240)
+    assert ws.bounds(area, 0) == .None
+    assert ws.bounds(area, 2) == .Some(area)
+    assert ws.hit(area, 21, 80) == .Some(2)
+    ws.cycle()
+    assert ws.hit(area, 21, 80) == .Some(3)
+}
+
+test "focus always refers to a live window after a sequence of actions" (seed: u64, mut t: std.Tape) {
+    let d = Desktop {}
+    for id in 1..=80u64 {
+        let desk = t.pick(d.desks.len())
+        match t.pick(5) {
+            0 => d.open(id),
+            1 => d.select(desk, false),
+            2 => d.select(desk, true),
+            3 => d.desks[d.active].cycle(),
+            _ => if d.desks[desk].focused() is .Some(victim) { d.close(victim) },
+        }
+        for ws in d.desks {
+            if ws.windows.is_empty() { assert ws.focus == 0 }
+            else { assert ws.focus < ws.windows.len() }
+        }
+    }
+}

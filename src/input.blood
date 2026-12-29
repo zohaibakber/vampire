@@ -1,0 +1,382 @@
+namespace vampire
+
+/// Vampire's own apps. Each runs as a separate process of the same program.
+@derive(Copy, Eq, Show)
+enum Own { Files, Settings }
+
+@derive(Copy, Eq, Show)
+enum Action {
+    Ignore, Redraw, Exit, Open, Close, Cycle, Terminal, Calculate, Monitor, Zoom,
+    Select { desk: u64, send: bool },
+    Focus { index: u64, close: bool },
+    Launch { app: u64 },
+    Start { app: Own },
+    Power { act: Act },
+    Confirm { act: Act },
+    Show { overlay: Overlay },
+    /// Run a command line from the config by index.
+    Run { slot: u64 },
+    Reload,
+    /// Do not disturb, on or off.
+    Quiet,
+    Media { cmd: Media },
+    Shoot { shot: Shot },
+    /// Save this part of the frozen frame.
+    Keep { area: Rect },
+    /// Check what was typed on the lock or login screen.
+    Submit,
+    /// Act on a line of the open settings panel.
+    Choose { row: u64 },
+    Forget { row: u64 },
+    Respond { accept: bool },
+    Volume { delta: i32 },
+    SetVolume { percent: i32 },
+    Mute,
+    MicMute,
+    Brightness { delta: i32 },
+}
+
+/// Keys that work whatever is open. On the lock screen too, except for quiet.
+fn is_media_action(action: Action) -> bool {
+    action is .Volume { .. } || action is .SetVolume { .. }
+        || action == .Mute || action == .MicMute || action is .Brightness { .. }
+        || action is .Media { .. }
+}
+
+fn shortcut(key: i32, shift: bool) -> Action {
+    match key {
+        KEY_ESCAPE => .Exit,
+        'n' => .Open,
+        'x' => .Close,
+        KEY_TAB => .Cycle,
+        '1' | '2' | '3' | '4' => .Select { desk: (key - '1').to_u64(), send: shift },
+        _ => .Ignore,
+    }
+}
+
+fn click(d: Desktop, area: Rect, x: i32, y: i32) -> Action {
+    for desk in 0..if d.cfg.bar { d.desks.len() } else { 0 } {
+        if d.desk_button(desk, if d.w > 0 { d.w } else { area.w }).contains(x, y) { return .Select { desk, send: false } }
+    }
+    let ws = d.desks[d.active]
+    let .Some(index) = ws.hit(area, x, y) else { return .Ignore }
+    let .Some(b) = ws.bounds(area, index) else { return .Ignore }
+    if !inset(b, d.cfg.gap).contains(x, y) { return .Ignore }
+    .Focus { index, close: d.close_button(b).contains(x, y) }
+}
+
+fn command_apps() -> Vec<App> {
+    let apps: Vec<App> = []
+    for i in 0..BUILTINS_COUNT { apps.push(App { name: COMMANDS[i].0.clone(), exec: "", terminal: false }) }
+    apps
+}
+
+const ACTS: [Act; 5] = [.Lock, .Sleep, .Logout, .Restart, .Shutdown]
+const GREETER_ACTS: [Act; 3] = [.Sleep, .Restart, .Shutdown]
+
+/// The login screen has no session to lock or leave.
+fn Desktop.acts(d: Desktop) -> Vec<Act> { if d.greeter { GREETER_ACTS.to_vec() } else { ACTS.to_vec() } }
+
+fn Desktop.pick(d: Desktop, row: u64) -> Action {
+    match d.overlay {
+        .Apps => {
+            if row >= d.hits.len() { return .Ignore }
+            let i = d.hits[row]
+            if i < BUILTINS_COUNT { parse_action(COMMANDS[i].1) ?? .Ignore } else { .Launch { app: i } }
+        },
+        .Power => if row < d.acts().len() { .Power { act: d.acts()[row] } } else { .Ignore },
+        .Network | .Bluetooth | .Sound | .Notices => if row < d.rows.len() { .Choose { row } } else { .Ignore },
+        _ => .Ignore,
+    }
+}
+
+/// How many lines the open list has.
+fn Desktop.lines(d: Desktop) -> u64 {
+    match d.overlay {
+        .Apps => d.hits.len(),
+        .Power => d.acts().len(),
+        .Network | .Bluetooth | .Sound | .Notices => d.rows.len(),
+        _ => 0,
+    }
+}
+
+priv fn secure_key(mut d: Desktop, key: i32, typed: str) -> Action {
+    if d.overlay == .Asleep { return .Show { overlay: .Locked } }
+    // In a window, the desktop outside is what guards the session.
+    if d.overlay == .Locked && !d.standalone { return if key == KEY_RETURN { .Show { overlay: .None } } else { .Ignore } }
+    if d.overlay == .Greet {
+        match key {
+            KEY_TAB => {
+                d.login.naming = !d.login.naming
+                return .Redraw
+            },
+            KEY_ARROW_DOWN => {
+                d.login.pick_user(1)
+                return .Redraw
+            },
+            KEY_ARROW_UP => {
+                d.login.pick_user(std.num.max(1u64, d.login.users.len()) - 1)
+                return .Redraw
+            },
+            KEY_F2 if d.login.sessions.len() > 0 => {
+                d.login.session = (d.login.session + 1) % d.login.sessions.len()
+                return .Redraw
+            },
+            KEY_F3 => return .Show { overlay: .Power },
+            KEY_RETURN if d.login.naming && !d.login.user.is_empty() => {
+                d.login.naming = false
+                return .Redraw
+            },
+            _ => {},
+        }
+    }
+    if key == KEY_RETURN { return .Submit }
+    d.login.edit(key, typed)
+    .Redraw
+}
+
+priv fn prompt_key(mut d: Desktop, key: i32, typed: str, entry: bool) -> Action {
+    match key {
+        KEY_ESCAPE => return .Respond { accept: false },
+        KEY_RETURN => return if entry && d.entry.is_empty() { .Ignore } else { .Respond { accept: true } },
+        KEY_BACKSPACE => d.entry = drop_last(d.entry),
+        _ => {
+            if !entry || typed.is_empty() || d.entry.len() + typed.len() > 256 { return .Ignore }
+            d.entry.push(typed)
+        },
+    }
+    .Redraw
+}
+
+fn overlay_key(mut d: Desktop, key: i32, typed: str) -> Action {
+    if d.overlay.secure() { return secure_key(mut d, key, typed) }
+    if d.overlay is .Ask { act } {
+        return match key {
+            KEY_RETURN => .Confirm { act },
+            KEY_ESCAPE => .Show { overlay: d.resting() },
+            _ => .Ignore,
+        }
+    }
+    if d.overlay == .Shoot && key == KEY_RETURN { return .Keep { area: Rect { x: 0, y: 0, w: std.i32.MAX, h: std.i32.MAX } } }
+    if d.prompt is .Some(p) { return prompt_key(mut d, key, typed, p.entry) }
+    let rows = d.lines()
+    match key {
+        KEY_ESCAPE => return .Show { overlay: d.resting() },
+        KEY_RETURN => return d.pick(d.choice),
+        KEY_DELETE if d.overlay == .Network || d.overlay == .Bluetooth => {
+            return if d.choice < rows { .Forget { row: d.choice } } else { .Ignore }
+        },
+        KEY_ARROW_UP if rows > 0 => { d.choice = (d.choice + rows - 1) % rows },
+        KEY_ARROW_DOWN | KEY_TAB if rows > 0 => { d.choice = (d.choice + 1) % rows },
+        KEY_ARROW_LEFT if d.overlay == .Sound => return .Volume { delta: -VOLUME_STEP },
+        KEY_ARROW_RIGHT if d.overlay == .Sound => return .Volume { delta: VOLUME_STEP },
+        'm' if d.overlay == .Sound => return .Mute,
+        _ => {
+            if d.overlay != .Apps { return .Ignore }
+            if key == KEY_BACKSPACE {
+                if d.query.is_empty() { return .Ignore }
+                d.query = drop_last(d.query)
+            } else if !typed.is_empty() {
+                d.query.push(typed)
+            } else { return .Ignore }
+            d.filter()
+        },
+    }
+    .Redraw
+}
+
+@derive(Copy, Eq, Show)
+struct Target { id: u64, rect: Rect }
+
+fn target(d: Desktop, area: Rect, x: i32, y: i32) -> Option<Target> {
+    if d.overlay != .None { return .None }
+    let ws = d.desks[d.active]
+    if d.fullscreen { return .Some(Target { id: d.focused(), rect: Rect { x: 0, y: 0, w: d.w, h: d.h } }) }
+    let .Some(i) = ws.hit(area, x, y) else { return .None }
+    let .Some(tile_rect) = ws.bounds(area, i) else { return .None }
+    let rect = d.content(tile_rect)
+    if !rect.contains(x, y) { return .None }
+    .Some(Target { id: ws.windows[i], rect })
+}
+
+@derive(Copy)
+struct Pointer {
+    x: i32 = -1, y: i32 = -1
+    grab: Option<Target> = .None
+    buttons: u32 = 0
+    /// Dragging the volume slider.
+    sliding: bool = false
+}
+
+fn Pointer.route(p: Pointer, d: Desktop, area: Rect) needs { Wayland } {
+    if d.overlay != .None {
+        Wayland.pointer(0, 0, 0)
+        return
+    }
+    let free = p.grab is .None
+    if free && (Wayland.layer_pointer(p.x, p.y, true) || Wayland.popup_pointer(p.x, p.y)) { return }
+    let hit = if p.grab is .Some(_) { p.grab } else { target(d, area, p.x, p.y) }
+    if free && hit is .None && Wayland.layer_pointer(p.x, p.y, false) { return }
+    if hit is .Some(t) {
+        Wayland.pointer(t.id, p.x - t.rect.x, p.y - t.rect.y)
+    } else {
+        Wayland.pointer(0, 0, 0)
+    }
+}
+
+/// Buttons and movement. A held button keeps the client it went down on.
+fn Pointer.event(mut p: Pointer, mut d: Desktop, kind: i32, e: Event, serve: bool) -> Action needs { Wayland } {
+    p.x = e.x
+    p.y = e.y
+    if d.overlay == .Shoot { return d.framed(kind, e) }
+    let area = d.area(d.w, d.h)
+    let code = e.code.to_u32()
+    if kind == BUTTON_DOWN { return p.press(mut d, area, code, serve) }
+    if p.sliding && d.overlay == .Sound {
+        p.sliding = kind == MOTION
+        return .SetVolume { percent: slider_percent(d.sound_slider(panel(d, area)), e.x) }
+    }
+    if !serve { return .Ignore }
+    if kind == BUTTON_UP && p.buttons != 0 {
+        Wayland.button(code, false)
+        p.buttons &= ~(1u32 << (code - 272))
+        if p.buttons == 0 { p.grab = .None }
+    }
+    p.route(d, area)
+    .Ignore
+}
+
+fn Pointer.release(mut p: Pointer) needs { Wayland } {
+    for i in 0..3u32 {
+        if p.buttons & (1u32 << i) != 0 { Wayland.button(272 + i, false) }
+    }
+    p.buttons = 0
+    p.grab = .None
+    Wayland.pointer(0, 0, 0)
+}
+
+fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
+    if code != 272 { return .Ignore }
+    match d.overlay {
+        .Asleep => .Show { overlay: .Locked },
+        .Locked => if d.standalone { .Ignore } else { .Show { overlay: .None } },
+        .Greet => if d.power_button(d.w).contains(x, y) { .Show { overlay: .Power } } else { .Ignore },
+        .Ask { act } => {
+            let p = panel(d, area)
+            for i in 0..2u64 {
+                if d.ask_button(p, i).contains(x, y) {
+                    return if i == 1 { .Confirm { act } } else { .Show { overlay: d.resting() } }
+                }
+            }
+            if p.contains(x, y) { .Ignore } else { .Show { overlay: d.resting() } }
+        },
+        _ => {
+            if d.prompt is .Some(_) {
+                return if panel(d, area).contains(x, y) { .Ignore } else { .Respond { accept: false } }
+            }
+            let p = panel(d, area)
+            if d.overlay == .Sound {
+                let bar = d.sound_slider(p)
+                if inset(bar, -d.px(12)).contains(x, y) { return .SetVolume { percent: slider_percent(bar, x) } }
+                if d.sound_mute(p).contains(x, y) { return .Mute }
+            }
+            let first = d.first_row(p)
+            for i in 0..d.visible_rows(p) {
+                if d.row_at(p, i).contains(x, y) { return d.pick(first + i) }
+            }
+            if p.contains(x, y) { .Ignore } else { .Show { overlay: d.resting() } }
+        },
+    }
+}
+
+fn Desktop.bar_click(d: Desktop, x: i32, y: i32) -> Action {
+    // The button reaches into the corner of the screen, where it is easiest to hit.
+    if x >= 0 && x < d.apps_button().x + d.apps_button().w + d.px(4) { return .Show { overlay: .Apps } }
+    if d.power_button(d.w).contains(x, y) { return .Show { overlay: .Power } }
+    for item in d.bar.items {
+        if item.panel != .None && item.at.contains(x, y) { return .Show { overlay: item.panel } }
+    }
+    .Ignore
+}
+
+fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: bool) -> Action needs { Wayland } {
+    if serve && d.overlay != .None {
+        let action = overlay_click(d, area, p.x, p.y, code)
+        p.sliding = action is .SetVolume { .. }
+        return action
+    }
+    if serve && p.grab is .None {
+        if Wayland.layer_pointer(p.x, p.y, true) || Wayland.popup_pointer(p.x, p.y) {
+            p.buttons |= 1u32 << (code - 272)
+            Wayland.button(code, true)
+            return .Redraw
+        }
+        if Wayland.dismiss_popups() { return .Redraw }
+    }
+    if serve && !d.fullscreen && d.cfg.bar && p.y >= 0 && p.y < d.px(44) {
+        let action = d.bar_click(p.x, p.y)
+        if action != .Ignore { return action }
+    }
+    let action = if d.fullscreen { Action.Ignore } else { click(d, area, p.x, p.y) }
+    if !serve { return action }
+    if p.grab is .None {
+        if action is .Focus { index, close } {
+            if close { return if code == 272 { action } else { .Ignore } }
+            d.desks[d.active].focus = index
+        }
+        let .Some(t) = target(d, area, p.x, p.y) else {
+            if !(action is .Ignore) || !Wayland.layer_pointer(p.x, p.y, false) { return action }
+            p.buttons |= 1u32 << (code - 272)
+            Wayland.button(code, true)
+            return .Redraw
+        }
+        if t.id == CALC {
+            if code == 272 { d.calc.click(t.rect, p.x, p.y) }
+            return .Redraw
+        }
+        if t.id == SYSTEM { return .Redraw }
+        p.grab = .Some(t)
+        Wayland.focus(t.id)
+        p.route(d, area)
+    }
+    p.buttons |= 1u32 << (code - 272)
+    Wayland.button(code, true)
+    .Redraw
+}
+
+fn key_down(mut d: Desktop, e: Event, typed: str, serve: bool) -> Action needs { Wayland } {
+    if !serve { return shortcut(e.key, e.mods & SHIFT != 0) }
+    if d.overlay.secure() {
+        // Volume, mute and brightness keys still work on the lock screen; nothing else may.
+        if d.overlay == .Locked {
+            let action = d.cfg.lookup(e.mods, e.key)
+            if is_media_action(action) { return action }
+        }
+        return overlay_key(mut d, e.key, typed)
+    }
+    let action = d.cfg.lookup(e.mods, e.key)
+    // Locking works from anywhere, even halfway through typing.
+    if action == (.Power { act: .Lock }) && !d.greeter { return action }
+    // So do screenshots and the volume and brightness keys, menus included.
+    if action is .Shoot { .. } || is_media_action(action) { return action }
+    let key = if e.key == KEY_TAB && e.mods & SHIFT != 0 { KEY_ARROW_UP } else { e.key } // Shift+Tab goes up
+    if d.prompt is .Some(_) { return overlay_key(mut d, key, typed) }
+    // The keys that open an overlay also switch between overlays and close them.
+    if action is .Show { overlay } {
+        if !d.greeter { return if d.overlay == overlay { .Show { overlay: .None } } else { action } }
+    }
+    if d.overlay != .None {
+        // Plain keys belong to the panel. A chord leaves it, and closing takes the panel, not the window behind it.
+        if d.greeter || action is .Ignore || e.mods & (CTRL | ALT | SUPER) == 0 { return overlay_key(mut d, key, typed) }
+        if action == .Close { return .Show { overlay: d.resting() } }
+        d.show(d.resting())
+        return action
+    }
+    if !(action is .Ignore) { return action }
+    if d.focused() == CALC && !Wayland.layer_focused() {
+        d.calc.key(e.key, e.mods & SHIFT != 0)
+        return .Redraw
+    }
+    if e.code > 0 { Wayland.key(e.code.to_u32(), true) }
+    .Ignore
+}

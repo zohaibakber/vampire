@@ -1,0 +1,13 @@
+namespace vampire
+
+// Text is UTF-8, so a character can take several bytes. These find where one starts and ends.
+
+fn previous(text: str, at: u64) -> u64 { if at == 0 { 0 } else { text.floor_char_boundary(at - 1) } }
+
+fn following(text: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+    std.num.min(i, text.len())
+}
+
+fn drop_last(text: str) -> str { text[0..previous(text, text.len())].clone() }

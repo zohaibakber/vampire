@@ -1,0 +1,177 @@
+namespace vampire
+
+const SPOT: Rect = Rect { x: 10, y: 10, w: 200, h: 36 }
+
+/// A window on SDL's offscreen driver, so nothing shows up on the desktop the tests run on.
+fn offscreen() -> Ui needs { Host, std.sys.Fs, std.sys.Env } fails { std.Malformed } {
+    let _ = Host.hint(c"SDL_VIDEO_DRIVER", "offscreen\0")
+    let _ = Host.hint(c"SDL_RENDER_DRIVER", "software\0")
+    let .Some(u) = Ui.open("vampire-test", "Test", 640, 480) else { fail std.Malformed { at: 0 } }
+    u
+}
+
+/// The next pass sees exactly this event.
+fn Ui.feed(mut u: Ui, kind: i32, e: Event) needs { Host, std.sys.Fs, std.sys.Env } {
+    u.again = false
+    u.later = .Some((kind, e))
+    assert u.next()
+}
+
+fn Ui.press(mut u: Ui, key: i32, mods: i32) needs { Host, std.sys.Fs, std.sys.Env } { u.feed(3, Event { key, mods }) }
+
+fn Ui.push(mut u: Ui, x: i32, y: i32) needs { Host, std.sys.Fs, std.sys.Env } { u.feed(5, Event { x, y, code: 272 }) }
+
+fn Ui.release(mut u: Ui, x: i32, y: i32) needs { Host, std.sys.Fs, std.sys.Env } { u.feed(6, Event { x, y, code: 272 }) }
+
+fn Ui.type_key(mut u: Ui, mut text: str, key: i32, mods: i32, typed: str) -> bool needs { Host } {
+    u.key = key
+    u.mods = mods
+    u.typed = typed.clone()
+    u.edit(mut text)
+}
+
+test "editing moves by whole characters and replaces the selection" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        let text = "aéz"
+        u.caret = text.len()
+        u.anchor = u.caret
+        assert !u.type_key(mut text, KEY_ARROW_LEFT, 0, "")
+        assert !u.type_key(mut text, KEY_ARROW_LEFT, 0, "")
+        assert u.caret == 1
+        assert u.type_key(mut text, 127, 0, "")
+        assert text == "az"
+        assert u.type_key(mut text, 0, 0, "ü")
+        assert text == "aüz" && u.caret == 3
+        assert u.type_key(mut text, 8, 0, "")
+        assert text == "az" && u.caret == 1
+        let _ = u.type_key(mut text, KEY_HOME, 0, "")
+        assert !u.type_key(mut text, 8, 0, "") // nothing before the start
+        let _ = u.type_key(mut text, KEY_ARROW_RIGHT, SHIFT, "")
+        assert u.type_key(mut text, 0, 0, "b")
+        assert text == "bz"
+        let _ = u.type_key(mut text, 'a', CTRL, "")
+        assert u.type_key(mut text, 'x', CTRL, "")
+        assert text == ""
+        assert u.type_key(mut text, 'v', CTRL, "")
+        assert text == "bz"
+        u.close()
+    }
+}
+
+test "Tab walks the widgets in order and wraps, Shift+Tab goes back" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        let seen: Vec<u64> = []
+        for mods in [0i32, 0, 0, SHIFT] {
+            u.press(9, mods)
+            for id in [1u64, 2] { let _ = u.button(id, Rect { y: id.to_i32() * 50, ..SPOT }, "B", false) }
+            u.end()
+            seen.push(u.focus)
+        }
+        assert seen == [1, 2, 1, 2]
+        u.close()
+    }
+}
+
+test "a menu takes the click that would have hit the button under it" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        assert u.next()
+        u.show_menu(7, SPOT, ["One", "Two", "Three"], 0)
+        u.end()
+        // The second row: 4 pixels of edge, then rows of 32.
+        u.push(50, 60)
+        assert !u.button(1, Rect { x: 0, y: 0, w: 640, h: 480 }, "Under", false)
+        assert u.chosen(7) == .Some(1)
+        assert u.chosen(8) is .None
+        u.end()
+        assert u.menu is .None && u.chosen(7) is .None
+        u.close()
+    }
+}
+
+test "a menu follows the arrow keys, wraps, and Escape closes it without a choice" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        assert u.next()
+        u.show_menu(7, SPOT, ["One", "Two"], 1)
+        u.end()
+        u.press(KEY_ARROW_DOWN, 0)
+        u.end()
+        u.press(13, 0)
+        assert u.chosen(7) == .Some(0)
+        u.show_menu(7, SPOT, ["One", "Two"], 1)
+        u.end()
+        u.press(27, 0)
+        assert u.chosen(7) is .None && u.menu is .None
+        u.close()
+    }
+}
+
+test "a slider follows the pointer while held, keeps to its steps and stops at the ends" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        let value = 0i32
+        u.push(110, 28) // the middle of SPOT
+        assert u.slider(1, SPOT, mut value, 0, 100, 5)
+        assert value == 50
+        u.end()
+        u.feed(7, Event { x: 600, y: 300 })
+        assert u.slider(1, SPOT, mut value, 0, 100, 5)
+        assert value == 100
+        u.end()
+        u.release(600, 300)
+        let _ = u.slider(1, SPOT, mut value, 0, 100, 5)
+        u.end()
+        u.feed(7, Event { x: 20, y: 28 })
+        assert !u.slider(1, SPOT, mut value, 0, 100, 5)
+        assert value == 100
+        u.press(KEY_ARROW_LEFT, 0)
+        assert u.slider(1, SPOT, mut value, 0, 100, 5)
+        assert value == 95
+        u.close()
+    }
+}
+
+test "what lies behind a dialog cannot be pressed" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        u.push(50, 20)
+        u.blocked = true
+        assert !u.button(1, SPOT, "Behind", false)
+        let _ = u.dialog(300, 200, "Sure?")
+        assert u.button(2, SPOT, "In front", false)
+        u.close()
+    }
+}
+
+test "a scrolled list stays within its content" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        let area = Rect { x: 0, y: 0, w: 200, h: 100 }
+        let at = 0i32
+        u.push(50, 50)
+        u.end()
+        u.feed(8, Event { y: 50 })
+        u.scroll(1, area, 400, mut at)
+        assert at == 300
+        u.scroll(1, area, 80, mut at)
+        assert at == 0
+        u.close()
+    }
+}
+
+test "units cover the window and every edge belongs to the widget drawn there" {
+    for size in [10i32, 13, 14, 16, 20, 21, 28, 32] {
+        for n in -40..200i32 {
+            let from = pixels(size, n)
+            assert pixels(size, n + 1) >= from
+            if n < 0 { continue }
+            let to = pixels(size, n + 36)
+            assert units(size, from) >= n && units(size, to - 1) < n + 36
+        }
+        assert pixels(size, units(size, 1279) + 1) >= 1280
+    }
+    assert units(14, 77) == 77 && pixels(14, -5) == -5
+}

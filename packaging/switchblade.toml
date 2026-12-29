@@ -1,0 +1,54 @@
+# Vampire's commands inside Switchblade. Installed to /usr/share/switchblade/providers.d.
+schema = 1
+slug = "vampire"
+title = "Vampire"
+
+[[commands]]
+name = "network"
+title = "Network settings"
+argv = ["vampire", "ctl", "network"]
+
+[[commands]]
+name = "bluetooth"
+title = "Bluetooth settings"
+argv = ["vampire", "ctl", "bluetooth"]
+
+[[commands]]
+name = "calculator"
+title = "Calculator"
+argv = ["vampire", "ctl", "calculator"]
+
+[[commands]]
+name = "monitor"
+title = "System monitor"
+argv = ["vampire", "ctl", "monitor"]
+
+[[commands]]
+name = "lock"
+title = "Lock"
+argv = ["vampire", "ctl", "lock"]
+
+[[commands]]
+name = "sleep"
+title = "Sleep"
+argv = ["vampire", "ctl", "sleep"]
+
+[[commands]]
+name = "logout"
+title = "Log out"
+argv = ["vampire", "ctl", "logout"]
+
+[[commands]]
+name = "restart"
+title = "Restart"
+argv = ["vampire", "ctl", "restart"]
+
+[[commands]]
+name = "shutdown"
+title = "Shut down"
+argv = ["vampire", "ctl", "shutdown"]
+
+[[commands]]
+name = "reload"
+title = "Reload Vampire settings"
+argv = ["vampire", "ctl", "reload"]

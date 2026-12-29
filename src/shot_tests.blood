@@ -1,0 +1,27 @@
+namespace vampire
+
+test "a drag in any direction gives the same area, and a click gives none" {
+    let r = Rect { x: 10, y: 20, w: 90, h: 60 }
+    assert (Framing { from: .Some((10, 20)), x: 100, y: 80 }).area() == .Some(r)
+    assert (Framing { from: .Some((100, 80)), x: 10, y: 20 }).area() == .Some(r)
+    assert (Framing { from: .Some((10, 20)), x: 12, y: 20 }).area() is .None
+    assert (Framing {}).area() is .None
+}
+
+test "clicking picks the tile under the pointer, elsewhere the screen" {
+    let d = Desktop { w: 1000, h: 600 }
+    assert d.frame_at(500, 300) == Rect { x: 0, y: 0, w: 1000, h: 600 }
+    d.open(7)
+    d.open(8)
+    let left = d.frame_at(50, 300)
+    let right = d.frame_at(900, 300)
+    assert left.x < right.x && left.x + left.w <= right.x
+    assert d.focused_frame() == right
+}
+
+test "the pictures folder comes from user-dirs" {
+    let file = "# comment\nXDG_MUSIC_DIR=\"$$HOME/Music\"\nXDG_PICTURES_DIR=\"$$HOME/Bilder\"\n"
+    assert pictures(file, "/home/a") == "/home/a/Bilder"
+    assert pictures("XDG_PICTURES_DIR=\"/data/pics\"", "/home/a") == "/data/pics"
+    assert pictures("XDG_PICTURES_DIR=", "/home/a") == ""
+}

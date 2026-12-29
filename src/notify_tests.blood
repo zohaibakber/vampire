@@ -1,0 +1,152 @@
+namespace vampire
+
+test "clean_body strips markup and decodes basic entities once" {
+    assert clean_body("<b>Hello</b> <i>world</i>") == "Hello world"
+    assert clean_body("<a href=\"x>y\">click</a>") == "click"
+    assert clean_body("1 < 2 &amp; 3 &gt; 2 &lt; 4") == "1 < 2 & 3 > 2 < 4"
+    assert clean_body("&amp;lt;not a tag&amp;gt;") == "&lt;not a tag&gt;"
+    assert clean_body("&quot;hi&quot; &apos;there&apos;") == "\"hi\" 'there'"
+    assert clean_body("line1\n\tline2\r\n  line3") == "line1 line2 line3"
+    // An entity look-alike followed by wider characters must not cut one in half.
+    assert clean_body("&ééé") == "&ééé"
+    assert clean_body("é&amp;é €") == "é&é €"
+    assert clip_utf8("ééé", 3) == "é…"
+}
+
+test "popups cap at 4 newest on top and history caps at 50" {
+    let n = Notices {}
+    for i in 1..=60u32 {
+        let ev = n.receive(Notice { id: i, summary: "s$i", body: "b$i" }, 5000, 100)
+        if i <= 4 { assert ev == .None } else { assert ev == .Some(i - 4) }
+    }
+    assert n.popups.len() == 4
+    assert n.popups[0].id == 60
+    assert n.popups[3].id == 57
+    assert n.history.len() == 50
+    assert n.history[0].id == 60
+    assert n.history[49].id == 11
+    assert n.unread == 50
+}
+
+test "replaces_id updates in place and resets expiry without double unread" {
+    let n = Notices {}
+    assert n.receive(Notice { id: 7, summary: "First" }, 5000, 1000) == .None
+    assert n.unread == 1
+    assert n.receive(Notice { id: 8, summary: "Second" }, 5000, 1500) == .None
+    assert n.unread == 2
+    assert n.receive(Notice { id: 7, summary: "Updated" }, 3000, 2000) == .None
+    assert n.popups.len() == 2
+    assert n.popups[0].id == 7
+    assert n.popups[0].summary == "Updated"
+    assert n.popups[0].expires_at == 5000
+    assert n.history.len() == 2
+    assert n.history[0].id == 7
+    assert n.unread == 2
+}
+
+test "expiry, wait, timeout 0, and critical urgency" {
+    let n = Notices {}
+    assert n.wait(1000) == -1
+    let _ = n.receive(Notice { id: 1, summary: "default" }, -1, 1000)
+    assert n.wait(1000) == 5000
+    let _ = n.receive(Notice { id: 2, summary: "short" }, 2000, 1000)
+    assert n.wait(1000) == 2000
+    assert n.wait(3500) == 0
+    let _ = n.receive(Notice { id: 3, summary: "sticky" }, 0, 1000)
+    let _ = n.receive(Notice { id: 4, summary: "crit", urgency: URGENCY_CRITICAL }, 100, 1000)
+    let (changed, closed) = n.expire(3000)
+    assert changed && closed == [2]
+    assert n.wait(3000) == 3000
+    let (changed2, closed2) = n.expire(99999)
+    assert changed2 && closed2 == [1]
+    assert n.popups.len() == 2
+    assert n.wait(99999) == -1
+}
+
+test "quiet hides normal popups, records history, and still shows critical" {
+    let n = Notices {}
+    let _ = n.receive(Notice { id: 1, summary: "normal" }, -1, 0)
+    n.toggle_quiet()
+    assert n.quiet
+    assert n.popups.is_empty()
+    let _ = n.receive(Notice { id: 2, summary: "muted" }, -1, 100)
+    assert n.popups.is_empty()
+    assert n.history.len() == 2
+    assert n.unread == 2
+    let _ = n.receive(Notice { id: 3, summary: "urgent", urgency: URGENCY_CRITICAL }, -1, 200)
+    assert n.popups.len() == 1
+    assert n.popups[0].id == 3
+    assert n.history.len() == 3
+}
+
+test "locked keeps nothing visible and collects unread history" {
+    let n = Notices { hidden: true }
+    let _ = n.receive(Notice { id: 1, summary: "secret", urgency: URGENCY_CRITICAL }, -1, 0)
+    assert n.popups.is_empty()
+    assert n.history.len() == 1
+    assert n.unread == 1
+    let area = Rect { x: 6, y: 48, w: 1028, h: 572 }
+    assert n.hit_click(area, 900, 80, 272) == .Miss
+}
+
+test "transient notices never enter history or unread" {
+    let n = Notices {}
+    let _ = n.receive(Notice { id: 1, summary: "volume", transient: true }, 1000, 0)
+    assert n.popups.len() == 1
+    assert n.history.is_empty()
+    assert n.unread == 0
+}
+
+test "clicks invoke default action, button action, or dismiss" {
+    let n = Notices {}
+    let area = Rect { x: 6, y: 48, w: 1028, h: 572 }
+    let _ = n.receive(Notice {
+        id: 10, summary: "msg", body: "hi",
+        actions: [NoticeAction { key: "default", label: "Open" }, NoticeAction { key: "reply", label: "Reply" }],
+    }, -1, 0)
+    let card = n.popup_rect(area, 0)
+    let btn = n.action_rect(card, 1, 0)
+    assert n.hit_click(area, btn.x + 4, btn.y + 4, 272) == .Invoke { id: 10, key: "reply", remote: true }
+    assert n.popups.is_empty()
+
+    let _ = n.receive(Notice {
+        id: 11, summary: "open me",
+        actions: [NoticeAction { key: "default", label: "Open" }],
+    }, -1, 0)
+    let card2 = n.popup_rect(area, 0)
+    assert n.hit_click(area, card2.x + 10, card2.y + 10, 272) == .Invoke { id: 11, key: "default", remote: true }
+
+    let _ = n.receive(Notice { id: 12, summary: "plain" }, -1, 0)
+    let card3 = n.popup_rect(area, 0)
+    assert n.hit_click(area, card3.x + 10, card3.y + 10, 273) == .Dismiss { id: 12, remote: true }
+}
+
+test "rows have quiet toggle, clear all, and history" {
+    let n = Notices {}
+    n.post("Hello", "world", 0)
+    let r = n.rows()
+    assert r.len() == 3
+    assert r[0].title == "Do not disturb" && !r[0].on
+    assert r[1].title == "Clear all" && r[1].detail == "1"
+    assert r[2].title == "Hello — world" && r[2].on
+    n.mark_read()
+    assert !n.has_unread()
+    assert !n.rows()[2].on
+    n.clear()
+    assert n.rows().len() == 2
+}
+
+test "MPRIS picks Playing player, else most recently seen" {
+    let n = Notices {}
+    assert n.pick_player() == .None
+    n.mpris_seen("org.mpris.MediaPlayer2.a", ":1.1", "Paused")
+    n.mpris_seen("org.mpris.MediaPlayer2.b", ":1.2", "Playing")
+    n.mpris_seen("org.mpris.MediaPlayer2.c", ":1.3", "Stopped")
+    assert n.pick_player() == .Some("org.mpris.MediaPlayer2.b")
+    n.mpris_status(":1.2", "Paused")
+    assert n.pick_player() == .Some("org.mpris.MediaPlayer2.b")
+    n.mpris_status(":1.1", "Playing")
+    assert n.pick_player() == .Some("org.mpris.MediaPlayer2.a")
+    n.mpris_gone("org.mpris.MediaPlayer2.a")
+    assert n.pick_player() == .Some("org.mpris.MediaPlayer2.b")
+}

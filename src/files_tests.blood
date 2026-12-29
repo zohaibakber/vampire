@@ -1,0 +1,443 @@
+namespace vampire
+
+// Disk tests work only inside a fresh temporary folder, which is also where their trash lives.
+
+fn files_temp() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.keep(std.r#test.TempDir.with_prefix("vampire-files")?)
+}
+
+fn files_put(path: [u8], text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_bytes(parent_path(path))?
+    defer std.os.DirFd.close_quiet(move dir)
+    let how = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(leaf_name(path), how, 0o644u32)?
+    let data = bytes_of(text)
+    let wrote = try fd.pwrite(data, 0)
+    std.os.close(move fd)?
+    assert wrote.is_ok()
+}
+
+fn files_folder(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_bytes(parent_path(path))?
+    defer std.os.DirFd.close_quiet(move dir)
+    dir.mkdir_at_bytes(leaf_name(path), 0o755u32)?
+}
+
+fn files_mode(path: [u8], mode: u32) needs { Posix, std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_bytes(parent_path(path))?
+    defer std.os.DirFd.close_quiet(move dir)
+    let fd = dir.open_at_bytes(leaf_name(path), std.os.O_RDONLY | std.os.o_nofollow(), 0u32)?
+    let set = try Posix.fchmod(fd.borrow().raw_fd(), mode)
+    std.os.close(move fd)?
+    assert set.is_ok()
+}
+
+/// The content of a file, or "<absent>".
+fn files_text(path: [u8]) -> str needs { std.os.Libc } {
+    let .Ok(dir) = try std.os.DirFd.open_dir_bytes(parent_path(path)) else { return "<absent>" }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(fd) = try dir.open_at_bytes(leaf_name(path), std.os.O_RDONLY | std.os.o_nofollow(), 0u32) else { return "<absent>" }
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let got = match try fd.pread(mut buf, 0) {
+        .Ok(n) => n,
+        .Err(_) => 0u64,
+    }
+    let _ = try std.os.close(move fd)
+    std.text.from_utf8_lossy(buf.view_of()[0..got])
+}
+
+fn files_link(path: [u8], target: str) needs { Posix, std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_bytes(parent_path(path))?
+    defer std.os.DirFd.close_quiet(move dir)
+    let to = bytes_of(target)
+    to.push(0u8)
+    let name = leaf_name(path)
+    name.push(0u8)
+    let _ = Posix.symlinkat(to, dir.borrow_dir().raw_fd(), name)?
+}
+
+fn files_under(path: [u8]) -> u64 needs { std.os.Libc, std.os.FdAtSys } {
+    let .Ok(all) = try list_folder(path) else { return 0 }
+    all.len()
+}
+
+/// Runs a job with the answers it may ask for. Returns what it said, one line each.
+fn files_job(move work: Work, answers: Vec<Answer>) -> Vec<str> needs { Posix, std.os.Libc, std.os.FdAtSys } {
+    let wire = Wire.new()
+    for a in answers { let _ = wire.answers.try_send(a) }
+    std.sync.Channel.close(wire.answers)
+    run_job(Job { id: 1, work }, wire)
+    let said: Vec<str> = []
+    loop {
+        let .Ok(r) = wire.reports.try_recv() else { break }
+        match r {
+            .Conflict { name, merge, replace } => said.push("conflict $name $merge $replace"),
+            .Failed { name, why } => said.push("failed $name: $why"),
+            _ => {},
+        }
+    }
+    wire.release()
+    said
+}
+
+/// A path under the test's folder.
+fn files_at(root: [u8], rest: str) -> Vec<u8> {
+    let out = root.to_vec()
+    for part in rest.split("/") { out = join_path(out, bytes_of(part)) }
+    out
+}
+
+test "natural order ignores case and reads numbers, with folders first" {
+    let names = ["file10", "File2", "file1", "zeta", "Alpha", "file02b"]
+    let entries: Vec<Entry> = []
+    for n in names {
+        entries.push(Entry { name: bytes_of(n), label: n.clone(), key: natural_key(n), kind: .Other })
+    }
+    entries.push(Entry { name: bytes_of("zz"), label: "zz", key: natural_key("zz"), kind: .Folder })
+    let order = arrange(entries, Sorting {}, true, "")
+    let got = ""
+    for i in order { got.push("${entries[i].label} ") }
+    assert got == "zz Alpha file1 File2 file02b file10 zeta "
+    let back = arrange(entries, Sorting { down: true }, true, "")
+    assert entries[back[0]].label == "zz"
+    assert entries[back[1]].label == "zeta"
+}
+
+test "hidden files and the filter" {
+    let entries: Vec<Entry> = []
+    for n in [".secret", "Report.txt", "other"] {
+        entries.push(Entry { name: bytes_of(n), label: n.clone(), key: natural_key(n), kind: .Other })
+    }
+    assert arrange(entries, Sorting {}, false, "").len() == 2
+    assert arrange(entries, Sorting {}, true, "").len() == 3
+    let found = arrange(entries, Sorting {}, false, "PORT")
+    assert found.len() == 1 && entries[found[0]].label == "Report.txt"
+}
+
+test "untrusted names are shown safely and copied without running anything" {
+    let newline = bytes_of("a\nrm -rf x")
+    assert !plain_name(newline)
+    assert !readable(newline).contains("\n")
+    let bad: Vec<u8> = ['a', 0xFF, 'b']
+    assert !plain_name(bad)
+    assert readable(bad) == "a\u{FFFD}b"
+    assert !readable(bytes_of("gpj\u{202E}.exe")).contains("\u{202E}")
+    assert pasteable(bytes_of("/home/x/plain name")) == "/home/x/plain name"
+    assert pasteable(newline) == "$'a\\x0arm -rf x'"
+    assert pasteable(bad) == "$'a\\xffb'"
+    let quote = bytes_of("a'\n")
+    assert pasteable(quote) == "$'a\\x27\\x0a'"
+}
+
+test "second names keep the extension and fit in a directory" {
+    assert readable(spare_name(bytes_of("a.txt"), 1, .Copied, false)) == "a (copy).txt"
+    assert readable(spare_name(bytes_of("a.txt"), 2, .Copied, false)) == "a (copy 2).txt"
+    assert readable(spare_name(bytes_of("a.tar.gz"), 1, .Numbered, false)) == "a (2).tar.gz"
+    assert readable(spare_name(bytes_of(".profile"), 1, .Numbered, false)) == ".profile (2)"
+    assert readable(spare_name(bytes_of("v1.2"), 1, .Numbered, true)) == "v1.2 (2)"
+    let long = ""
+    for _ in 0..120u64 { long.push("é") }
+    long.push(".jpg")
+    let spare = spare_name(bytes_of(long), 1, .Copied, false)
+    assert spare.len() <= NAME_MAX
+    assert plain_name(spare)
+    assert readable(spare).ends_with(" (copy).jpg")
+    assert !bad_name(bytes_of("a/b")).is_empty()
+    assert !bad_name(bytes_of("..")).is_empty()
+    assert bad_name(bytes_of("-rf")).is_empty()
+}
+
+test "typed paths" {
+    let at = bytes_of("/a/b")
+    let home = bytes_of("/home/u")
+    assert readable(typed_path(bytes_of("~"), at, home)) == "/home/u"
+    assert readable(typed_path(bytes_of("~/x/"), at, home)) == "/home/u/x"
+    assert readable(typed_path(bytes_of("../c"), at, home)) == "/a/c"
+    assert readable(typed_path(bytes_of("/.."), at, home)) == "/"
+    assert within(bytes_of("/a/b"), bytes_of("/a"))
+    assert !within(bytes_of("/ab"), bytes_of("/a"))
+}
+
+test "trash records survive odd bytes and are not trusted to leave their drive" {
+    let path: Vec<u8> = ['/', 'h', '/', 'a', ' ', 0xFF, '\n', '%', '#']
+    assert same_bytes(percent_decode(bytes_of(percent_encode(path))), path)
+    assert percent_encode(bytes_of("/a b")) == "/a%20b"
+    let (origin, when) = parse_info(info_text(path, "2026-01-02T03:04:05"), [])
+    assert same_bytes(origin, path)
+    assert when == "2026-01-02T03:04:05"
+    let top = bytes_of("/mnt/usb")
+    let (inside, _) = parse_info(bytes_of("[Trash Info]\nPath=docs/a\n"), top)
+    assert readable(inside) == "/mnt/usb/docs/a"
+    let (absolute, _) = parse_info(bytes_of("[Trash Info]\nPath=/home/u/.bashrc\n"), top)
+    assert absolute.is_empty()
+    let (climbing, _) = parse_info(bytes_of("[Trash Info]\nPath=a/%2E%2E/%2E%2E/x\n"), top)
+    assert climbing.is_empty()
+    let (relative_home, _) = parse_info(bytes_of("[Trash Info]\nPath=a\n"), [])
+    assert relative_home.is_empty()
+}
+
+test "mounts and the file clipboard" {
+    let table = bytes_of("/dev/a / ext4 rw 0 0\nsystemd-1 /mnt/auto autofs rw 0 0\n/dev/b /run/media/u/My\\040Disk vfat rw 0 0\n")
+    let points = mount_points(table)
+    assert points.len() == 2
+    assert readable(points[1]) == "/run/media/u/My Disk"
+    let odd: Vec<u8> = ['/', 't', '/', 0xFF, '\n']
+    let (cut, paths) = parse_clip(clip_text(true, [odd.clone(), bytes_of("/b")]))
+    assert cut && paths.len() == 2 && same_bytes(paths[0], odd)
+    let (_, unsafe_paths) = parse_clip(bytes_of("copy\0relative\0/a/../b\0/ok\0/half"))
+    assert unsafe_paths.len() == 1
+}
+
+test "a copy keeps links, odd names, mode and time, and leaves no part files" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["from", "from/tree", "from/tree/sub", "to", "outside"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "outside/keep"), "outside")?
+        files_put(files_at(root, "from/tree/-rf"), "dash")?
+        files_put(files_at(root, "from/tree/two\nlines"), "newline")?
+        let odd = join_path(files_at(root, "from/tree/sub"), [0xFFu8, 0xFEu8])
+        files_put(odd, "raw")?
+        files_link(files_at(root, "from/tree/away"), "../../outside")?
+        files_link(files_at(root, "from/tree/nowhere"), "/does/not/exist")?
+        let script = files_at(root, "from/tree/run")
+        files_put(script, "x")?
+        files_mode(files_at(root, "from/tree/run"), 0o750u32)?
+        files_mode(files_at(root, "from/tree/sub"), 0o555u32)?
+        let said = files_job(.Copy { items: [files_at(root, "from/tree")], into: files_at(root, "to") }, [])
+        assert said.is_empty()
+        let out = files_at(root, "to/tree")
+        assert files_text(join_path(out, bytes_of("-rf"))) == "dash"
+        assert files_text(join_path(out, bytes_of("two\nlines"))) == "newline"
+        assert files_text(join_path(join_path(out, bytes_of("sub")), [0xFFu8, 0xFEu8])) == "raw"
+        let away = look_path(join_path(out, bytes_of("away"))) ?? Meta { kind: 0, mode: 0, size: 0, sec: 0, nsec: 0, dev: 0, ino: 0, uid: 0 }
+        assert away.kind == 0o120000u32
+        assert files_under(out) == 6
+        let was = look_path(script) ?? away
+        let copied = look_path(join_path(out, bytes_of("run"))) ?? away
+        assert copied.mode == 0o750u32 && copied.sec == was.sec && copied.nsec == was.nsec
+        let sub = look_path(join_path(out, bytes_of("sub"))) ?? away
+        assert sub.mode == 0o555u32
+        assert files_text(files_at(root, "outside/keep")) == "outside"
+        files_mode(files_at(root, "from/tree/sub"), 0o755u32)?
+        files_mode(files_at(root, "to/tree/sub"), 0o755u32)?
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a folder is never put inside itself, even through a link" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["a", "a/b"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "a/f"), "f")?
+        files_link(files_at(root, "door"), "a/b")?
+        for into in [files_at(root, "a"), files_at(root, "a/b"), files_at(root, "door")] {
+            let copied = files_job(.Copy { items: [files_at(root, "a")], into: into.clone() }, [])
+            let moved = files_job(.Move { items: [files_at(root, "a")], into: into.clone() }, [])
+            assert copied.len() == 1 && copied[0].contains("inside itself")
+            assert moved.len() == 1 && moved[0].contains("inside itself")
+        }
+        assert files_text(files_at(root, "a/f")) == "f"
+        assert files_under(files_at(root, "a/b")) == 0
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "conflicts: replace, keep both, skip and stop" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["from", "to"] { files_folder(files_at(root, d))? }
+        for n in ["a", "b", "c", "d"] {
+            files_put(files_at(root, "from/$n"), "new $n")?
+            files_put(files_at(root, "to/$n"), "old $n")?
+        }
+        let names: Vec<str> = ["a", "b", "c", "d"]
+        let items = names.map { n => files_at(root, "from/$n") }
+        let said = files_job(.Move { items, into: files_at(root, "to") }, [
+            Answer { choice: .Replace, all: false }
+            Answer { choice: .KeepBoth, all: false }
+            Answer { choice: .Skip, all: false }
+            Answer { choice: .Stop, all: false }
+        ])
+        assert said.len() == 4
+        assert files_text(files_at(root, "to/a")) == "new a"
+        assert files_text(files_at(root, "from/a")) == "<absent>"
+        assert files_text(files_at(root, "to/b")) == "old b"
+        assert files_text(files_at(root, "to/b (2)")) == "new b"
+        assert files_text(files_at(root, "to/c")) == "old c"
+        assert files_text(files_at(root, "from/c")) == "new c"
+        assert files_text(files_at(root, "from/d")) == "new d"
+        assert files_text(files_at(root, "to/d")) == "old d"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "merging all folders does not replace the files in them unasked" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["from", "from/d", "to", "to/d"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "from/d/same"), "new")?
+        files_put(files_at(root, "from/d/added"), "added")?
+        files_put(files_at(root, "to/d/same"), "old")?
+        files_put(files_at(root, "to/d/only"), "only")?
+        // One answer for the folders. The file inside must still be asked about, and is skipped.
+        let said = files_job(.Move { items: [files_at(root, "from/d")], into: files_at(root, "to") },
+            [Answer { choice: .Replace, all: true }, Answer { choice: .Skip, all: false }])
+        assert said.len() == 2
+        assert files_text(files_at(root, "to/d/same")) == "old"
+        assert files_text(files_at(root, "from/d/same")) == "new"
+        assert files_text(files_at(root, "to/d/added")) == "added"
+        assert files_text(files_at(root, "to/d/only")) == "only"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a file never replaces a folder, nor a folder a file" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["from", "from/a", "to", "to/b", "outside", "from/c"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "to/a"), "a file")?
+        files_put(files_at(root, "to/b/precious"), "precious")?
+        files_put(files_at(root, "from/b"), "b file")?
+        files_link(files_at(root, "to/c"), "../outside")?
+        files_put(files_at(root, "from/c/x"), "x")?
+        let names: Vec<str> = ["a", "b", "c"]
+        let items = names.map { n => files_at(root, "from/$n") }
+        let said = files_job(.Copy { items, into: files_at(root, "to") },
+            [Answer { choice: .Replace, all: false }, Answer { choice: .Replace, all: false }, Answer { choice: .Replace, all: false }])
+        assert said.len() == 3
+        assert files_text(files_at(root, "to/a")) == "a file"
+        assert files_text(files_at(root, "to/b/precious")) == "precious"
+        assert files_under(files_at(root, "outside")) == 0
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "copying or moving something onto itself loses nothing" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        files_put(files_at(root, "a.txt"), "a")?
+        assert files_job(.Move { items: [files_at(root, "a.txt")], into: root.clone() }, []).is_empty()
+        assert files_text(files_at(root, "a.txt")) == "a"
+        assert files_job(.Copy { items: [files_at(root, "a.txt")], into: root.clone() }, []).is_empty()
+        assert files_text(files_at(root, "a (copy).txt")) == "a"
+        // Another name for the same file is not a second file to replace it with.
+        files_folder(files_at(root, "d"))?
+        let here = std.os.DirFd.open_dir_bytes(root)?
+        defer std.os.DirFd.close_quiet(move here)
+        let other = std.os.DirFd.open_dir_bytes(files_at(root, "d"))?
+        defer std.os.DirFd.close_quiet(move other)
+        here.link_at_bytes("a.txt", other, "a.txt", 0)?
+        let _ = files_job(.Move { items: [files_at(root, "a.txt")], into: files_at(root, "d") }, [])
+        assert files_text(files_at(root, "d/a.txt")) == "a"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "deleting a link to a folder leaves the folder alone" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["keep", "gone"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "keep/f"), "f")?
+        files_link(files_at(root, "gone/inner"), "../keep")?
+        files_link(files_at(root, "shortcut"), "keep")?
+        assert files_job(.Delete { items: [files_at(root, "gone"), files_at(root, "shortcut")] }, []).is_empty()
+        assert files_text(files_at(root, "keep/f")) == "f"
+        assert files_under(root) == 1
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "trash records each item, keeps names apart and restores them" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["work", "work/deep", "data"] { files_folder(files_at(root, d))? }
+        let data = files_at(root, "data")
+        let note = files_at(root, "work/deep/a b.txt")
+        files_put(note, "first")?
+        assert files_job(.Trash { items: [note.clone()], data: data.clone() }, []).is_empty()
+        files_put(note, "second")?
+        assert files_job(.Trash { items: [note.clone()], data: data.clone() }, []).is_empty()
+        assert files_text(note) == "<absent>"
+        assert files_text(files_at(root, "data/Trash/files/a b.txt")) == "first"
+        assert files_text(files_at(root, "data/Trash/files/a b.2.txt")) == "second"
+        let record = files_text(files_at(root, "data/Trash/info/a b.txt.trashinfo"))
+        assert record.starts_with("[Trash Info]\nPath=/")
+        assert record.contains("/work/deep/a%20b.txt\nDeletionDate=2")
+        let held = trash_contents(trash_bins(data, []))
+        assert held.len() == 2
+        assert same_bytes(held[0].origin, note) && same_bytes(held[1].origin, note)
+        // The folder it came from is gone, and comes back with the item.
+        assert files_job(.Delete { items: [files_at(root, "work")] }, []).is_empty()
+        assert files_job(.Restore { items: [held[0].dup()] }, []).is_empty()
+        let back = files_text(note)
+        assert back == "first" || back == "second"
+        // The second one meets the first, and is kept beside it.
+        let said = files_job(.Restore { items: [held[1].dup()] }, [Answer { choice: .KeepBoth, all: false }])
+        assert said.len() == 1
+        assert files_text(files_at(root, "work/deep/a b (2).txt")) != "<absent>"
+        assert files_under(files_at(root, "data/Trash/files")) == 0
+        assert files_under(files_at(root, "data/Trash/info")) == 0
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "emptying deletes only what is in the trash" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["keep", "data", "folder"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "keep/f"), "f")?
+        files_link(files_at(root, "folder/out"), "../keep")?
+        let data = files_at(root, "data")
+        assert files_job(.Trash { items: [files_at(root, "folder")], data: data.clone() }, []).is_empty()
+        assert files_job(.Purge { items: trash_contents(trash_bins(data, [])) }, []).is_empty()
+        assert files_under(files_at(root, "data/Trash/files")) == 0
+        assert files_under(files_at(root, "data/Trash/info")) == 0
+        assert files_text(files_at(root, "keep/f")) == "f"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a destination that refuses writing is reported and the source stays" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["from", "locked"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "from/a"), "a")?
+        files_put(files_at(root, "from/b"), "b")?
+        files_mode(files_at(root, "locked"), 0o500u32)?
+        let names: Vec<str> = ["a", "b"]
+        let items = names.map { n => files_at(root, "from/$n") }
+        let said = files_job(.Move { items, into: files_at(root, "locked") }, [])
+        assert said.len() == 2 && said[0].contains("permission") && said[1].contains("permission")
+        assert files_text(files_at(root, "from/a")) == "a"
+        assert files_under(files_at(root, "locked")) == 0
+        files_mode(files_at(root, "locked"), 0o700u32)?
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a cancelled job changes nothing" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["from", "to"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "from/a"), "a")?
+        let wire = Wire.new()
+        wire.stop.store(1u64, .Relaxed)
+        run_job(Job { id: 1, work: .Move { items: [files_at(root, "from/a")], into: files_at(root, "to") } }, wire)
+        run_job(Job { id: 1, work: .Delete { items: [files_at(root, "from")] } }, wire)
+        wire.release()
+        assert files_text(files_at(root, "from/a")) == "a"
+        assert files_under(files_at(root, "to")) == 0
+        std.sys.Fs.remove_tree(temp)?
+    }
+}

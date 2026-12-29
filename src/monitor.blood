@@ -1,0 +1,74 @@
+namespace vampire
+
+struct Monitor {
+    total: u64 = 0
+    used: u64 = 0
+    ticks: u64 = 0
+    idle: u64 = 0
+    cpu: u64 = 0
+    load: str = ""
+    uptime: u64 = 0
+}
+
+priv fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn Monitor.memory(mut m: Monitor, text: str) {
+    let fields = text.split_whitespace()
+    for i in 1..fields.len() {
+        if fields[i - 1] == "MemTotal:" { m.total = number(fields[i]) }
+        if fields[i - 1] == "MemAvailable:" {
+            m.used = m.total - std.num.min(m.total, number(fields[i]))
+            break
+        }
+    }
+}
+
+fn Monitor.processor(mut m: Monitor, text: str) {
+    let row = text.splitn("\n", 2)[0].split_whitespace()
+    if row.len() < 9 || row[0] != "cpu" { return }
+    let total = 0u64
+    for i in 1..9 { total += number(row[i]) }
+    let idle = number(row[4]) + number(row[5])
+    if total > m.ticks && idle >= m.idle {
+        let delta = total - m.ticks
+        let busy = delta - std.num.min(delta, idle - m.idle)
+        m.cpu = busy * 100 / delta
+    }
+    m.ticks = total
+    m.idle = idle
+}
+
+fn Monitor.refresh(mut m: Monitor) needs { std.sys.Fs } {
+    m.memory(std.sys.Fs.read_text("/proc/meminfo") ?? "")
+    m.processor(std.sys.Fs.read_text("/proc/stat") ?? "")
+    let load = std.sys.Fs.read_text("/proc/loadavg") ?? "-"
+    m.load = load.splitn(" ", 2)[0].clone()
+    let uptime = std.sys.Fs.read_text("/proc/uptime") ?? "0"
+    m.uptime = number(uptime.splitn(".", 2)[0])
+}
+
+priv fn meter(c: Canvas, x: i32, y: i32, w: i32, label: str, percent: u64, tint: u32) needs { Host } {
+    c.label_in(x, y, w - c.px(50), c.t.text, label)
+    c.label(x + w - c.px(46), y, tint, "$percent%")
+    c.fill(x, y + c.px(30), w, c.px(6), c.t.line)
+    c.fill(x, y + c.px(30), w * percent.to_i32() / 100, c.px(6), tint)
+}
+
+fn Monitor.paint(m: Monitor, c: Canvas, area: Rect) needs { Host } {
+    c.box(area, c.t.surface)
+    let w = std.num.min(area.w - c.px(48), c.px(460))
+    let x = area.x + (area.w - w) / 2
+    let y = area.y + std.num.max(c.px(8), (area.h - c.px(210)) / 2)
+    if w < c.px(120) || area.h < c.px(52) { return }
+    meter(c, x, y, w, "CPU", m.cpu, c.t.accent)
+    if area.h < c.px(120) { return }
+    let pct = m.used * 100 / std.num.max(1u64, m.total)
+    let memory = if w > c.px(260) { "Memory     ${m.used / 1024} / ${m.total / 1024} MiB" } else { "Memory" }
+    meter(c, x, y + c.px(66), w, memory, pct, 0xB6A1FF)
+    if area.h < c.px(218) || w < c.px(200) { return }
+    c.fill(x, y + c.px(132), w, 1, c.t.line)
+    c.label(x, y + c.px(154), c.t.muted, "Load, 1 min")
+    c.label(x + c.px(120), y + c.px(154), c.t.text, m.load)
+    c.label(x, y + c.px(182), c.t.muted, "Uptime")
+    c.label(x + c.px(120), y + c.px(182), c.t.text, "${m.uptime / 3600}h  ${m.uptime / 60 % 60}m")
+}

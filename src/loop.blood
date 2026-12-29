@@ -1,0 +1,409 @@
+namespace vampire
+
+// What Host.wait reports. Native code uses the same numbers.
+const QUIT: i32 = 1
+const EXPOSED: i32 = 2
+const KEY_DOWN: i32 = 3
+const KEY_UP: i32 = 4
+const BUTTON_DOWN: i32 = 5
+const BUTTON_UP: i32 = 6
+const MOTION: i32 = 7
+const WHEEL: i32 = 8
+const BLURRED: i32 = 9
+const FOCUSED: i32 = 10
+const LEFT: i32 = 11
+const JOB_DONE: i32 = 12
+const SLEEPING: i32 = 13
+const WOKE: i32 = 14
+const LOCK_ASKED: i32 = 15
+const SHOT_SAVED: i32 = 20
+
+/// Clients that redraw nonstop are held to about 60 frames a second.
+priv const FRAME_MS: u64 = 16
+
+/// A running desktop, login screen or preview.
+struct Loop {
+    look: Look
+    d: Desktop
+    /// Off in the preview, which has no clients.
+    serve: bool
+    services: Services = Services {}
+    pointer: Pointer = Pointer {}
+    focused: bool = true
+    /// The system waits for the lock screen to show before it sleeps.
+    sleeping: bool = false
+    /// Something on screen is out of date.
+    dirty: bool = true
+    /// When the next frame may be drawn, and when to look at the clock and files again.
+    frame_at: u64 = 0
+    second_at: u64 = 0
+    input_at: u64 = 0
+    /// The next window in the preview.
+    next: u64 = 3
+}
+
+fn Loop.run(mut l: Loop) -> u8
+    needs { Host, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+{
+    l.services.status.standalone = l.d.standalone
+    l.input_at = Host.ticks()
+    if l.serve && !l.d.greeter { l.services.start() }
+    defer l.services.stop()
+    loop {
+        if l.serve {
+            if !l.clients() { return 1 }
+            l.replies()
+        }
+        let now = Host.ticks()
+        if l.services.turn(mut l.d, now) { l.dirty = true }
+        if now >= l.second_at {
+            l.second_at = now + 1000
+            l.each_second(now)
+        }
+        if l.dirty && now >= l.frame_at {
+            l.frame_at = now + FRAME_MS
+            if !l.frame() { return host_error() }
+        }
+        // One command per turn, judged and run at once, so nothing can slip in behind a lock.
+        let command = if l.serve { Ctl.next().to_str() ?? "" } else { "" }
+        let event = Event {}
+        let action = if !command.is_empty() { l.d.outside(command) } else {
+            let ready = Host.ticks()
+            let until = std.num.min(l.second_at.saturating_sub(ready), 1000u64).to_i32()
+            let kind = Host.wait(if l.dirty { l.frame_at.saturating_sub(ready).to_i32() } else { l.services.wait(ready, until) }, mut event)
+            if kind == QUIT { return 0 }
+            l.input(kind, event)
+        }
+        if !l.perform(action) { return 0 }
+    }
+}
+
+/// Windows that came and went. False when the server is gone.
+priv fn Loop.clients(mut l: Loop) -> bool needs { Wayland } {
+    let changed = Wayland.dispatch()
+    if changed <= 0 { return changed == 0 }
+    loop {
+        let opened = false
+        let id = Wayland.change(mut opened)
+        if id == 0 { break }
+        if opened { l.d.open(id) } else { l.d.close(id) }
+    }
+    let requested = Wayland.activation()
+    if requested != 0 && l.d.overlay == .None {
+        if l.d.desks[l.d.active].windows.find_index({ id => id == requested }) is .Some(i) {
+            l.d.desks[l.d.active].focus = i
+        }
+    }
+    l.dirty = true
+    true
+}
+
+/// Answers and signals from the system bus. They come in bursts, so the desktop is brought up to date once.
+priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
+    let id = 0u32
+    let ok = false
+    let news = false
+    while Bus.next(mut id, mut ok) {
+        let text = Bus.text().to_str() ?? ""
+        match id {
+            CAN_SLEEP => {
+                l.d.sleep = if ok { parse_sleep(bus_string(text, 0) ?? "") } else { .Unknown }
+                l.dirty = true
+            },
+            POWERED => {
+                if !ok { l.d.notice = "The system refused that power action." }
+                l.dirty = true
+            },
+            _ => if l.services.event(mut l.d, id, ok, text) { news = true },
+        }
+    }
+    if news && l.services.sync(mut l.d) { l.dirty = true }
+}
+
+/// The clock, the settings files, apps that ended and the idle lock.
+priv fn Loop.each_second(mut l: Loop, now: u64)
+    needs { Host, Wayland, Bus, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+{
+    let minutes = Host.minutes()
+    if minutes != l.d.minutes {
+        l.d.minutes = minutes
+        l.dirty = true
+    }
+    if l.d.desks[l.d.active].windows.find_index({ id => id == SYSTEM }) is .Some(_) {
+        l.d.monitor.refresh()
+        l.dirty = true
+    }
+    if !l.serve || l.d.greeter { return }
+    if config_stamp(config_paths()) != l.look.stamp {
+        l.reload()
+        l.dirty = true
+    }
+    if Host.failed() {
+        l.services.notices.post("An app exited with an error", "Its output is in the log.", now)
+        l.dirty = true
+    }
+    if Wayland.inhibited() { l.input_at = now }
+    let idle = l.d.cfg.lock_after.to_u64() * 60000
+    if l.d.standalone && idle > 0 && l.d.overlay != .Locked && now - l.input_at > idle {
+        l.lock()
+        l.dirty = true
+    }
+}
+
+/// Paint and show a frame. False when the display failed.
+priv fn Loop.frame(mut l: Loop) -> bool needs { Host, Wayland, Shots, std.sys.Fs, std.sys.Env } {
+    let r = l.look.canvas.r
+    if !Host.size(r, mut l.d.w, mut l.d.h) { return false }
+    let framing = l.d.overlay == .Shoot
+    if !framing { Shots.thaw() }
+    if l.d.usable() {
+        if l.serve { Wayland.exclusive(mut l.d.edges.y, mut l.d.edges.w, mut l.d.edges.h, mut l.d.edges.x) }
+        l.d.fullscreen = l.serve && l.d.overlay == .None && Wayland.fullscreen(l.d.focused())
+        l.look.fit(l.d.w, l.d.h)
+        if l.d.cfg.bar { l.d.measure_bar(l.look.canvas) }
+        l.services.notices.size = l.d.cfg.font_size
+        paint(l.look.canvas, l.d, l.d.w, l.d.h, l.serve)
+        if l.d.overlay == .None { l.services.notices.paint(l.look.canvas, l.d.area(l.d.w, l.d.h)) }
+        if l.d.shoot is .Some(shot) { l.d.take_shot(r, shot) }
+        if !Host.present(r) { return false }
+        if l.serve {
+            Wayland.focus(if l.focused && l.d.overlay == .None { l.d.focused() } else { 0 })
+            l.pointer.route(l.d, l.d.area(l.d.w, l.d.h))
+            Wayland.presented()
+        }
+    }
+    // The lock screen is up, so the lid can close on it.
+    // Until it is, keep painting. logind goes ahead after a few seconds regardless.
+    l.dirty = (l.sleeping && !(l.d.usable() && Host.shown())) || framing != (l.d.overlay == .Shoot)
+    if l.sleeping && !l.dirty {
+        Host.sleep_ready()
+        l.sleeping = false
+    }
+    true
+}
+
+/// What an event asks for. Most go straight to a client and ask for nothing.
+priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
+    needs { Host, Wayland, Bus, Jobs, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs }
+{
+    // Too small to use, but never too small to lock.
+    if kind > EXPOSED && kind < JOB_DONE && !l.d.usable() { return .Ignore }
+    if kind >= KEY_DOWN && kind <= WHEEL { l.input_at = Host.ticks() }
+    let typed = if (kind == KEY_DOWN || kind == KEY_UP) && event.code > 0 {
+        Host.typed(event.code.to_u32(), kind == KEY_DOWN).to_str() ?? ""
+    } else { "" }
+    if event.mods & (CTRL | ALT | SUPER) != 0 { typed = "" } // a chord is not text
+    match kind {
+        EXPOSED => l.dirty = true,
+        KEY_DOWN => return key_down(mut l.d, event, typed, l.serve),
+        KEY_UP if l.serve && event.code > 0 => {
+            Wayland.key(event.code.to_u32(), false)
+            // Caps Lock shows on these.
+            if l.d.overlay.secure() { l.dirty = true }
+        },
+        BUTTON_DOWN | BUTTON_UP | MOTION => {
+            if kind == BUTTON_DOWN && l.d.overlay == .None && l.pointer.grab is .None
+                && l.services.notices.click(l.d.area(l.d.w, l.d.h), event.x, event.y, event.code.to_u32()) {
+                let _ = l.services.sync(mut l.d)
+                return .Redraw
+            }
+            return l.pointer.event(mut l.d, kind, event, l.serve)
+        },
+        WHEEL if l.serve => Wayland.axis(event.x, event.y),
+        BLURRED | FOCUSED if l.serve => {
+            l.focused = kind == FOCUSED
+            if !l.focused {
+                l.pointer.release()
+                Host.forget_keys()
+                Wayland.forget_keys()
+            }
+            return .Redraw
+        },
+        LEFT if l.serve => {
+            l.pointer.x = -1
+            l.pointer.y = -1
+            l.pointer.route(l.d, l.d.area(l.d.w, l.d.h))
+        },
+        JOB_DONE => {
+            let accepted = l.d.login.finish(Jobs.id(), Jobs.status(), Jobs.output().to_str() ?? "")
+            if accepted && l.d.greeter {
+                l.d.login.remember()
+                return .Exit
+            }
+            if accepted && l.d.overlay == .Locked { l.d.show(.None) }
+            return .Redraw
+        },
+        SHOT_SAVED => {
+            let what = Shots.text().to_str() ?? ""
+            l.services.notices.post(if Shots.ok() { "Screenshot copied and saved" } else { "The screenshot was not saved" }, what, Host.ticks())
+            l.dirty = true
+        },
+        SOUND_EVENT => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.dirty = true },
+        // Waking locks too, in case the warning before sleep came late.
+        SLEEPING | WOKE | LOCK_ASKED => {
+            l.lock()
+            l.sleeping = kind == SLEEPING
+            return .Redraw
+        },
+        _ => {},
+    }
+    .Ignore
+}
+
+/// Carry out an action. False to leave.
+priv fn Loop.perform(mut l: Loop, action: Action) -> bool
+    needs { Host, Wayland, Bus, Jobs, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+{
+    if action is .Ignore { return true }
+    if l.services.run(mut l.d, action) {
+        // Notification cards are not part of the copy that sync compares.
+        if l.services.sync(mut l.d) || l.d.overlay == .None { l.dirty = true }
+        return true
+    }
+    if l.serve && !(action is .Redraw) { l.pointer.release() }
+    if !l.d.overlay.secure() { l.d.notice = "" }
+    l.dirty = true
+    match action {
+        .Redraw => return true,
+        // The login screen has let someone in.
+        .Exit if l.d.greeter => return false,
+        // Whatever is open stays, to be in the picture.
+        .Shoot { shot } => {
+            l.d.shoot = .Some(shot)
+            return true
+        },
+        .Submit => {
+            l.d.login.submit(l.d.greeter)
+            return true
+        },
+        _ => {},
+    }
+    // Behind the lock only its own screens may take over.
+    if l.d.overlay.secure() && !(action is .Show { .. }) { return true }
+    // Everything below leaves whatever was open.
+    l.services.leave(l.d.overlay)
+    l.d.overlay = l.d.resting()
+    match action {
+        .Exit => return false,
+        .Show { overlay } => l.show(overlay),
+        .Keep { area } => l.d.keep(area),
+        .Power { act } => {
+            let shown = request(act, l.d.sleep)
+            // logind announces the sleep to everyone, and that is what locks us.
+            if shown == .Asleep && l.d.standalone { power(l.d, .Sleep) } else { l.d.show(shown) }
+        },
+        .Confirm { act } => {
+            if act == .Logout { return false }
+            if l.d.standalone { power(l.d, act) }
+            else { l.d.notice = "${act_label(act)} is simulated in this window. Nothing was sent to the system." }
+        },
+        .Run { slot } => {
+            let cmd = l.d.cfg.commands[slot].clone()
+            l.d.launch(cmd)
+        },
+        .Terminal => {
+            let cmd = l.d.cfg.terminal.clone()
+            if cmd.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
+            else { l.d.launch(cmd) }
+        },
+        .Start { app } => {
+            let cmd = "'${l.d.program}' ${match app { .Files => "files", .Settings => "settings" }}"
+            l.d.launch(cmd)
+        },
+        .Launch { app } => {
+            let exec = l.d.apps[app].exec.clone()
+            let terminal = l.d.cfg.terminal.clone()
+            // The desktop-neutral wrapper takes the command as it is. Terminals agree on -e.
+            let flag = if terminal == "xdg-terminal-exec" { "" } else { " -e" }
+            l.d.launch(if l.d.apps[app].terminal { "$terminal$flag $exec" } else { exec })
+        },
+        .Reload => {
+            l.reload()
+            if l.d.notice.is_empty() { l.d.notice = "Settings reloaded." }
+        },
+        .Calculate => l.d.summon(CALC),
+        .Monitor => {
+            l.d.summon(SYSTEM)
+            l.second_at = 0
+        },
+        .Zoom => l.d.desks[l.d.active].zoom = !l.d.desks[l.d.active].zoom,
+        .Open => {
+            l.d.open(l.next)
+            l.next += 1
+        },
+        .Cycle => l.d.desks[l.d.active].cycle(),
+        .Select { desk, send } => l.d.select(desk, send),
+        .Focus { index, close } => {
+            l.d.desks[l.d.active].focus = index
+            if close { l.close_focused() }
+        },
+        .Close => l.close_focused(),
+        // Handled above. Spelled out so that a new action cannot be forgotten here.
+        .Ignore | .Redraw | .Submit | .Shoot { .. } | .Choose { .. } | .Forget { .. } | .Respond { .. }
+            | .Volume { .. } | .SetVolume { .. } | .Mute | .MicMute | .Brightness { .. } | .Media { .. } | .Quiet => {},
+    }
+    true
+}
+
+priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { Host, Bus, std.sys.Fs, std.sys.Env } {
+    if overlay == .Apps {
+        if !l.d.launcher.is_empty() {
+            let cmd = l.d.launcher.clone()
+            l.d.launch(cmd)
+            return
+        }
+        l.d.find_apps()
+    }
+    if overlay == .Power { query_sleep(mut l.d) }
+    l.d.show(overlay)
+    l.services.opened(mut l.d)
+}
+
+/// Lock now, whatever is open. The login screen has nothing to protect.
+/// Showing the lock again drops a password check in progress: it answered an earlier lock.
+priv fn Loop.lock(mut l: Loop) needs { Wayland, Bus } {
+    l.pointer.release()
+    if l.d.greeter { return }
+    l.services.leave(l.d.overlay)
+    l.d.show(.Locked)
+}
+
+priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
+    let .Some(id) = l.d.desks[l.d.active].focused() else { return }
+    if l.serve && id < SYSTEM { Wayland.close(id) } else { l.d.close(id) }
+}
+
+/// Take on changed settings.
+priv fn Loop.reload(mut l: Loop) needs { Host, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let paths = config_paths()
+    l.look.stamp = config_stamp(paths)
+    let (loaded, failed) = load_config(paths, if l.d.standalone { SUPER } else { ALT })
+    let cfg = loaded.config.clone()
+    if !loaded.explicit_size { cfg.font_size = l.look.normal }
+    let problems = loaded.problems.clone()
+    l.d.notice = ""
+    if !failed {
+        if !l.look.dress(cfg) {
+            problems.push("the font or wallpaper could not be opened")
+            cfg.font = l.look.family.clone()
+            cfg.font_size = l.look.size
+        }
+        Wayland.repeat(cfg.repeat_rate, cfg.repeat_delay)
+        if cfg.layout != l.d.cfg.layout || cfg.variant != l.d.cfg.variant || cfg.options != l.d.cfg.options {
+            problems.push("a new keyboard layout, variant or options apply after you log in again")
+        }
+        l.d.configure(cfg.clone())
+        choose_launcher(mut l.d)
+    }
+    report(mut l.d, problems)
+}
+
+/// What a command from another program may do. Behind the lock, nothing.
+fn Desktop.outside(mut d: Desktop, command: str) -> Action {
+    if d.overlay.secure() || d.greeter { return .Ignore }
+    d.cfg.action(command) ?? .Ignore
+}
+
+fn Desktop.launch(mut d: Desktop, cmd: str) needs { Host } {
+    if !Host.launch("$cmd\0") { d.notice = "Could not start that app." }
+}

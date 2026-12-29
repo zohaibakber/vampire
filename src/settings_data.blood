@@ -1,0 +1,459 @@
+namespace vampire
+
+// Pure data tables and helpers for Vampire Settings.
+
+@derive(Copy, Eq, Show)
+enum Page {
+    Appearance, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Panels, About
+}
+
+const PAGES: [Page; 9] = [
+    .Appearance, .Windows, .Panel, .Keyboard, .Shortcuts, .Apps, .LockPower, .Panels, .About
+]
+
+const PAGE_NAMES: [str; 9] = [
+    "Appearance", "Windows", "Panel", "Keyboard", "Shortcuts",
+    "Apps", "Lock & power", "Network & sound", "About",
+]
+
+fn page_index(p: Page) -> u64 {
+    for i in 0..PAGES.len { if PAGES[i] == p { return i } }
+    0
+}
+
+fn page_title(p: Page) -> str { PAGE_NAMES[page_index(p)].clone() }
+
+fn parse_page(arg: str) -> Option<Page> {
+    match std.text.lower(arg.trim()) {
+        "appearance" | "theme" | "wallpaper" => .Some(.Appearance),
+        "windows" | "layout" => .Some(.Windows),
+        "panel" | "bar" => .Some(.Panel),
+        "keyboard" | "input" => .Some(.Keyboard),
+        "shortcuts" | "keys" | "keybindings" => .Some(.Shortcuts),
+        "apps" | "applications" | "autostart" => .Some(.Apps),
+        "lock" | "power" | "lock-power" => .Some(.LockPower),
+        "network" | "bluetooth" | "sound" | "panels" => .Some(.Panels),
+        "about" | "system" => .Some(.About),
+        _ => .None,
+    }
+}
+
+enum SettingKind {
+    Slider { lo: i32, hi: i32, step: i32, unit: str }
+    Toggle { desc: str }
+    Choice { options: Vec<str> }
+    Custom
+}
+
+struct SettingDef {
+    page: Page
+    title: str
+    keywords: str
+    section: str
+    key: str
+    kind: SettingKind
+}
+
+fn setting_catalog() -> Vec<SettingDef> {
+    [
+        SettingDef { page: .Appearance, title: "Theme presets", keywords: "dark light palette", section: "theme", key: "", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Accent colour", keywords: "color highlight", section: "theme", key: "accent", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Background colour", keywords: "color", section: "theme", key: "background", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Surface colour", keywords: "panel color", section: "theme", key: "surface", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Raised colour", keywords: "button titlebar color", section: "theme", key: "raised", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Line colour", keywords: "border divider color", section: "theme", key: "line", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Text colour", keywords: "foreground color", section: "theme", key: "text", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Muted text colour", keywords: "secondary color", section: "theme", key: "muted", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Font family", keywords: "typeface", section: "theme", key: "font", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Font size", keywords: "scale text", section: "theme", key: "font_size", kind: .Slider { lo: 8, hi: 32, step: 1, unit: " px" } },
+        SettingDef { page: .Appearance, title: "Wallpaper", keywords: "background image picture night", section: "theme", key: "wallpaper", kind: .Custom },
+        SettingDef { page: .Windows, title: "Workspaces", keywords: "desktops virtual count", section: "layout", key: "workspaces", kind: .Slider { lo: 1, hi: 10, step: 1, unit: "" } },
+        SettingDef { page: .Windows, title: "Window gap", keywords: "padding margin spacing", section: "layout", key: "gap", kind: .Slider { lo: 0, hi: 64, step: 1, unit: " px" } },
+        SettingDef { page: .Windows, title: "First window width", keywords: "split percent master tile", section: "layout", key: "split_percent", kind: .Slider { lo: 20, hi: 80, step: 1, unit: "%" } },
+        SettingDef { page: .Panel, title: "Show top bar", keywords: "waybar hide show", section: "panel", key: "show", kind: .Toggle { desc: "Turn off to run your own panel, such as Waybar." } },
+        SettingDef { page: .Panel, title: "24-hour clock", keywords: "time am pm format", section: "panel", key: "clock_24h", kind: .Toggle { desc: "Show 14:30 instead of 2:30 PM." } },
+        SettingDef { page: .Panel, title: "Key hints", keywords: "bottom bar reminders", section: "panel", key: "hints", kind: .Toggle { desc: "Show the bottom bar with shortcut reminders." } },
+        SettingDef { page: .Keyboard, title: "Mod key", keywords: "super alt ctrl modifier", section: "keyboard", key: "mod", kind: .Choice { options: ["Super", "Alt", "Ctrl"] } },
+        SettingDef { page: .Keyboard, title: "Keyboard layout", keywords: "xkb language us de", section: "keyboard", key: "layout", kind: .Custom },
+        SettingDef { page: .Keyboard, title: "Keyboard variant", keywords: "xkb dvorak colemak", section: "keyboard", key: "variant", kind: .Custom },
+        SettingDef { page: .Keyboard, title: "Keyboard options", keywords: "xkb caps escape compose", section: "keyboard", key: "options", kind: .Custom },
+        SettingDef { page: .Keyboard, title: "Repeat rate", keywords: "speed typing", section: "keyboard", key: "repeat_rate", kind: .Slider { lo: 0, hi: 100, step: 1, unit: " /s" } },
+        SettingDef { page: .Keyboard, title: "Repeat delay", keywords: "typing", section: "keyboard", key: "repeat_delay", kind: .Slider { lo: 100, hi: 2000, step: 25, unit: " ms" } },
+        SettingDef { page: .Shortcuts, title: "Keyboard shortcuts", keywords: "keys hotkeys bindings run command", section: "keys", key: "", kind: .Custom },
+        SettingDef { page: .Apps, title: "App launcher", keywords: "switchblade builtin menu", section: "apps", key: "launcher", kind: .Custom },
+        SettingDef { page: .Apps, title: "Terminal", keywords: "emulator shell foot kitty", section: "apps", key: "terminal", kind: .Custom },
+        SettingDef { page: .Apps, title: "Screenshots folder", keywords: "screenshot path", section: "screenshot", key: "folder", kind: .Custom },
+        SettingDef { page: .Apps, title: "Start at login", keywords: "autostart startup session", section: "session", key: "autostart", kind: .Custom },
+        SettingDef { page: .LockPower, title: "Lock after idle", keywords: "screen timeout minutes power", section: "lock", key: "after_minutes", kind: .Custom },
+        SettingDef { page: .Panels, title: "Network panel", keywords: "wifi ethernet vpn", section: "", key: "", kind: .Custom },
+        SettingDef { page: .Panels, title: "Bluetooth panel", keywords: "audio devices pairing", section: "", key: "", kind: .Custom },
+        SettingDef { page: .Panels, title: "Sound panel", keywords: "audio volume speaker mic", section: "", key: "", kind: .Custom },
+        SettingDef { page: .About, title: "About Vampire", keywords: "version processor cpu memory graphics gpu config paths", section: "", key: "", kind: .Custom },
+    ]
+}
+
+fn search_settings(catalog: Vec<SettingDef>, query: str) -> Vec<u64> {
+    let q = std.text.lower(query.trim())
+    let out: Vec<u64> = []
+    if q.is_empty() { return out }
+    for i in 0..catalog.len() {
+        let m = catalog[i]
+        let hay = "${std.text.lower(m.title)} ${std.text.lower(m.keywords)} ${std.text.lower(page_title(m.page))} ${m.section}.${m.key}"
+        if hay.contains(q) { out.push(i) }
+    }
+    out
+}
+
+fn config_int(cfg: Config, section: str, key: str) -> i32 {
+    match "$section.$key" {
+        "theme.font_size" => cfg.font_size, "layout.workspaces" => cfg.workspaces.to_i32(),
+        "layout.gap" => cfg.gap, "layout.split_percent" => cfg.split,
+        "keyboard.repeat_rate" => cfg.repeat_rate, "keyboard.repeat_delay" => cfg.repeat_delay,
+        "lock.after_minutes" => cfg.lock_after, _ => 0,
+    }
+}
+
+fn config_bool(cfg: Config, section: str, key: str) -> bool {
+    match "$section.$key" { "panel.show" => cfg.bar, "panel.clock_24h" => cfg.clock_24h, "panel.hints" => cfg.hints, _ => false }
+}
+
+fn config_str(cfg: Config, section: str, key: str) -> str {
+    match "$section.$key" {
+        "keyboard.mod" => if cfg.main == SUPER { "Super" } else if cfg.main == CTRL { "Ctrl" } else { "Alt" },
+        "keyboard.layout" => cfg.layout.clone(), "keyboard.variant" => cfg.variant.clone(),
+        "keyboard.options" => cfg.options.clone(), "theme.wallpaper" => cfg.wallpaper.clone(),
+        "apps.launcher" => cfg.launcher.clone(), "apps.terminal" => cfg.terminal.clone(),
+        "screenshot.folder" => cfg.shots.clone(), _ => "",
+    }
+}
+
+struct ThemePreset { name: str, theme: Theme }
+
+fn theme_presets() -> Vec<ThemePreset> {
+    [
+        ThemePreset { name: "Vampire", theme: Theme {} },
+        ThemePreset { name: "Midnight", theme: Theme { background: 0x0F141B, surface: 0x161D27, raised: 0x1F2937, line: 0x334155, text: 0xF1F5F9, muted: 0x94A3B8, accent: 0x38BDF8 } },
+        ThemePreset { name: "Forest", theme: Theme { background: 0x101714, surface: 0x17211C, raised: 0x212F28, line: 0x354A3F, text: 0xEEF6F1, muted: 0x9CB5A7, accent: 0x4ADE80 } },
+        ThemePreset { name: "Amber", theme: Theme { background: 0x16120F, surface: 0x201A15, raised: 0x2C241D, line: 0x46392E, text: 0xF7F1EA, muted: 0xB8A898, accent: 0xF59E0B } },
+        ThemePreset { name: "Paper", theme: Theme { background: 0xF6F5F2, surface: 0xFFFFFF, raised: 0xEAE7E0, line: 0xD4CFC4, text: 0x1C1917, muted: 0x645E56, accent: 0xE11D48 } },
+        ThemePreset { name: "Snow", theme: Theme { background: 0xF4F7FB, surface: 0xFFFFFF, raised: 0xE6EDF5, line: 0xCBD5E1, text: 0x0F172A, muted: 0x475569, accent: 0x2563EB } },
+    ]
+}
+
+const COLOR_KEYS: [(str, str); 7] = [
+    ("accent", "Accent"), ("background", "Background"), ("surface", "Surface"),
+    ("raised", "Raised"), ("line", "Line"), ("text", "Text"), ("muted", "Muted text"),
+]
+
+const QUICK_SWATCHES: [u32; 12] = [
+    0xFF617B, 0xE11D48, 0xF97316, 0xF59E0B, 0x4ADE80, 0x10B981,
+    0x06B6D4, 0x38BDF8, 0x2563EB, 0x8B5CF6, 0xEC4899, 0xF6EEF0,
+]
+
+fn theme_color_at(t: Theme, idx: u64) -> u32 {
+    match idx {
+        0 => t.accent, 1 => t.background, 2 => t.surface,
+        3 => t.raised, 4 => t.line, 5 => t.text, _ => t.muted,
+    }
+}
+
+fn format_hex(rgb: u32) -> str { "#${std.text.fmt_hex_u64((rgb & 0xFFFFFF).to_u64(), 6)}" }
+
+fn parse_hex(s: str) -> Option<u32> {
+    let trimmed = s.trim()
+    let digits = trimmed.strip_prefix("#") ?? trimmed
+    if digits.len() != 6 { return .None }
+    let n = std.num.parse_u64_radix(digits, 16) ?? std.u64.MAX
+    if n <= 0xFFFFFF { .Some(n.to_u32()) } else { .None }
+}
+
+fn rgb_to_hsv(rgb: u32) -> (i32, i32, i32) {
+    let r = ((rgb >> 16) & 0xFF).to_i32()
+    let g = ((rgb >> 8) & 0xFF).to_i32()
+    let b = (rgb & 0xFF).to_i32()
+    let mx = std.num.max(r, std.num.max(g, b))
+    let d = mx - std.num.min(r, std.num.min(g, b))
+    let h = if d == 0 { 0 }
+        else if mx == r { ((g - b) * 60 / d + 360) % 360 }
+        else if mx == g { (b - r) * 60 / d + 120 }
+        else { (r - g) * 60 / d + 240 }
+    let s = if mx == 0 { 0 } else { (d * 100 + mx / 2) / mx }
+    (std.num.clamp(h, 0, 359), std.num.clamp(s, 0, 100), std.num.clamp((mx * 100 + 127) / 255, 0, 100))
+}
+
+fn hsv_to_rgb(h: i32, s: i32, v: i32) -> u32 {
+    let hh = ((h % 360) + 360) % 360
+    let c = std.num.clamp(v, 0, 100) * std.num.clamp(s, 0, 100) * 255 / 10000
+    let rem = (hh % 120) - 60
+    let x = c * (60 - if rem < 0 { -rem } else { rem }) / 60
+    let m = std.num.clamp(v, 0, 100) * 255 / 100 - c
+    let (r1, g1, b1): (i32, i32, i32) = if hh < 60 { (c, x, 0) }
+        else if hh < 120 { (x, c, 0) } else if hh < 180 { (0, c, x) }
+        else if hh < 240 { (0, x, c) } else if hh < 300 { (x, 0, c) } else { (c, 0, x) }
+    (std.num.clamp(r1 + m, 0, 255).to_u32() << 16)
+        | (std.num.clamp(g1 + m, 0, 255).to_u32() << 8)
+        | std.num.clamp(b1 + m, 0, 255).to_u32()
+}
+
+fn parse_font_families(raw: str) -> Vec<str> {
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    for g in ["sans-serif", "serif", "monospace"] {
+        let _ = seen.insert(g.clone())
+        out.push(g.clone())
+    }
+    let extra: Vec<str> = []
+    for line in raw.lines() {
+        let name = line.trim()
+        if !name.is_empty() && seen.insert(name.clone()) { extra.push(name) }
+    }
+    extra.sort_by { a, b => std.text.cmp(std.text.lower(a), std.text.lower(b)) }
+    out.append_move(move extra)
+    out
+}
+
+@derive(Eq, Show)
+struct XkbItem { code: str, desc: str, parent: str = "" }
+
+struct XkbCatalog { layouts: Vec<XkbItem> = [], variants: Vec<XkbItem> = [], options: Vec<XkbItem> = [] }
+
+@derive(Copy, Eq)
+enum XkbSection { None, Layout, Variant, Option }
+
+fn parse_evdev_lst(text: str) -> XkbCatalog {
+    let cat = XkbCatalog {}
+    let sec = XkbSection.None
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        if line.starts_with("!") {
+            sec = match line { "! layout" => .Layout, "! variant" => .Variant, "! option" => .Option, _ => .None }
+            continue
+        }
+        let parts = line.splitn(" ", 2)
+        if sec == .None || parts.len() < 2 { continue }
+        let code = parts[0].trim()
+        let desc = parts[1].trim()
+        if code.is_empty() || desc.is_empty() { continue }
+        match sec {
+            .Layout => cat.layouts.push(XkbItem { code, desc }),
+            .Variant => {
+                let sp = desc.splitn(":", 2)
+                cat.variants.push(if sp.len() == 2 { XkbItem { code, desc: sp[1].trim(), parent: sp[0].trim() } } else { XkbItem { code, desc } })
+            },
+            .Option => if code.contains(":") { cat.options.push(XkbItem { code: code.clone(), desc, parent: code.splitn(":", 2)[0].clone() }) },
+            .None => {},
+        }
+    }
+    cat
+}
+
+fn toggle_csv_option(current: str, opt: str) -> str {
+    let parts: Vec<str> = []
+    let found = false
+    for p in current.split(",") {
+        let t = p.trim()
+        if t.is_empty() { continue }
+        if t == opt { found = true } else { parts.push(t) }
+    }
+    if !found { parts.push(opt.clone()) }
+    std.text.join(parts, ",")
+}
+
+fn csv_contains(current: str, opt: str) -> bool {
+    for p in current.split(",") { if p.trim() == opt { return true } }
+    false
+}
+
+fn all_shortcut_commands() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in COMMANDS { out.push((c.0.clone(), c.1.clone())) }
+    for i in 1..=9u64 {
+        out.push(("Workspace $i", "workspace $i"))
+        out.push(("Move window to workspace $i", "send $i"))
+    }
+    out
+}
+
+fn is_modifier_key(key: i32) -> bool {
+    (key >= 0x400000E0 && key <= 0x400000E7) || key == 0x40000039 || key == 0x40000053 || key == 0x40000101
+}
+
+fn format_chord(main: i32, mods: i32, key: i32) -> Option<str> {
+    let .Some(k) = key_name(key) else { return .None }
+    let parts: Vec<str> = []
+    let rem = mods
+    if rem & main != 0 { parts.push("Mod"); rem &= ~main }
+    if rem & SUPER != 0 { parts.push("Super") }
+    if rem & CTRL != 0 { parts.push("Ctrl") }
+    if rem & ALT != 0 { parts.push("Alt") }
+    if rem & SHIFT != 0 { parts.push("Shift") }
+    parts.push(k)
+    .Some(std.text.join(parts, "+"))
+}
+
+fn action_to_command(cfg: Config, action: Action) -> str {
+    if action is .Run { slot } { return if slot < cfg.commands.len() { "run ${cfg.commands[slot]}" } else { "" } }
+    if action is .Select { desk, send } { return if send { "send ${desk + 1}" } else { "workspace ${desk + 1}" } }
+    for c in COMMANDS {
+        if parse_action(c.1) == .Some(action) { return c.1.clone() }
+    }
+    ""
+}
+
+fn command_display_name(cmd: str) -> str {
+    for c in all_shortcut_commands() { if c.1 == cmd { return c.0.clone() } }
+    cmd.clone()
+}
+
+fn find_shortcut_conflict(cfg: Config, mods: i32, key: i32, self_cmd: str) -> Option<str> {
+    let existing = cfg.lookup(mods, key)
+    if existing == .Ignore { return .None }
+    let other = action_to_command(cfg, existing)
+    if other.is_empty() || other == self_cmd { .None } else { .Some(command_display_name(other)) }
+}
+
+struct UserKeyEntry { chord: str, command: str }
+
+fn extract_user_keys(doc: toml.Value) -> Vec<UserKeyEntry> {
+    let out: Vec<UserKeyEntry> = []
+    let .Some(tbl) = doc.get_table("keys") else { return out }
+    let .Table { entries } = tbl else { return out }
+    for e in entries {
+        if e.value is .Str { v: cmd } { out.push(UserKeyEntry { chord: e.key.clone(), command: cmd.clone() }) }
+    }
+    out
+}
+
+fn chords_for_command(cfg: Config, cmd: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in cfg.binds {
+        if b.action != .Ignore && action_to_command(cfg, b.action) == cmd { out.push(b.chord.clone()) }
+    }
+    out
+}
+
+fn canonical_chord(main: i32, shown: str) -> str {
+    let name = if main == SUPER { "Super" } else if main == CTRL { "Ctrl" } else { "Alt" }
+    if shown.starts_with("$name+") { "Mod+${shown[name.len() + 1..]}" } else { shown.clone() }
+}
+
+fn plan_rebind(base: Config, user_keys: Vec<UserKeyEntry>, cmd: str, new_chord: str) -> Vec<TomlChange> {
+    let changes: Vec<TomlChange> = []
+    let base_chords = chords_for_command(base, cmd)
+    for uk in user_keys {
+        if uk.command == cmd { changes.push(.Remove { at: TomlKey { section: "keys", key: uk.chord.clone() } }) }
+    }
+    let matches_base = false
+    for bc in base_chords {
+        let canon = canonical_chord(base.main, bc)
+        if !new_chord.is_empty() && (std.text.lower(canon) == std.text.lower(new_chord) || std.text.lower(bc) == std.text.lower(new_chord)) {
+            matches_base = true
+            for uk in user_keys {
+                if std.text.lower(uk.chord) == std.text.lower(canon) || std.text.lower(uk.chord) == std.text.lower(bc) {
+                    changes.push(.Remove { at: TomlKey { section: "keys", key: uk.chord.clone() } })
+                }
+            }
+        } else {
+            changes.push(.Set { at: TomlKey { section: "keys", key: canon }, value: "\"none\"" })
+        }
+    }
+    if !new_chord.is_empty() && !matches_base {
+        changes.push(.Set { at: TomlKey { section: "keys", key: new_chord.clone() }, value: format_toml_str(cmd) })
+    }
+    changes
+}
+
+fn plan_reset_shortcut(base: Config, user_keys: Vec<UserKeyEntry>, cmd: str) -> Vec<TomlChange> {
+    let changes: Vec<TomlChange> = []
+    let base_chords = chords_for_command(base, cmd)
+    for uk in user_keys {
+        let hits = uk.command == cmd
+        for bc in base_chords {
+            let canon = canonical_chord(base.main, bc)
+            if std.text.lower(uk.chord) == std.text.lower(canon) || std.text.lower(uk.chord) == std.text.lower(bc) { hits = true }
+        }
+        if hits { changes.push(.Remove { at: TomlKey { section: "keys", key: uk.chord.clone() } }) }
+    }
+    changes
+}
+
+fn parse_os_release(text: str) -> str {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("PRETTY_NAME=") {
+            let v = line["PRETTY_NAME=".len()..].trim()
+            return if v.len() >= 2 && v.starts_with("\"") && v.ends_with("\"") { v[1..v.len() - 1].clone() } else { v }
+        }
+    }
+    "Linux"
+}
+
+fn parse_cpuinfo(text: str) -> str {
+    let model = ""
+    let cores = 0u64
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("processor") && line.contains(":") { cores += 1 }
+        if model.is_empty() && line.starts_with("model name") {
+            let parts = line.splitn(":", 2)
+            if parts.len() == 2 { model = parts[1].trim() }
+        }
+    }
+    if model.is_empty() { return if cores > 0 { "$cores cores" } else { "Unknown" } }
+    if cores > 0 { "$model ($cores threads)" } else { model }
+}
+
+fn parse_meminfo_total(text: str) -> str {
+    let fields = text.split_whitespace()
+    for i in 1..fields.len() {
+        if fields[i - 1] == "MemTotal:" {
+            let mib = (std.num.parse_u64(fields[i]) ?? 0) / 1024
+            return if mib >= 1024 { "${mib / 1024}.${(mib % 1024) * 10 / 1024} GiB" } else { "$mib MiB" }
+        }
+    }
+    "Unknown"
+}
+
+fn parse_drm_uevent(text: str) -> str {
+    let driver = ""
+    let pci = ""
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("DRIVER=") { driver = line["DRIVER=".len()..].clone() }
+        if line.starts_with("PCI_ID=") { pci = line["PCI_ID=".len()..].clone() }
+    }
+    let vendor = if pci.contains(":") {
+        match std.text.upper(pci.splitn(":", 2)[0]) {
+            "1002" => "AMD", "8086" => "Intel", "10DE" => "NVIDIA",
+            "1AF4" => "Virtio", "15AD" => "VMware", "1234" => "QEMU", _ => "",
+        }
+    } else { "" }
+    if !vendor.is_empty() && !driver.is_empty() { "$vendor ($driver)" }
+    else if !driver.is_empty() { driver } else { pci }
+}
+
+struct Thumb { path: str, name: str, tex: Option<Texture> = .None, tried: bool = false }
+
+priv fn scan_pictures_dir(dir: str, depth: i32, mut out: Vec<Thumb>, mut seen: Set<str>) needs { std.sys.Fs } {
+    if depth < 0 || out.len() >= 80 { return }
+    for e in (std.sys.Fs.list(dir) ?? Vec.new()) {
+        if out.len() >= 80 { break }
+        if e.name.starts_with(".") { continue }
+        let full = std.path.join(dir, e.name)
+        let lo = std.text.lower(e.name)
+        if e.kind == .Dir { scan_pictures_dir(full, depth - 1, mut out, mut seen) }
+        else if (lo.ends_with(".png") || lo.ends_with(".bmp")) && seen.insert(full.clone()) {
+            out.push(Thumb { path: full, name: e.name.clone() })
+        }
+    }
+}
+
+fn discover_wallpapers() -> Vec<Thumb> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Thumb> = []
+    let seen = Set.new<str>()
+    let pics = std.sys.Env.var_non_empty("XDG_PICTURES_DIR") ?? "${std.sys.Env.var("HOME") ?? ""}/Pictures"
+    if !pics.is_empty() { scan_pictures_dir(pics, 2, mut out, mut seen) }
+    scan_pictures_dir("/usr/share/backgrounds", 2, mut out, mut seen)
+    out
+}

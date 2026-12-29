@@ -1,0 +1,34 @@
+namespace vampire
+
+@derive(Copy, Eq, Show)
+struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+fn Rect.contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+/// First window on the left, remaining windows stacked on the right.
+/// Split at cumulative boundaries so rounding never loses a pixel.
+fn tile(area: Rect, count: u64, index: u64, percent: i32) -> Rect
+    requires index < count
+{
+    if count == 1 { return area }
+    let split = area.w * percent / 100
+    if index == 0 { return Rect { w: split, ..area } }
+    let top = (area.h.to_u64() * (index - 1) / (count - 1)).to_i32()
+    let bottom = (area.h.to_u64() * index / (count - 1)).to_i32()
+    Rect { x: area.x + split, y: area.y + top, w: area.w - split, h: bottom - top }
+}
+
+fn inset(r: Rect, gap: i32) -> Rect {
+    Rect { x: r.x + gap, y: r.y + gap, w: r.w - 2 * gap, h: r.h - 2 * gap }
+}
+
+/// Layout dimensions are specified at the default font size.
+fn pixels(size: i32, n: i32) -> i32 {
+    let v = size * n + 7
+    if v < 0 { (v - 13) / 14 } else { v / 14 }
+}
+
+fn Desktop.px(d: Desktop, n: i32) -> i32 { pixels(d.cfg.font_size, n) }
+fn Canvas.px(c: Canvas, n: i32) -> i32 { pixels(c.size, n) }

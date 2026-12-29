@@ -1,0 +1,76 @@
+namespace vampire
+
+/// How things look: the colours, fonts and wallpaper that the settings name.
+struct Look {
+    normal: i32 = 14
+    canvas: Canvas
+    stamp: str = ""
+    family: str = ""
+    size: i32 = 0
+    wallpaper: str = ""
+    /// The window size the built-in wallpaper was drawn for.
+    wide: i32 = 0, high: i32 = 0
+}
+
+/// Fonts and pictures that the configuration names. Keeps the old ones when new ones fail.
+fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host } {
+    s.canvas.t = cfg.theme
+    if cfg.font != s.family || cfg.font_size != s.size {
+        let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return false }
+        Host.close_font(s.canvas.font)
+        s.canvas.font = font
+        s.canvas.size = cfg.font_size
+        if s.canvas.big is .Some(old) {
+            Host.close_font(old)
+            s.canvas.big = Host.font("${cfg.font}\0", pixels(cfg.font_size, BIG).to_f32(), false)
+        }
+        s.family = cfg.font.clone()
+        s.size = cfg.font_size
+    }
+    if cfg.wallpaper == s.wallpaper { return true }
+    let next: Option<Texture> = .None
+    if cfg.wallpaper != "none" && cfg.wallpaper != "night" {
+        let .Some(picture) = Host.load_picture("${cfg.wallpaper}\0") else { return false }
+        defer Host.free_picture(picture)
+        next = Host.texture(s.canvas.r, picture)
+        if next is .None { return false }
+    }
+    if s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
+    s.canvas.wallpaper = next
+    s.wallpaper = cfg.wallpaper.clone()
+    s.wide = 0
+    true
+}
+
+/// Fit the built-in wallpaper to the window.
+fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
+    if s.wallpaper != "night" || (s.wide == w && s.high == h) { return }
+    s.wide = w
+    s.high = h
+    if s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
+    s.canvas.wallpaper = s.canvas.night_sheet(w, h)
+}
+
+fn density_size(scale: f32) -> i32 {
+    if !(scale > 1.0) { return 14 }
+    if scale >= 32.0 / 14.0 { return 32 }
+    (14.0 * scale + 0.5).to_i32()
+}
+
+fn physical_size(w: i32, h: i32, mm_w: i32, mm_h: i32) -> i32 {
+    if mm_w < 100 || mm_h < 60 || mm_w > 3000 || mm_h > 2000 { return 14 }
+    let x = w.to_f32() / mm_w.to_f32()
+    let y = h.to_f32() / mm_h.to_f32()
+    if x < y * 0.9 || x > y * 1.1 || x > 24.0 { return 14 }
+    density_size(x * 25.4 / 96.0)
+}
+
+fn default_size(win: Window, r: Renderer, direct: bool) -> i32 needs { Host } {
+    if !direct { return density_size(Host.display_scale(win)) }
+    let w = 0i32
+    let h = 0i32
+    let mm_w = 0i32
+    let mm_h = 0i32
+    if !Host.physical(win, mut mm_w, mut mm_h) || !Host.size(r, mut w, mut h) { return 14 }
+    physical_size(w, h, mm_w, mm_h)
+}

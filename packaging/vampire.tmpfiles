@@ -1,0 +1,2 @@
+# The greeter remembers the last user and desktop here.
+d /var/lib/vampire 0750 greeter greeter -

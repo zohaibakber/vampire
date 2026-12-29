@@ -1,0 +1,219 @@
+#include <SDL3/SDL.h>
+#include <drm/drm.h>
+#include <sys/ioctl.h>
+#include <linux/input-event-codes.h>
+#include <time.h>
+#include <unistd.h>
+#include <spawn.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include "session.h"
+#include "xwayland.h"
+extern char **environ;
+
+// SDL cannot wait on a foreign fd, so a thread turns readiness into an SDL event.
+// It then parks until the host has dispatched the socket and is about to sleep again.
+static SDL_Semaphore *parked;
+static bool woken;
+
+static bool repeats;
+void vp_repeats(bool on) { repeats = on; }
+
+// title and value end in NUL.
+SDL_Window *vp_app_window(const char *title, size_t len, int w, int h) {
+    return len && !title[len - 1] ? SDL_CreateWindow(title, w, h, SDL_WINDOW_RESIZABLE) : NULL;
+}
+
+bool vp_hint(const char *name, const char *value, size_t len) {
+    return len && !value[len - 1] && SDL_SetHint(name, value);
+}
+
+// Media keys by their hardware code: neither SDL nor every layout names them all.
+// SDL has no key for the last three, so they keep their XKB keysym. config.blood agrees.
+static SDL_Keycode media_key(uint32_t code, SDL_Keycode key) {
+    switch (code) {
+    case KEY_MUTE: return SDLK_MUTE;
+    case KEY_VOLUMEUP: return SDLK_VOLUMEUP;
+    case KEY_VOLUMEDOWN: return SDLK_VOLUMEDOWN;
+    case KEY_PLAYPAUSE: return SDLK_MEDIA_PLAY_PAUSE;
+    case KEY_NEXTSONG: return SDLK_MEDIA_NEXT_TRACK;
+    case KEY_PREVIOUSSONG: return SDLK_MEDIA_PREVIOUS_TRACK;
+    case KEY_SYSRQ: return SDLK_PRINTSCREEN;
+    case KEY_MICMUTE: return 0x1008FFB2;
+    case KEY_BRIGHTNESSUP: return 0x1008FF02;
+    case KEY_BRIGHTNESSDOWN: return 0x1008FF03;
+    default: return key;
+    }
+}
+
+static int watch(void *fd) {
+    struct pollfd p = {(int)(intptr_t)fd, POLLIN, 0};
+    for (;;) {
+        if (poll(&p, 1, -1) <= 0) continue;
+        SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_USER});
+        SDL_WaitSemaphore(parked);
+    }
+}
+
+// The thread lives as long as the process.
+bool vp_watch(int fd) {
+    parked = SDL_CreateSemaphore(0);
+    SDL_Thread *thread = parked ? SDL_CreateThread(watch, "wayland", (void *)(intptr_t)fd) : NULL;
+    if (thread) SDL_DetachThread(thread);
+    return thread;
+}
+
+// KMSDRM's SDL wait polls every millisecond. Our input comes from the session
+// thread, so on KMS we can sleep until a producer pushes an event.
+static bool wake_host(void *data, SDL_Event *event) {
+    if (event->type != SDL_EVENT_POLL_SENTINEL) SDL_SignalSemaphore(data);
+    return true;
+}
+
+static bool wait_event(SDL_Event *event, int timeout) {
+    static SDL_Semaphore *ready;
+    static bool started;
+    if (!started) {
+        started = true;
+        if (!SDL_strcmp(SDL_GetCurrentVideoDriver(), "kmsdrm")) {
+            ready = SDL_CreateSemaphore(0);
+            if (ready && !SDL_AddEventWatch(wake_host, ready)) {
+                SDL_DestroySemaphore(ready);
+                ready = NULL;
+            }
+        }
+    }
+    if (!ready) return SDL_WaitEventTimeout(event, timeout);
+
+    SDL_PumpEvents();
+    if (SDL_PeepEvents(event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
+        SDL_TryWaitSemaphore(ready);
+        return true;
+    }
+    if (!SDL_WaitSemaphoreTimeout(ready, timeout)) return false;
+    // Watches run just before the event is queued. If it takes longer, the next call finds it.
+    return SDL_WaitEventTimeout(event, 1);
+}
+
+// SDL exposes evdev codes on Wayland and XKB codes on X11.
+void job_take(void *data);
+void shot_take(void *data);
+// mods: 1 shift, 2 ctrl, 4 left alt, 8 super.
+typedef struct { int key, code, x, y, mods; } Event;
+int vp_wait(int timeout, Event *out) {
+    SDL_Event e;
+    vp_session_tick();
+    if (woken) {
+        woken = false;
+        SDL_SignalSemaphore(parked);
+    }
+    if (!wait_event(&e, timeout)) return 0;
+    switch (e.type) {
+    case SDL_EVENT_USER:
+        if (e.user.code == 12) job_take(e.user.data1);
+        if (e.user.code == 20) shot_take(e.user.data1);
+        if (e.user.code) return e.user.code;
+        woken = true;
+        return 0;
+    case SDL_EVENT_QUIT:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return 1;
+    case SDL_EVENT_WINDOW_EXPOSED:
+    case SDL_EVENT_WINDOW_RESIZED: return 2;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        if (e.key.repeat && !repeats) return 0;
+        out->key = e.key.key;
+        out->code = e.key.raw;
+        if (!SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11")) out->code -= 8;
+        out->key = media_key(out->code, out->key);
+        out->mods = (e.key.mod & SDL_KMOD_SHIFT ? 1 : 0) | (e.key.mod & SDL_KMOD_CTRL ? 2 : 0) |
+            (e.key.mod & SDL_KMOD_LALT ? 4 : 0) |
+                    (e.key.mod & SDL_KMOD_GUI ? 8 : 0);
+        return e.key.down ? 3 : 4;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        switch (e.button.button) {
+        case SDL_BUTTON_LEFT: out->code = BTN_LEFT; break;
+        case SDL_BUTTON_RIGHT: out->code = BTN_RIGHT; break;
+        case SDL_BUTTON_MIDDLE: out->code = BTN_MIDDLE; break;
+        default: return 0;
+        }
+        out->x = (int)e.button.x;
+        out->y = (int)e.button.y;
+        return e.button.down ? 5 : 6;
+    case SDL_EVENT_MOUSE_MOTION:
+        out->x = (int)e.motion.x;
+        out->y = (int)e.motion.y;
+        return 7;
+    case SDL_EVENT_MOUSE_WHEEL:
+        out->x = e.wheel.integer_x;
+        out->y = -e.wheel.integer_y;
+        return 8;
+    case SDL_EVENT_WINDOW_FOCUS_LOST: return 9;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: return 10;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: return 11;
+    default: return 0;
+    }
+}
+
+int vp_minutes(void) {
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    return tm.tm_hour * 60 + tm.tm_min;
+}
+
+// Jobs reap their own helpers, so apps are waited for one by one.
+#define APP_LIMIT 512
+static pid_t apps[APP_LIMIT];
+static int app_count;
+
+bool vp_dmabuf(void);
+
+// Leave SDL on the host display. Only launched apps see the nested display.
+bool vp_launch(const char *cmd, size_t len) {
+    (void)len; // the command line is complete and NUL terminated
+    char nested[64] = "", assignment[64], script[8192];
+    SDL_snprintf(assignment, sizeof assignment, "WAYLAND_DISPLAY=vampire-%ld", (long)getpid());
+    // Without linux-dmabuf clients can only hand over shared memory, so steer toolkits there.
+    const char *software = vp_dmabuf() ? "" : "export QT_QUICK_BACKEND=software GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1; ";
+    if (x_display()) SDL_snprintf(nested, sizeof nested, "export DISPLAY=%s; ", x_display());
+    if (SDL_snprintf(script, sizeof script, "%s%sexec %s", nested, software, cmd) >= (int)sizeof script) return false;
+    char *argv[] = {"env", "-u", "DISPLAY", "-u", "WAYLAND_SOCKET", "-u", "SDL_VIDEODRIVER", assignment,
+        "XDG_SESSION_TYPE=wayland", "QT_QPA_PLATFORM=wayland;xcb", "GDK_BACKEND=wayland,x11",
+        "SDL_VIDEO_DRIVER=wayland,x11",
+        "sh", "-c", script, NULL};
+    if (app_count == APP_LIMIT) return false;
+    if (posix_spawn(&apps[app_count], "/usr/bin/env", NULL, NULL, argv, environ)) return false;
+    app_count++;
+    return true;
+}
+
+bool vp_child_failed(void) {
+    int status;
+    bool failed = false;
+    for (int i = 0; i < app_count;) {
+        if (waitpid(apps[i], &status, WNOHANG) == 0) { i++; continue; }
+        if (WIFEXITED(status) && WEXITSTATUS(status) != 0) failed = true;
+        apps[i] = apps[--app_count];
+    }
+    return failed;
+}
+
+
+// Query the active connector on SDL's own KMS device without forcing a reprobe.
+bool vp_physical(SDL_Window *win, int *w, int *h) {
+    int fd = SDL_GetNumberProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_KMSDRM_DRM_FD_NUMBER, -1);
+    uint32_t ids[32];
+    struct drm_mode_card_res res = {.connector_id_ptr = (uintptr_t)ids, .count_connectors = 32};
+    if (fd < 0 || ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) || res.count_connectors > 32) return false;
+    for (unsigned i = 0; i < res.count_connectors; i++) {
+        struct drm_mode_modeinfo mode;
+        struct drm_mode_get_connector con = {.connector_id = ids[i], .count_modes = 1, .modes_ptr = (uintptr_t)&mode};
+        if (ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &con) || con.connection != 1 || !con.encoder_id) continue;
+        *w = con.mm_width;
+        *h = con.mm_height;
+        return true;
+    }
+    return false;
+}

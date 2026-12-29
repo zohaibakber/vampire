@@ -1,0 +1,28 @@
+#!/bin/sh
+# Start Vampire as a login session, from a display manager or a text console.
+[ -r /etc/profile ] && . /etc/profile
+
+export XDG_CURRENT_DESKTOP=Vampire XDG_SESSION_DESKTOP=vampire XDG_SESSION_TYPE=wayland
+# Vampire drives the display itself only when neither is set.
+unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
+
+# Services started on demand learn which socket to use. It is named after the
+# Vampire process, which the inner shell becomes.
+sh -c '
+    if command -v dbus-update-activation-environment >/dev/null; then
+        dbus-update-activation-environment --systemd "WAYLAND_DISPLAY=vampire-$$" \
+            XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE
+    fi
+    # A bare console would hide the log behind the desktop, so it goes to the journal.
+    if [ -t 2 ] && command -v systemd-cat >/dev/null; then
+        exec systemd-cat -t vampire vampire "$@"
+    fi
+    exec vampire "$@"
+' vampire "$@"
+status=$?
+
+if command -v systemctl >/dev/null; then
+    systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP \
+        XDG_SESSION_DESKTOP XDG_SESSION_TYPE 2>/dev/null
+fi
+exit "$status"

@@ -1,0 +1,133 @@
+# Vampire
+
+An opinionated desktop environment for Arch Linux, built from scratch in [Blood](https://github.com/anomalyco/blood).
+
+**Status** · Prototype. Vampire has its own compositor, panel, launcher, file manager, settings app, screenshots, notifications, sound, network and Bluetooth controls, lock screen and login screen. Run it as a window inside your current desktop, or install it as a session.
+
+> **Early development.** Do not use Files on data you care about yet: known bugs in copying and moving can lose files. Fixes are in progress.
+
+## Try it in a window
+
+Use Blood 0.0.26 with Clang, Make, pkgconf and these Arch packages: `wayland`, `wayland-protocols`, `sdl3`, `sdl3_ttf`, `libxkbcommon`, `libinput`, `systemd-libs`, `pam`, `fontconfig`, `libpulse`, `libdrm`, `mesa` and `noto-fonts`. Install a terminal too, such as `foot`.
+
+```sh
+make
+./vampire
+```
+
+In a window, sleep, restart and shut down are simulated and the lock asks for no password. Your own desktop still guards the session. Network, Bluetooth, sound and brightness controls are real, and so is the file manager.
+
+| Shortcut | Action |
+| --- | --- |
+| **F2** or **Mod+Space** | Apps |
+| **F3** | Power |
+| **Mod+Enter**, **Mod+E**, **Mod+I** | Terminal, Files, Settings |
+| **Mod+N**, **Mod+B**, **Mod+A** | Network, Bluetooth, notifications |
+| **Print** | Screenshot. Drag an area, click a window or press **Enter** for the whole screen |
+| **Mod+C**, **Mod+M** | Calculator, system monitor |
+| **Mod+J**, **Mod+F**, **Mod+Q** | Focus the next window, maximize, close |
+| **Mod+1–9** | Switch workspace. With **Shift**, move the window there |
+| **Mod+L** | Lock |
+
+**Mod** is Super in a full session and Alt in a window.
+
+## Install it as a session
+
+```sh
+make
+sudo packaging/install.sh            # adds Vampire to your current login screen
+sudo packaging/install.sh --enable   # also replaces the login screen, from the next boot
+sudo packaging/install.sh --rollback # restores the previous login screen
+```
+
+The login screen runs under [greetd](https://sr.ht/~kennylevinsen/greetd/), which checks the password. The lock screen checks it through PAM. Vampire locks before the computer sleeps, so waking asks for a password.
+
+Read `packaging/install.sh` before using `--enable`. It explains how to recover from a black screen.
+
+## Make it yours
+
+Press **Mod+I** for the settings app. It edits `~/.config/vampire/vampire.toml` and leaves your comments and everything else in the file as they are. You can also edit that file yourself. [vampire.toml](packaging/vampire.toml) lists every setting with its default: colours, font, wallpaper, workspaces, gaps, panel, keyboard, launcher, terminal, idle lock, startup commands and key bindings. Write only what you change. Saving the file applies it. `vampire check` reports mistakes, and a mistake costs only its own setting.
+
+Key bindings, the launcher and scripts share one set of commands:
+
+```toml
+[keys]
+"Mod+W" = "run firefox"
+"Mod+Shift+L" = "sleep"
+```
+
+```sh
+vampire ctl workspace 2    # from any terminal inside Vampire
+```
+
+### Launcher
+
+Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is installed, and its own launcher otherwise. The package adds Vampire's commands to Switchblade. Set `launcher` under `[apps]` to `"builtin"` or to another command to change it.
+
+## Current limits
+
+- One display. Touch, drag and drop and input methods are unsupported.
+- `theme.font_size` scales Vampire's shell and apps, and defaults to the density of the display. Other apps still draw at scale 1.
+- X11 apps need `xorg-xwayland`. Copying to and from them handles plain text up to 8 MiB.
+- Enterprise Wi-Fi (802.1X), hidden networks and VPNs need another tool, such as `nmcli`.
+- The login screen supports accounts that need only a password.
+- The idle lock is off by default. It waits while an app asks for the screen to stay on, as video players do.
+- Files lists folders without previews, and stops responding while a drive or network folder does.
+
+## Check the build
+
+- `make check` runs the type checker, tests and linter.
+- `make smoke` runs real clients, a fake NetworkManager and BlueZ, a private sound server and a fake greetd against Vampire on private displays. It needs `xorg-server-xvfb`, `libxtst`, `xorg-xwininfo`, `imagemagick`, `python-dbus`, `python-gobject`, `pipewire-pulse` and `wireplumber`.
+- `tools/vm/vm.py up` boots a throwaway virtual machine for testing login, sleep and power for real.
+- `blood test --engine native --seeds 128` widens the randomized layout and focus tests.
+
+## Read the implementation
+
+| File | Contents |
+| --- | --- |
+| [layout](src/layout.blood), [desktop](src/desktop.blood) | Tiling, workspaces and focus |
+| [input](src/input.blood) | Shortcuts, clicks and pointer grabs, as one `Action` type |
+| [config](src/config.blood) | Settings, key bindings and the shared command language |
+| [power](src/power.blood) | Overlay states and the rules for power actions |
+| [auth](src/auth.blood) | Lock and login state, and the helper that checks passwords |
+| [network](src/network.blood), [bluetooth](src/bluetooth.blood) | NetworkManager and BlueZ over D-Bus |
+| [status](src/status.blood), [notify](src/notify.blood) | Volume, brightness, battery and notifications |
+| [services](src/services.blood) | What the shell sees of all of them |
+| [ui](src/ui.blood) | The toolkit behind Vampire's own apps |
+| [files](src/files.blood), [files_ops](src/files_ops.blood) | The file manager, and everything it does to a disk |
+| [settings](src/settings.blood), [toml_edit](src/toml_edit.blood) | The settings app, and careful edits to the settings file |
+| [shot](src/shot.blood) | Screenshots |
+| [apps](src/apps.blood) | Finding and searching installed apps |
+| [shell](src/shell.blood), [wallpaper](src/wallpaper.blood) | Everything Vampire draws |
+| [loop](src/loop.blood), [main](src/main.blood) | The event loop, and startup |
+| [native](native) | C adapter for libwayland, SDL3, DRM sessions, D-Bus, sound and PAM |
+
+Blood makes the policy decisions and C holds protocol state. The event loop sleeps until a client or the host has something to do. The separation follows [Hex’s Blood host boundary](https://github.com/anomalyco/hex/blob/blood/libs/hex_host/package.blood).
+
+## Goal
+
+Build the entire desktop, from the Wayland compositor that puts pixels on screen to the Sleep button in the panel. Learn Blood one visible behavior at a time.
+
+## What Vampire owns
+
+| Part | Responsibility |
+| --- | --- |
+| Compositor | Serve Wayland clients, manage surfaces and buffers, draw frames, handle input and drive displays. |
+| Window manager | Decide where windows go, which one has focus and what happens when a window closes. |
+| Desktop shell | Build the panel, launcher, notifications, settings and system controls. |
+| Session | Start and stop the desktop, manage idle behavior, lock the screen and coordinate sleep and resume. |
+
+All four are Vampire code. Build directly against the [Wayland protocols](https://wayland.freedesktop.org/docs/book/Protocol.html) and Linux interfaces, without a prebuilt compositor or compositor framework. Arch provides the kernel, drivers and system services.
+
+## Planned desktop defaults
+
+- The first window fills the workspace. The second splits it evenly. Dialogs float above their parent.
+- The top panel shows workspaces, time and system controls. Press Super (F2 while nested) to search apps and actions.
+- The panel and launcher share one set of power rules. Both explain why Sleep is unavailable.
+- Lock before suspend. Resume to the lock screen. Ask before logging out, restarting or shutting down.
+
+## First release
+
+Choose **Vampire** at login on Arch. Launch two native Wayland apps, type into each, move one to another workspace, adjust the volume, sleep, resume, unlock and log out. Do it all without opening a terminal or editing a config file.
+
+The [roadmap](docs/roadmap.md) starts in the terminal, moves to a test window inside your current desktop and ends with Vampire driving the display itself.

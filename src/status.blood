@@ -1,0 +1,663 @@
+namespace vampire
+
+const SOUND_EVENT: i32 = 17
+
+priv const SOUND_STATE: u32 = 1
+priv const SOUND_DEFAULT_SINK: u32 = 2
+priv const SOUND_DEFAULT_SOURCE: u32 = 3
+priv const SOUND_SINK: u32 = 4
+priv const SOUND_SOURCE: u32 = 5
+priv const SOUND_SINK_REMOVE: u32 = 6
+priv const SOUND_SOURCE_REMOVE: u32 = 7
+
+priv const PA_VOLUME_NORM: u64 = 65536
+const VOLUME_STEP: i32 = 5
+const BRIGHTNESS_STEP: i32 = 5
+const BATTERY_MS: u64 = 30_000
+const OSD_MS: u64 = 1200
+priv const RETRY_START_MS: u64 = 500
+priv const RETRY_MAX_MS: u64 = 15_000
+priv const MAX_DEVICES: u64 = 64
+priv const MAX_SYSFS: u64 = 32
+
+const STATUS_SIG_UPOWER: u32 = 400
+const STATUS_SET_BRIGHTNESS: u32 = 402
+const STATUS_GET_SESSION: u32 = 403
+const STATUS_BUS_START: u32 = 400
+const STATUS_BUS_END: u32 = 500
+
+priv const UPOWER_MATCH: std.ffi.CStr =
+    c"type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'"
+
+@derive(Eq)
+struct AudioDevice {
+    index: u32 = 0
+    name: str = ""
+    label: str = ""
+    volume: i32 = 0
+    channels: u32 = 2
+    muted: bool = false
+    is_monitor: bool = false
+}
+
+@derive(Copy, Eq, Show)
+enum BatteryState { Idle, Charging, Discharging }
+
+@derive(Copy)
+struct Battery {
+    present: bool = false
+    percent: i32 = 0
+    state: BatteryState = .Idle
+    /// Minutes until empty or full, or -1 when unknown.
+    minutes: i32 = -1
+    warned_10: bool = false
+    warned_5: bool = false
+}
+
+struct Backlight {
+    present: bool = false
+    name: str = ""
+    /// 0 firmware, 1 platform, 2 raw, 3 other.
+    rank: i32 = 9
+    brightness: u32 = 0
+    max: u32 = 0
+    percent: i32 = 0
+    session: str = ""
+    pending: Option<u32> = .None
+}
+
+@derive(Copy, Eq, Show)
+enum OsdKind { None, Volume, Mic, Brightness }
+
+@derive(Eq)
+struct Osd {
+    kind: OsdKind = .None
+    label: str = ""
+    percent: i32 = 0
+    muted: bool = false
+    until: u64 = 0
+}
+
+struct Status {
+    sysfs: str = "/sys"
+    standalone: bool = false
+    sound_active: bool = false
+    connected: bool = false
+    retry_at: u64 = 0
+    retry_ms: u64 = RETRY_START_MS
+    default_sink: str = ""
+    default_source: str = ""
+    sinks: Vec<AudioDevice> = []
+    sources: Vec<AudioDevice> = []
+    backlight: Backlight = Backlight {}
+    battery: Battery = Battery {}
+    battery_at: u64 = 0
+    osd: Osd = Osd {}
+    message: str = ""
+}
+
+fn raw_to_pct(raw: u32) -> i32 {
+    let pct = (raw.to_u64() * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM
+    std.num.clamp(pct.to_i32(), 0, 100)
+}
+
+fn pct_to_raw(pct: i32) -> u32 {
+    let p = std.num.clamp(pct, 0, 100).to_u64()
+    ((p * PA_VOLUME_NORM + 50) / 100).to_u32()
+}
+
+priv fn read_sys(path: str) -> str needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return "",
+    }
+    text.trim().clone()
+}
+
+priv fn read_sys_u64(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try { .Some(std.num.parse_u64(read_sys(path))?) } catch {
+        std.Overflow { .. } | std.Malformed { .. } => .None,
+    }
+}
+
+priv fn list_sys(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return [],
+    }
+    let names: Vec<str> = []
+    for i in 0..std.num.min(entries.len(), MAX_SYSFS) {
+        names.push(entries[i].name.clone())
+    }
+    names
+}
+
+priv fn backlight_rank(kind: str) -> i32 {
+    match kind {
+        "firmware" => 0,
+        "platform" => 1,
+        "raw" => 2,
+        _ => 3,
+    }
+}
+
+priv fn backlight_percent(cur: u64, max: u64) -> i32 {
+    std.num.clamp(((cur * 100 + max / 2) / max).to_i32(), 0, 100)
+}
+
+/// Picks the preferred backlight device: firmware, then platform, then raw.
+fn pick_backlight(sysfs: str) -> Backlight needs { std.sys.Fs } {
+    let dir = "$sysfs/class/backlight"
+    let best = Backlight {}
+    for name in list_sys(dir) {
+        let base = "$dir/$name"
+        let .Some(max) = read_sys_u64("$base/max_brightness") else { continue }
+        if max == 0 || max > std.u32.MAX.to_u64() { continue }
+        let rank = backlight_rank(read_sys("$base/type"))
+        if rank >= best.rank { continue }
+        let cur = std.num.min(read_sys_u64("$base/brightness") ?? 0, max)
+        best = Backlight {
+            present: true,
+            name: name.clone(),
+            rank,
+            brightness: cur.to_u32(),
+            max: max.to_u32(),
+            percent: backlight_percent(cur, max),
+        }
+    }
+    best
+}
+
+fn read_backlight(sysfs: str, b: Backlight) -> Backlight needs { std.sys.Fs } {
+    let base = "$sysfs/class/backlight/${b.name}"
+    let max = read_sys_u64("$base/max_brightness") ?? b.max.to_u64()
+    if max == 0 || max > std.u32.MAX.to_u64() { return Backlight {} }
+    let cur = std.num.min(read_sys_u64("$base/brightness") ?? b.brightness.to_u64(), max)
+    Backlight { brightness: cur.to_u32(), max: max.to_u32(), percent: backlight_percent(cur, max), ..b.clone() }
+}
+
+/// Computes the next (percent, raw) brightness. Keys never take it to zero.
+fn step_backlight(b: Backlight, delta: i32) -> (i32, u32) {
+    let max = b.max.to_u64()
+    let target_pct = std.num.clamp(b.percent + delta, 1, 100)
+    let raw = std.num.max(((target_pct.to_u64() * max + 50) / 100).to_u32(), 1u32)
+    // Small max_brightness values can round a 5% step back to the same integer.
+    if delta > 0 && raw <= b.brightness && b.brightness < b.max { raw = b.brightness + 1 }
+    if delta < 0 && raw >= b.brightness && b.brightness > 1 { raw = b.brightness - 1 }
+    (std.num.max(backlight_percent(raw.to_u64(), max), 1i32), raw)
+}
+
+/// Combines system batteries by energy, ignoring peripherals with scope Device.
+fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
+    let dir = "$sysfs/class/power_supply"
+    let total_now = 0u64
+    let total_full = 0u64
+    let total_power = 0u64
+    let cap_sum = 0u64
+    let cap_count = 0u64
+    let charging = false
+    let discharging = false
+    let found = false
+
+    for name in list_sys(dir) {
+        let base = "$dir/$name"
+        if read_sys("$base/type") != "Battery" { continue }
+        if read_sys("$base/scope") == "Device" { continue }
+        let present = read_sys("$base/present")
+        if present == "0" { continue }
+        found = true
+
+        match read_sys("$base/status") {
+            "Charging" => charging = true,
+            "Discharging" => discharging = true,
+            _ => {},
+        }
+
+        let e_full = read_sys_u64("$base/energy_full") ?? 0
+        if e_full > 0 {
+            total_full += e_full
+            total_now += std.num.min(read_sys_u64("$base/energy_now") ?? 0, e_full * 2)
+            total_power += read_sys_u64("$base/power_now") ?? 0
+            continue
+        }
+        let c_full = read_sys_u64("$base/charge_full") ?? 0
+        if c_full > 0 {
+            let c_now = std.num.min(read_sys_u64("$base/charge_now") ?? 0, c_full * 2)
+            let i_now = read_sys_u64("$base/current_now") ?? 0
+            let v_now = read_sys_u64("$base/voltage_now") ?? 0
+            if c_full >= 1000 && v_now >= 1000 {
+                // µAh * µV / 1e6 = µWh, scaling first to stay within u64.
+                let vk = v_now / 1000
+                total_full += (c_full / 1000) * vk
+                total_now += (c_now / 1000) * vk
+                total_power += (i_now / 1000) * vk
+            } else {
+                total_full += c_full
+                total_now += c_now
+                total_power += i_now
+            }
+            continue
+        }
+        if read_sys_u64("$base/capacity") is .Some(cap) {
+            cap_sum += std.num.min(cap, 100)
+            cap_count += 1
+        }
+    }
+
+    if !found { return Battery {} }
+    let percent = if total_full > 0 {
+        std.num.clamp(((total_now * 100 + total_full / 2) / total_full).to_i32(), 0, 100)
+    } else if cap_count > 0 {
+        (cap_sum / cap_count).to_i32()
+    } else {
+        return Battery {}
+    }
+
+    let state: BatteryState = if charging { .Charging }
+        else if discharging { .Discharging }
+        else { .Idle }
+
+    let minutes = -1i32
+    if total_power > 0 {
+        let rem = if state == .Discharging { total_now }
+            else if state == .Charging && total_full > total_now { total_full - total_now }
+            else { 0u64 }
+        if rem > 0 {
+            let mins = if rem <= std.u64.MAX / 60 { (rem * 60) / total_power } else { (rem / total_power) * 60 }
+            if mins <= 99 * 60 { minutes = mins.to_i32() }
+        }
+    }
+
+    Battery { present: true, percent, state, minutes }
+}
+
+/// Emits a warning once at 10% and once at 5% while discharging, resetting after recovery.
+fn battery_warning(mut b: Battery) -> str {
+    if !b.present || b.state != .Discharging || b.percent > 15 {
+        b.warned_10 = false
+        b.warned_5 = false
+        return ""
+    }
+    if b.percent <= 5 && !b.warned_5 {
+        b.warned_5 = true
+        b.warned_10 = true
+        return "Battery critically low (${b.percent}%). Plug in a charger."
+    }
+    if b.percent <= 10 && !b.warned_10 {
+        b.warned_10 = true
+        return "Battery low (${b.percent}%). Plug in a charger."
+    }
+    ""
+}
+
+fn format_duration(minutes: i32) -> str {
+    let h = minutes / 60
+    let m = minutes % 60
+    if h == 0 { "${m}m" } else if m < 10 { "${h}h0${m}m" } else { "${h}h${m}m" }
+}
+
+fn format_battery(b: Battery) -> str {
+    if !b.present { return "" }
+    match b.state {
+        .Charging => "${b.percent}%+",
+        .Discharging if b.minutes >= 0 => "${b.percent}% ${format_duration(b.minutes)}",
+        .Discharging | .Idle => "${b.percent}%",
+    }
+}
+
+fn parse_session_path(reply: str) -> str {
+    let path = bus_string(reply, 0) ?? ""
+    if path.starts_with("/org/freedesktop/login1/session/") { path } else { "" }
+}
+
+priv fn query_session() needs { Bus } {
+    let _ = Bus.call(STATUS_GET_SESSION, bus_fields([
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "GetSessionByPID",
+        "u",
+        "0",
+    ]))
+}
+
+priv fn send_set_brightness(session: str, name: str, raw: u32) needs { Bus } {
+    let _ = Bus.call(STATUS_SET_BRIGHTNESS, bus_fields([
+        "org.freedesktop.login1",
+        session.clone(),
+        "org.freedesktop.login1.Session",
+        "SetBrightness",
+        "ssu",
+        "backlight",
+        name.clone(),
+        "$raw",
+    ]))
+}
+
+fn Status.start(mut s: Status, now: u64) needs { Sound, Bus, std.sys.Fs } {
+    s.backlight = pick_backlight(s.sysfs)
+    let _ = s.refresh_battery()
+    s.battery_at = now + BATTERY_MS
+    let _ = Bus.watch(STATUS_SIG_UPOWER, UPOWER_MATCH)
+    if s.standalone && s.backlight.present { query_session() }
+    s.sound_active = Sound.start()
+}
+
+fn Status.stop(mut s: Status) needs { Sound } {
+    if s.sound_active {
+        Sound.stop()
+        s.sound_active = false
+    }
+    s.connected = false
+}
+
+priv fn upsert_device(mut list: Vec<AudioDevice>, move dev: AudioDevice) -> bool {
+    for i in 0..list.len() {
+        if list[i].index == dev.index {
+            if list[i] == dev { return false }
+            list[i] = move dev
+            return true
+        }
+    }
+    if list.len() >= MAX_DEVICES { return false }
+    list.push(move dev)
+    true
+}
+
+priv fn remove_device(mut list: Vec<AudioDevice>, index: u32) -> bool {
+    let .Some(i) = list.find_index({ d => d.index == index }) else { return false }
+    let _ = list.try_remove(i)
+    true
+}
+
+/// Waits twice as long before each further attempt to reach the audio server.
+priv fn Status.back_off(mut s: Status, now: u64) {
+    s.retry_at = now + s.retry_ms
+    s.retry_ms = std.num.min(s.retry_ms * 2, RETRY_MAX_MS)
+}
+
+fn Status.sound_event(mut s: Status, now: u64) -> bool needs { Sound } {
+    let changed = false
+    let kind = 0u32
+    let index = 0u32
+    let raw = 0u32
+    let extra = 0u32
+    let flag = false
+    while Sound.next(mut kind, mut index, mut raw, mut extra, mut flag) {
+        let name = Sound.name().to_str() ?? ""
+        let label = Sound.label().to_str() ?? ""
+        match kind {
+            // The flag says whether the server is there. Either way what we knew is stale.
+            SOUND_STATE => {
+                if !flag && (s.connected || !s.sinks.is_empty() || !s.sources.is_empty()) { changed = true }
+                s.connected = flag
+                s.sinks = []
+                s.sources = []
+                s.default_sink = ""
+                s.default_source = ""
+                if flag {
+                    s.retry_at = 0
+                    s.retry_ms = RETRY_START_MS
+                    Sound.refresh()
+                } else {
+                    s.back_off(now)
+                }
+            },
+            SOUND_DEFAULT_SINK => {
+                if s.default_sink != name {
+                    s.default_sink = name.clone()
+                    changed = true
+                }
+            },
+            SOUND_DEFAULT_SOURCE => {
+                if s.default_source != name {
+                    s.default_source = name.clone()
+                    changed = true
+                }
+            },
+            SOUND_SINK | SOUND_SOURCE => {
+                let dev = AudioDevice {
+                    index,
+                    name: name.clone(),
+                    label: if label.is_empty() { name.clone() } else { label.clone() },
+                    volume: raw_to_pct(raw),
+                    channels: extra & 0xFF,
+                    muted: flag,
+                    // Set above the channel count for a source that only echoes an output.
+                    is_monitor: (extra & 0x100) != 0,
+                }
+                if kind == SOUND_SINK {
+                    if upsert_device(mut s.sinks, move dev) { changed = true }
+                } else if upsert_device(mut s.sources, move dev) {
+                    changed = true
+                }
+            },
+            SOUND_SINK_REMOVE => if remove_device(mut s.sinks, index) { changed = true },
+            SOUND_SOURCE_REMOVE => if remove_device(mut s.sources, index) { changed = true },
+            _ => {},
+        }
+    }
+    changed
+}
+
+priv fn Status.refresh_battery(mut s: Status) -> bool needs { std.sys.Fs } {
+    let next = read_battery(s.sysfs)
+    let warned_10 = s.battery.warned_10
+    let warned_5 = s.battery.warned_5
+    let visible = next.present != s.battery.present
+        || next.percent != s.battery.percent
+        || next.state != s.battery.state
+        || next.minutes != s.battery.minutes
+    next.warned_10 = warned_10
+    next.warned_5 = warned_5
+    s.battery = next
+    let warn = battery_warning(mut s.battery)
+    if !warn.is_empty() {
+        s.message = warn
+        return true
+    }
+    visible
+}
+
+fn Status.event(mut s: Status, id: u32, ok: bool, text: str) -> bool needs { Bus, std.sys.Fs } {
+    match id {
+        STATUS_SIG_UPOWER => s.refresh_battery(),
+        STATUS_GET_SESSION => {
+            let pending = std.mem.take(mut s.backlight.pending)
+            let path = if ok { parse_session_path(text) } else { "" }
+            if !path.is_empty() {
+                s.backlight.session = path
+                if pending is .Some(raw) { send_set_brightness(s.backlight.session, s.backlight.name, raw) }
+            }
+            false
+        },
+        STATUS_SET_BRIGHTNESS => {
+            let prev = s.backlight.percent
+            s.backlight = read_backlight(s.sysfs, s.backlight)
+            if !ok {
+                s.message = "Could not change screen brightness."
+                return true
+            }
+            s.backlight.percent != prev
+        },
+        _ => false,
+    }
+}
+
+/// Periodic work: reconnect audio with back-off, refresh battery every 30 s, expire OSD.
+/// Returns true only when something visible changed.
+fn Status.turn(mut s: Status, now: u64) -> bool needs { Sound, std.sys.Fs } {
+    let changed = false
+    if s.sound_active && !s.connected && s.retry_at > 0 && now >= s.retry_at {
+        s.back_off(now)
+        let _ = Sound.connect()
+    }
+    if now >= s.battery_at {
+        s.battery_at = now + BATTERY_MS
+        if s.refresh_battery() { changed = true }
+    }
+    if s.osd.kind != .None && now >= s.osd.until {
+        s.osd = Osd {}
+        changed = true
+    }
+    changed
+}
+
+/// Milliseconds until `turn` has something to do, or -1 when nothing is waiting.
+fn Status.wait(s: Status, now: u64) -> i32 {
+    let due = std.u64.MAX
+    if s.osd.kind != .None { due = s.osd.until }
+    if s.sound_active && !s.connected && s.retry_at > 0 { due = std.num.min(due, s.retry_at) }
+    if s.battery_at > 0 { due = std.num.min(due, s.battery_at) }
+    if due == std.u64.MAX { return -1 }
+    std.num.min(due.saturating_sub(now), 2147483647u64).to_i32()
+}
+
+priv fn Status.sink_index(s: Status) -> Option<u64> {
+    if !s.connected || s.default_sink.is_empty() { return .None }
+    s.sinks.find_index({ d => d.name == s.default_sink })
+}
+
+priv fn Status.source_index(s: Status) -> Option<u64> {
+    if !s.connected || s.default_source.is_empty() { return .None }
+    s.sources.find_index({ d => d.name == s.default_source })
+}
+
+priv fn Status.show_osd(mut s: Status, kind: OsdKind, label: str, percent: i32, muted: bool, now: u64) {
+    s.osd = Osd { kind, label: label.clone(), percent, muted, until: now + OSD_MS }
+}
+
+priv fn Status.show_volume(mut s: Status, sink: u64, now: u64) {
+    let muted = s.sinks[sink].muted
+    s.show_osd(.Volume, if muted { "Muted" } else { "Volume" }, s.sinks[sink].volume, muted, now)
+}
+
+fn Status.set_volume(mut s: Status, percent: i32, now: u64) needs { Sound } {
+    let .Some(i) = s.sink_index() else { return }
+    s.sinks[i].volume = std.num.clamp(percent, 0, 100)
+    Sound.set_volume(false, s.sinks[i].name, s.sinks[i].channels, pct_to_raw(s.sinks[i].volume))
+    s.show_volume(i, now)
+}
+
+fn Status.volume(mut s: Status, delta: i32, now: u64) needs { Sound } {
+    let .Some(i) = s.sink_index() else { return }
+    s.set_volume(s.sinks[i].volume + delta, now)
+}
+
+fn Status.mute(mut s: Status, now: u64) needs { Sound } {
+    let .Some(i) = s.sink_index() else { return }
+    s.sinks[i].muted = !s.sinks[i].muted
+    Sound.set_mute(false, s.sinks[i].name, s.sinks[i].muted)
+    s.show_volume(i, now)
+}
+
+fn Status.mic(mut s: Status, now: u64) needs { Sound } {
+    let .Some(i) = s.source_index() else { return }
+    let muted = !s.sources[i].muted
+    s.sources[i].muted = muted
+    Sound.set_mute(true, s.sources[i].name, muted)
+    s.show_osd(.Mic, if muted { "Mic muted" } else { "Microphone" }, s.sources[i].volume, muted, now)
+}
+
+fn Status.brightness(mut s: Status, delta: i32, now: u64) needs { Bus } {
+    if !s.backlight.present { return }
+    let (next_pct, next_raw) = step_backlight(s.backlight, delta)
+    s.backlight.percent = next_pct
+    s.backlight.brightness = next_raw
+    if !s.standalone {
+        s.message = "Brightness is simulated in this window."
+    } else if !s.backlight.session.is_empty() {
+        send_set_brightness(s.backlight.session, s.backlight.name, next_raw)
+    } else {
+        s.backlight.pending = .Some(next_raw)
+        query_session()
+    }
+    s.show_osd(.Brightness, "Brightness", next_pct, false, now)
+}
+
+/// Output volume 0-100, or -1 when there is no connected output.
+fn Status.current_volume(s: Status) -> i32 {
+    let .Some(i) = s.sink_index() else { return -1 }
+    s.sinks[i].volume
+}
+
+fn Status.current_muted(s: Status) -> bool {
+    let .Some(i) = s.sink_index() else { return false }
+    s.sinks[i].muted
+}
+
+fn Status.sound_summary(s: Status) -> str {
+    let .Some(i) = s.sink_index() else { return "" }
+    if s.sinks[i].muted { "Muted" } else { "${s.sinks[i].volume}%" }
+}
+
+fn Status.battery_summary(s: Status) -> str {
+    format_battery(s.battery)
+}
+
+fn Status.take_message(mut s: Status) -> str {
+    std.mem.take(mut s.message)
+}
+
+/// Inputs a person can pick: monitors only echo an output.
+priv fn Status.inputs(s: Status) -> Vec<AudioDevice> {
+    [d.clone() for d in s.sources if !d.is_monitor]
+}
+
+/// Outputs first, then inputs.
+fn Status.rows(s: Status) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for d in s.sinks {
+        out.push(Row {
+            title: d.label.clone(),
+            detail: if d.muted { "Muted" } else { "${d.volume}%" },
+            on: d.name == s.default_sink,
+            level: d.volume,
+        })
+    }
+    for d in s.inputs() {
+        out.push(Row {
+            title: d.label.clone(),
+            detail: if d.muted { "Mic · Muted" } else { "Mic" },
+            on: d.name == s.default_source,
+            level: d.volume,
+        })
+    }
+    out
+}
+
+/// Makes the device on a row the default.
+fn Status.choose(mut s: Status, row: u64) needs { Sound } {
+    if row < s.sinks.len() {
+        s.default_sink = s.sinks[row].name.clone()
+        Sound.set_default(false, s.default_sink)
+    } else if s.inputs().get_cloned(row - s.sinks.len()) is .Some(d) {
+        s.default_source = d.name.clone()
+        Sound.set_default(true, s.default_source)
+    }
+}
+
+/// Converts a click/drag x position inside a slider bar to 0..100.
+fn slider_percent(bar: Rect, x: i32) -> i32 {
+    if bar.w <= 0 { return 0 }
+    let rel = std.num.clamp(x - bar.x, 0, bar.w)
+    (rel * 100 + bar.w / 2) / bar.w
+}
+
+/// Draws the icon-free on-screen display: label, bar, percentage.
+fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
+    let t = c.t
+    let pw = std.num.min(280, w - 40)
+    if pw < 140 || h < 120 { return }
+    let ph = 64
+    let px = (w - pw) / 2
+    let py = h - ph - 58
+    c.fill(px - 1, py - 1, pw + 2, ph + 2, t.tint(92))
+    c.fill(px, py, pw, ph, t.surface)
+    c.label_in(px + 18, py + 12, pw - 90, t.text, osd.label)
+    c.label_right(px + pw - 18, py + 12, if osd.muted { t.muted } else { t.accent }, "${osd.percent}%")
+    let bx = px + 18
+    let by = py + 42
+    let bw = pw - 36
+    c.fill(bx, by, bw, 6, t.line)
+    let fill = bw * osd.percent / 100
+    c.fill(bx, by, fill, 6, if osd.muted { t.muted } else { t.accent })
+}

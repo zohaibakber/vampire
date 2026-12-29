@@ -1,0 +1,259 @@
+namespace vampire
+
+priv fn put_file(dir: str, name: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let bytes: Vec<u8> = []
+    for i in 0..value.len() { bytes.push(value.byte(i)) }
+    std.sys.Fs.write("$dir/$name", bytes)?
+}
+
+test "volume conversion round-trips and clamps at 100" {
+    for pct in [0i32, 5, 25, 50, 73, 100] {
+        assert raw_to_pct(pct_to_raw(pct)) == pct
+    }
+    assert raw_to_pct(98304) == 100 // 150% raw clamps to 100%
+    assert pct_to_raw(150) == 65536
+    assert pct_to_raw(-10) == 0
+}
+
+test "backlight picks firmware over platform over raw and skips invalid" {
+    provide { std.sys.MemFs() } {
+        let root = "/fake/sys"
+        assert !pick_backlight(root).present
+
+        put_file("$root/class/backlight/acpi_video0", "type", "raw\n")?
+        put_file("$root/class/backlight/acpi_video0", "max_brightness", "0\n")?
+        assert !pick_backlight(root).present
+
+        put_file("$root/class/backlight/intel", "type", "raw\n")?
+        put_file("$root/class/backlight/intel", "brightness", "500\n")?
+        put_file("$root/class/backlight/intel", "max_brightness", "1000\n")?
+        let b1 = pick_backlight(root)
+        assert b1.present && b1.name == "intel" && b1.percent == 50
+
+        put_file("$root/class/backlight/thinkpad", "type", "platform\n")?
+        put_file("$root/class/backlight/thinkpad", "brightness", "30\n")?
+        put_file("$root/class/backlight/thinkpad", "max_brightness", "100\n")?
+        assert pick_backlight(root).name == "thinkpad"
+
+        put_file("$root/class/backlight/fw0", "type", "firmware\n")?
+        put_file("$root/class/backlight/fw0", "brightness", "250\n")?
+        put_file("$root/class/backlight/fw0", "max_brightness", "1000\n")?
+        let b3 = pick_backlight(root)
+        assert b3.name == "fw0" && b3.percent == 25
+    }
+}
+
+test "backlight stepping never reaches zero and handles small ranges" {
+    let b = Backlight { present: true, name: "intel", brightness: 5, max: 100, percent: 5 }
+    let (p1, r1) = step_backlight(b, -5)
+    assert p1 == 1 && r1 == 1
+    let (p2, r2) = step_backlight(Backlight { brightness: 1, percent: 1, ..b.clone() }, -5)
+    assert p2 == 1 && r2 == 1
+    let (p3, r3) = step_backlight(Backlight { brightness: 98, percent: 98, ..b.clone() }, 5)
+    assert p3 == 100 && r3 == 100
+
+    // max_brightness = 10: a 5% step must still advance by 1 hardware unit.
+    let small = Backlight { present: true, name: "kbd", brightness: 5, max: 10, percent: 50 }
+    let (sp_up, sr_up) = step_backlight(small, 5)
+    assert sr_up == 6 && sp_up == 60
+    let (sp_dn, sr_dn) = step_backlight(small, -5)
+    assert sr_dn == 4 && sp_dn == 40
+}
+
+test "battery combines multiple batteries by energy and ignores peripherals" {
+    provide { std.sys.MemFs() } {
+        let root = "/fake/sys"
+        assert !read_battery(root).present
+        assert format_battery(read_battery(root)).is_empty()
+
+        // Peripheral mouse battery must be ignored.
+        put_file("$root/class/power_supply/hidpp_mouse", "type", "Battery\n")?
+        put_file("$root/class/power_supply/hidpp_mouse", "scope", "Device\n")?
+        put_file("$root/class/power_supply/hidpp_mouse", "capacity", "5\n")?
+        assert !read_battery(root).present
+
+        // Absent battery must be ignored.
+        put_file("$root/class/power_supply/BAT_OLD", "type", "Battery\n")?
+        put_file("$root/class/power_supply/BAT_OLD", "present", "0\n")?
+        put_file("$root/class/power_supply/BAT_OLD", "capacity", "10\n")?
+        assert !read_battery(root).present
+
+        // BAT0: 10/20 Wh (50%), BAT1: 60/80 Wh (75%). Weighted = 70/100 = 70% (not 62%).
+        put_file("$root/class/power_supply/BAT0", "type", "Battery\n")?
+        put_file("$root/class/power_supply/BAT0", "status", "Discharging\n")?
+        put_file("$root/class/power_supply/BAT0", "energy_now", "10000000\n")?
+        put_file("$root/class/power_supply/BAT0", "energy_full", "20000000\n")?
+        put_file("$root/class/power_supply/BAT0", "power_now", "10000000\n")?
+
+        put_file("$root/class/power_supply/BAT1", "type", "Battery\n")?
+        put_file("$root/class/power_supply/BAT1", "status", "Discharging\n")?
+        put_file("$root/class/power_supply/BAT1", "energy_now", "60000000\n")?
+        put_file("$root/class/power_supply/BAT1", "energy_full", "80000000\n")?
+        put_file("$root/class/power_supply/BAT1", "power_now", "10000000\n")?
+
+        let bat = read_battery(root)
+        assert bat.present
+        assert bat.percent == 70
+        assert bat.state == .Discharging
+        // 70 Wh remaining / 20 W = 3.5h = 210 minutes.
+        assert bat.minutes == 210
+        assert format_battery(bat) == "70% 3h30m"
+    }
+}
+
+test "battery falls back to charge and voltage and computes charging time" {
+    provide { std.sys.MemFs() } {
+        let root = "/fake/sys"
+        put_file("$root/class/power_supply/BAT0", "type", "Battery\n")?
+        put_file("$root/class/power_supply/BAT0", "status", "Charging\n")?
+        put_file("$root/class/power_supply/BAT0", "charge_now", "2000000\n")?
+        put_file("$root/class/power_supply/BAT0", "charge_full", "4000000\n")?
+        put_file("$root/class/power_supply/BAT0", "current_now", "2000000\n")?
+        put_file("$root/class/power_supply/BAT0", "voltage_now", "12000000\n")?
+        let bat = read_battery(root)
+        assert bat.present && bat.percent == 50 && bat.state == .Charging
+        assert bat.minutes == 60
+        assert format_battery(bat) == "50%+"
+    }
+}
+
+test "battery warns once at 10% and once at 5% and resets after recovery" {
+    let b = Battery { present: true, percent: 12, state: .Discharging }
+    assert battery_warning(mut b).is_empty()
+    b.percent = 10
+    assert battery_warning(mut b).contains("10%")
+    assert battery_warning(mut b).is_empty()
+    b.percent = 9
+    assert battery_warning(mut b).is_empty()
+    b.percent = 5
+    assert battery_warning(mut b).contains("5%")
+    assert battery_warning(mut b).is_empty()
+
+    // Jumping straight from 20% to 4% emits only the 5% warning.
+    b.percent = 20
+    assert battery_warning(mut b).is_empty()
+    b.percent = 4
+    assert battery_warning(mut b).contains("4%")
+    b.percent = 8
+    assert battery_warning(mut b).is_empty()
+
+    // Charging resets warnings.
+    b.state = .Charging
+    assert battery_warning(mut b).is_empty()
+    b.state = .Discharging
+    b.percent = 10
+    assert battery_warning(mut b).contains("10%")
+}
+
+test "status rows show outputs then non-monitor inputs" {
+    let s = Status {
+        connected: true,
+        default_sink: "sink.a",
+        default_source: "mic.1",
+        sinks: [
+            AudioDevice { index: 1, name: "sink.a", label: "Speakers", volume: 60, muted: false },
+            AudioDevice { index: 2, name: "sink.b", label: "Headphones", volume: 40, muted: true },
+        ],
+        sources: [
+            AudioDevice { index: 10, name: "sink.a.monitor", label: "Monitor", volume: 100, is_monitor: true },
+            AudioDevice { index: 11, name: "mic.1", label: "Built-in Mic", volume: 80, muted: false },
+        ],
+    }
+    let rows = s.rows()
+    assert rows.len() == 3
+    assert rows[0].title == "Speakers" && rows[0].on && rows[0].detail == "60%"
+    assert rows[1].title == "Headphones" && !rows[1].on && rows[1].detail == "Muted"
+    assert rows[2].title == "Built-in Mic" && rows[2].on && rows[2].detail == "Mic"
+    assert s.sound_summary() == "60%"
+}
+
+test "commands, key names and lock screen rules work as specified" {
+    assert parse_action("volume up") == .Some(.Volume { delta: VOLUME_STEP })
+    assert parse_action("volume down") == .Some(.Volume { delta: -VOLUME_STEP })
+    assert parse_action("volume mute") == .Some(.Mute)
+    assert parse_action("volume mic") == .Some(.MicMute)
+    assert parse_action("brightness up") == .Some(.Brightness { delta: BRIGHTNESS_STEP })
+    assert parse_action("brightness down") == .Some(.Brightness { delta: -BRIGHTNESS_STEP })
+    assert parse_action("sound") == .Some(.Show { overlay: .Sound })
+    assert parse_action("volume sideways") == .None
+    assert parse_action("brightness max") == .None
+
+    let cfg = Config.default(SUPER)
+    assert cfg.lookup(0, 0x40000080) == .Volume { delta: VOLUME_STEP }
+    assert cfg.lookup(0, 0x40000081) == .Volume { delta: -VOLUME_STEP }
+    assert cfg.lookup(0, 0x4000007F) == .Mute
+    assert cfg.lookup(0, 0x1008FFB2) == .MicMute
+    assert cfg.lookup(0, 0x1008FF02) == .Brightness { delta: BRIGHTNESS_STEP }
+    assert cfg.lookup(0, 0x1008FF03) == .Brightness { delta: -BRIGHTNESS_STEP }
+
+    // Only media/brightness keys pass through the lock screen; nothing passes the login screen.
+    provide { Wayland } {
+        let d = Desktop { cfg: cfg.clone(), overlay: .Locked, standalone: true }
+        assert key_down(mut d, Event { key: 0x40000080 }, "", true) == .Volume { delta: VOLUME_STEP }
+        assert key_down(mut d, Event { key: 0x4000007F }, "", true) == .Mute
+        assert key_down(mut d, Event { key: 0x1008FF02 }, "", true) == .Brightness { delta: BRIGHTNESS_STEP }
+        assert key_down(mut d, Event { mods: SUPER, key: 'q' }, "", true) == .Redraw
+        assert key_down(mut d, Event { key: KEY_F3 }, "", true) == .Redraw // F3 power
+
+        d.overlay = .Greet
+        assert key_down(mut d, Event { key: 0x40000080 }, "", true) == .Redraw
+    }
+}
+
+test "sound panel keys and slider clicks adjust volume and mute" {
+    let d = Desktop {
+        overlay: .Sound,
+        rows: [
+            Row { title: "Speakers", on: true, level: 50 },
+            Row { title: "Headphones", on: false, level: 30 },
+        ],
+    }
+    assert overlay_key(mut d, KEY_ARROW_RIGHT, "") == .Volume { delta: VOLUME_STEP }
+    assert overlay_key(mut d, KEY_ARROW_LEFT, "") == .Volume { delta: -VOLUME_STEP }
+    assert overlay_key(mut d, 'm', "m") == .Mute
+
+    let area = d.area(1040, 660)
+    let p = panel(d, area)
+    let bar = d.sound_slider(p)
+    assert slider_percent(bar, bar.x - 10) == 0
+    assert slider_percent(bar, bar.x + bar.w / 2) == 50
+    assert slider_percent(bar, bar.x + bar.w + 20) == 100
+    assert overlay_click(d, area, bar.x + bar.w / 2, bar.y + 4, 272) == .SetVolume { percent: 50 }
+    let mr = d.sound_mute(p)
+    assert overlay_click(d, area, mr.x + 10, mr.y + 10, 272) == .Mute
+    let r1 = d.row_at(p, 1)
+    assert overlay_click(d, area, r1.x + 10, r1.y + 10, 272) == .Choose { row: 1 }
+}
+
+priv fn shown(d: Desktop, w: i32) -> str {
+    let names = ""
+    for item in d.bar_items(w) { names.push(if item.text.is_empty() { "bell " } else { "${item.text} " }) }
+    names
+}
+
+test "top bar hides unavailable items and drops items when narrow" {
+    let d = Desktop { gauges: Gauges { network: "Wi-Fi", bluetooth: "BT", sound: "50%", volume: 50, battery: "80%" } }
+    d.bar.widths = [114, 72, 72, 104, 40]
+    assert shown(d, 1040) == "Wi-Fi Vol 50% 80% bell BT "
+    assert shown(d, 620) == "Wi-Fi bell "
+    assert shown(d, 480) == "bell "
+    assert shown(Desktop {}, 1040) == "bell "
+    let items = d.bar_items(1040)
+    for i in 1..items.len() { assert items[i].at.x + items[i].at.w <= items[i - 1].at.x }
+}
+
+test "status waits for its nearest deadline, and for none when idle" {
+    assert Status {}.wait(1000) == -1
+    let s = Status { battery_at: 31_000, osd: Osd { kind: .Volume, until: 2200 } }
+    assert s.wait(1000) == 1200
+    assert s.wait(5000) == 0
+    s.osd = Osd {}
+    assert s.wait(1000) == 30_000
+}
+
+test "parse_session_path accepts logind session paths only" {
+    assert parse_session_path("{\"body\":[\"/org/freedesktop/login1/session/_31\"]}") == "/org/freedesktop/login1/session/_31"
+    assert parse_session_path("{\"body\":[\"/not/a/session\"]}").is_empty()
+    assert parse_session_path("not json").is_empty()
+}

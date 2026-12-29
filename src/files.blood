@@ -1,0 +1,1565 @@
+namespace vampire
+
+// `vampire files`: one window over one folder. Everything that touches the disk is in
+// files_ops.blood. Copies, moves and deletions run on another task, so the window keeps answering.
+
+priv const LIST: u64 = 1
+priv const SIDE: u64 = 2
+priv const BACK: u64 = 3
+priv const FORWARD: u64 = 4
+priv const UP: u64 = 5
+priv const MORE: u64 = 6
+priv const PATH: u64 = 7
+priv const BY_NAME: u64 = 8
+priv const BY_SIZE: u64 = 9
+priv const BY_TIME: u64 = 10
+priv const CANCEL: u64 = 11
+priv const SCROLL: u64 = 12
+priv const FIELD: u64 = 13
+priv const YES: u64 = 14
+priv const NO: u64 = 15
+priv const ALL: u64 = 16
+priv const KEEP: u64 = 17
+priv const SKIP: u64 = 18
+priv const STOP: u64 = 19
+priv const MENU: u64 = 20
+priv const SIDE_SCROLL: u64 = 21
+priv const FAIL_SCROLL: u64 = 22
+
+priv const ROW: i32 = 32
+priv const TOP: i32 = 48
+priv const HEAD: i32 = 30
+priv const STATUS: i32 = 34
+/// How often, at most, the folder is checked for changes made by others.
+priv const CHECK_MS: u64 = 2000
+/// Opening more files than this at once is more likely a slip than a wish.
+priv const OPEN_MOST: u64 = 12
+
+// gio returns as soon as the app has started. xdg-open may wait for the app, so it is set loose.
+priv const OPEN_SCRIPT: str = "if command -v gio >/dev/null 2>&1; then exec gio open \"$$1\" </dev/null >/dev/null 2>&1; fi; command -v xdg-open >/dev/null 2>&1 || exit 1; setsid -f xdg-open \"$$1\" </dev/null >/dev/null 2>&1"
+priv const TERMINAL_SCRIPT: str = "cd -- \"$$1\" && setsid -f sh -c \"exec $$2\" </dev/null >/dev/null 2>&1"
+
+/// A place that can be shown: a folder, or the trash.
+struct Spot { path: Vec<u8>, trash: bool }
+
+fn Spot.dup(s: Spot) -> Spot { Spot { path: s.path.clone(), trash: s.trash } }
+
+/// A line of the sidebar. `gap` leaves space above it.
+struct Side { label: str, path: Vec<u8>, trash: bool = false, gap: bool = false }
+
+/// What the context menu offers.
+@derive(Copy, Eq)
+enum Do {
+    Open, Rename, Cut, CopyItems, Paste, Duplicate, Trash, Delete, Restore, EmptyTrash, CopyPath, Terminal,
+    NewFolder, NewFile, SelectAll, ShowHidden, Reload, Properties,
+}
+
+/// A question that must be answered before something is deleted for good.
+enum Doomed {
+    Paths { paths: Vec<Vec<u8>> }
+    Trashed { items: Vec<Trashed> }
+}
+
+enum Dialog {
+    None
+    Rename { path: Vec<u8>, was: str }
+    Create { folder: bool }
+    Confirm { doomed: Doomed, question: str }
+    Conflict { name: str, merge: bool, replace: bool }
+    Failures
+    /// `ticket` is the background count that fills in the size, or 0.
+    Properties { lines: Vec<(str, str)>, ticket: u64 }
+}
+
+struct Files {
+    home: Vec<u8>
+    /// XDG data home, where the home trash is.
+    data: Vec<u8>
+    runtime: str
+    terminal: str
+    spot: Spot
+    crumbs: Vec<(str, Vec<u8>)> = []
+    back: Vec<Spot> = []
+    ahead: Vec<Spot> = []
+    entries: Vec<Entry> = []
+    /// Beside `entries` when the trash is shown.
+    trashed: Vec<Trashed> = []
+    /// The entries on screen, filtered and in order.
+    shown: Vec<u64> = []
+    cursor: u64 = 0
+    anchor: u64 = 0
+    sort: Sorting = Sorting {}
+    hidden: bool = false
+    filter: str = ""
+    at: i32 = 0
+    picked: u64 = 0
+    picked_bytes: u64 = 0
+    places: Vec<Side> = []
+    side: u64 = 0
+    side_at: i32 = 0
+    message: str = ""
+    dialog: Dialog = .None
+    entry: str = ""
+    complaint: str = ""
+    for_all: bool = false
+    fail_at: i32 = 0
+    /// The path bar is a text field.
+    typing: bool = false
+    path_text: str = ""
+    path_was: str = ""
+    menu: Vec<Do> = []
+    stamp: Vec<i64> = []
+    checked: u64 = 0
+    active: bool = true
+    /// Jobs handed to the worker and jobs it has finished. Their ids are 1, 2, and so on.
+    sent: u64 = 0
+    finished: u64 = 0
+    doing: Vec<str> = []
+    step: str = ""
+    seen_bytes: u64 = 0
+    seen_count: u64 = 0
+    failures: Vec<(str, str)> = []
+    /// Names to select when the running job ends.
+    made: Vec<Vec<u8>> = []
+    /// Cut items, shown faded.
+    cut: Vec<Vec<u8>> = []
+    /// The file clipboard when there is no runtime directory to share it through.
+    clip: Vec<u8> = []
+    /// The row last clicked, so a double click must hit the same one.
+    clicked: Vec<u8> = []
+    opened: u64 = 0
+    opening: str = ""
+    ticket: u64 = 0
+    counted: u64 = 0
+    redraw: bool = true
+    trace: bool = false
+}
+
+/// Lines for tests and for finding slow spots, when VAMPIRE_FILES_TRACE is set.
+priv fn Files.note(f: Files, line: str) needs { std.sys.Stdio } {
+    if f.trace { std.sys.Stdio.eprintln("files: $line") }
+}
+
+fn files(args: Vec<std.bytes.Bytes>) -> u8
+    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let home = bytes_of(std.sys.Env.var_non_empty("HOME") ?? "/")
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    let start = Spot { path: home.clone(), trash: false }
+    let wanted: Vec<u8> = []
+    if args.len() > 1 {
+        let arg = args[1].view_of()
+        let plain = if arg.len() > 7 && same_bytes(arg[0..7], "file://") { percent_decode(arg[7..arg.len()]) } else { arg.to_vec() }
+        let cwd = match try std.sys.Fs.resolve(".") {
+            .Ok(dir) => bytes_of(dir),
+            .Err(_) => home.clone(),
+        }
+        start.path = typed_path(plain, cwd, home)
+    }
+    let .Some(u) = Ui.open("files", "Files", 900, 600) else {
+        std.sys.Stdio.eprintln("Files could not open a window: ${Host.error().to_str() ?? "unknown error"}")
+        return 1
+    }
+    let cfg = load_config(config_paths(), SUPER).0.config.clone()
+    let terminal = cfg.terminal.clone()
+    if terminal.is_empty() {
+        terminal = find_program(["xdg-terminal-exec", "foot", "kitty", "alacritty", "ghostty", "konsole", "xterm"])
+    }
+    let f = Files {
+        home: home.clone()
+        data: if data.starts_with("/") { bytes_of(data) } else { join_path(join_path(home, ".local"), "share") }
+        runtime: std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? ""
+        terminal
+        spot: Spot { path: home.clone(), trash: false }
+        trace: std.sys.Env.var_non_empty("VAMPIRE_FILES_TRACE") is .Some(_)
+    }
+    f.find_places()
+    f.read_cut()
+    // A file as argument opens its folder with the file selected.
+    if look_path(start.path) is .Some(m) && !m.folder() {
+        wanted = leaf_name(start.path)
+        start.path = parent_path(start.path)
+    }
+    if !f.show(start.dup()) {
+        let problem = f.message.clone()
+        let _ = f.show(Spot { path: home.clone(), trash: false })
+        f.message = problem
+    }
+    if !wanted.is_empty() { f.select_names([wanted]) }
+    u.focus = LIST
+
+    let wire = Wire.new()
+    let jobs = std.sync.Channel<Job>.new(0)
+    let tally = Tally.new()
+    scope {
+        let worker = fork {
+            loop {
+                let .Ok(job) = try jobs.recv() else { break }
+                run_job(move job, wire)
+            }
+        }
+        let counter = fork { tally.serve() }
+        browse(mut u, mut f, wire, jobs, tally)
+        // Closing the window cancels what is running and waits for it to tidy up.
+        wire.stop.store(std.u64.MAX, .Relaxed)
+        tally.wanted.store(std.u64.MAX, .Relaxed)
+        std.sync.Channel.close(wire.answers)
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(tally.asks)
+        std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move counter)
+    }
+    std.sync.Channel.release(move jobs)
+    wire.release()
+    tally.release()
+    u.close()
+    0
+}
+
+priv fn browse(mut u: Ui, mut f: Files, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally)
+    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    while u.next() {
+        let had = f.dialog is .None
+        let changed = f.poll(mut u, wire, tally)
+        // Nothing is polled faster than it can change.
+        u.wake = if f.finished < f.sent || f.counting(tally) { 100 }
+            else if f.active { CHECK_MS.to_i32() }
+            else { -1 }
+        let draw = u.kind != 0 || f.redraw || changed
+        f.redraw = u.kind != 0
+        if !draw { continue }
+        let began = if f.trace { std.perf.now_ns() } else { 0u64 }
+        // A question that has only just appeared must not take the key or click already on its way.
+        let fresh = had && !(f.dialog is .None) && u.kind != 0
+        f.frame(mut u, wire, jobs, tally, fresh)
+        if f.finished < f.sent { u.wake = 100 }
+        u.end()
+        // Only these passes reach the screen; the others are redrawn at once by the next.
+        if f.trace && (u.kind == 0 || u.kind == MOTION) { f.note("frame ${(std.perf.now_ns() - began) / 1000} us, ${f.shown.len()} rows") }
+    }
+}
+
+priv fn Files.counting(f: Files, tally: Tally) -> bool {
+    f.dialog is .Properties { ticket, .. } && ticket != 0 && tally.done.load(.Acquire) != ticket
+}
+
+/// Takes in what happened elsewhere. True when something on screen changed.
+priv fn Files.poll(mut f: Files, mut u: Ui, wire: Wire, tally: Tally) -> bool
+    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let changed = false
+    let ended = false
+    loop {
+        let .Ok(report) = wire.reports.try_recv() else { break }
+        changed = true
+        match report {
+            .Step { name } => f.step = name.clone(),
+            .Conflict { name, merge, replace } => {
+                f.dialog = .Conflict { name: name.clone(), merge, replace }
+                f.for_all = false
+                u.focus = SKIP
+                u.menu = .None
+                f.note("ask conflict")
+            },
+            .Failed { name, why } => {
+                f.failures.push((name.clone(), why.clone()))
+                f.note("failed $name: $why")
+            },
+            .Made { name } => if f.made.len() < 10000 { f.made.push(name.clone()) },
+            .Done { id, cancelled } => {
+                f.finished = id
+                f.step = ""
+                ended = true
+                if cancelled { f.message = "Cancelled." }
+                f.note("done $id")
+            },
+        }
+    }
+    if ended {
+        f.reload()
+        if !f.made.is_empty() {
+            f.select_names(f.made)
+            f.made.clear()
+        }
+        if !f.failures.is_empty() && f.dialog is .None {
+            f.dialog = .Failures
+            f.fail_at = 0
+            u.focus = YES
+            f.note("ask failures")
+        }
+    }
+    if f.finished < f.sent {
+        let bytes = wire.bytes.load(.Relaxed)
+        let count = wire.count.load(.Relaxed)
+        if bytes != f.seen_bytes || count != f.seen_count {
+            f.seen_bytes = bytes
+            f.seen_count = count
+            changed = true
+        }
+    }
+    if f.dialog is .Properties { ticket, .. } && ticket != 0 {
+        let now = tally.bytes.load(.Relaxed)
+        if now != f.counted || tally.done.load(.Acquire) == ticket { changed = true }
+        f.counted = now
+    }
+    match u.kind {
+        9 => f.active = false,
+        10 => {
+            f.active = true
+            f.checked = 0
+            f.find_places()
+            f.read_cut()
+            changed = true
+        },
+        12 => if Jobs.status() != 0 {
+            f.message = f.opening.clone()
+            changed = true
+        },
+        _ => {},
+    }
+    if f.active {
+        let now = Host.ticks()
+        if now - f.checked >= CHECK_MS || f.checked == 0 {
+            f.checked = now
+            if folder_stamp(f.watched()) != f.stamp {
+                f.reload()
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+/// The folders whose change means the list is out of date.
+priv fn Files.watched(f: Files) -> Vec<Vec<u8>> needs { Posix, std.os.Libc, std.sys.Fs, std.sys.Env } {
+    if !f.spot.trash { return [f.spot.path.clone()] }
+    let out: Vec<Vec<u8>> = []
+    for bin in trash_bins(f.data, mounts()) {
+        out.push(join_path(bin.root, "files"))
+        out.push(join_path(bin.root, "info"))
+    }
+    out
+}
+
+/// Which drives exist decides which trashes are read and emptied, so a test names its own table
+/// and can never reach a real drive.
+priv fn mounts() -> Vec<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
+    let from = std.sys.Env.var_non_empty("VAMPIRE_FILES_MOUNTS") ?? "/proc/self/mounts"
+    let .Ok(table) = try std.sys.Fs.read(from) else { return [] }
+    mount_points(table)
+}
+
+priv fn Files.find_places(mut f: Files) needs { std.os.Libc, std.sys.Fs, std.sys.Env } {
+    let places: Vec<Side> = [Side { label: "Home", path: f.home.clone() }]
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
+    if (try std.sys.Fs.read_regular_bounded("$config/user-dirs.dirs", 65536)) is .Ok(text) {
+        for path in user_folders(text.view_of(), f.home) {
+            if look_path(path) is .Some(m) && m.folder() && places.find_index({ p => same_bytes(p.path, path) }) is .None {
+                places.push(Side { label: readable(leaf_name(path)), path: path.clone() })
+            }
+        }
+    }
+    places.push(Side { label: "Trash", path: [], trash: true, gap: true })
+    places.push(Side { label: "File system", path: bytes_of("/") })
+    let first = true
+    for point in mounts() {
+        if !within(point, "/run/media") && !within(point, "/media") { continue }
+        places.push(Side { label: readable(leaf_name(point)), path: point.clone(), gap: first })
+        first = false
+    }
+    f.side = std.num.min(f.side, places.len() - 1)
+    f.places = places
+}
+
+// ---- what is shown ----
+
+/// Tells two rows apart across reloads. Names repeat in the trash, paths there do not.
+priv fn Files.key_of(f: Files, i: u64) -> Vec<u8> {
+    if f.spot.trash { f.trashed[i].path() } else { f.entries[i].name.clone() }
+}
+
+priv fn Files.path_of(f: Files, i: u64) -> Vec<u8> {
+    if f.spot.trash { f.trashed[i].path() } else { join_path(f.spot.path, f.entries[i].name) }
+}
+
+/// Goes to another folder. False, with a message, when it cannot be read.
+priv fn Files.show(mut f: Files, move spot: Spot) -> bool
+    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    if !spot.trash {
+        if (try list_folder(spot.path)) is .Err(e) {
+            let name = leaf_name(spot.path)
+            f.message = "Cannot open ${if name.is_empty() { "/" } else { readable(name) }}: ${reason(e)}."
+            return false
+        }
+    }
+    f.spot = spot
+    f.entries.clear()
+    f.shown.clear()
+    f.filter = ""
+    f.message = ""
+    f.typing = false
+    f.at = 0
+    f.cursor = 0
+    f.anchor = 0
+    f.picked = 0
+    f.clicked.clear()
+    f.crumbs = f.crumbs_of()
+    f.reload()
+    true
+}
+
+/// Shows `spot` and remembers where we were.
+priv fn Files.go(mut f: Files, move spot: Spot) -> bool
+    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    if spot.trash == f.spot.trash && same_bytes(spot.path, f.spot.path) {
+        f.reload()
+        return true
+    }
+    let from = f.spot.dup()
+    if !f.show(spot) { return false }
+    f.back.push(from)
+    f.ahead.clear()
+    true
+}
+
+priv fn Files.history(mut f: Files, forward: bool)
+    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let popped = if forward { try f.ahead.pop() } else { try f.back.pop() }
+    let .Ok(spot) = popped else { return }
+    let from = f.spot.dup()
+    if !f.show(spot) { return }
+    if forward { f.back.push(from) } else { f.ahead.push(from) }
+}
+
+priv fn Files.up(mut f: Files)
+    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    if f.spot.trash || f.spot.path.len() <= 1 { return }
+    let child = leaf_name(f.spot.path)
+    if f.go(Spot { path: parent_path(f.spot.path), trash: false }) { f.select_names([child]) }
+}
+
+priv fn Files.crumbs_of(f: Files) -> Vec<(str, Vec<u8>)> {
+    if f.spot.trash { return [("Trash", [])] }
+    let out: Vec<(str, Vec<u8>)> = []
+    let base = bytes_of("/")
+    let rest = f.spot.path.clone()
+    if f.home.len() > 1 && within(f.spot.path, f.home) {
+        base = f.home.clone()
+        rest = f.spot.path[f.home.len()..f.spot.path.len()].to_vec()
+        out.push(("Home", base.clone()))
+    } else {
+        out.push(("/", base.clone()))
+    }
+    for part in parts_of(rest) {
+        base = join_path(base, part)
+        out.push((readable(part), base.clone()))
+    }
+    out
+}
+
+/// Reads the folder again, keeping what is selected.
+priv fn Files.reload(mut f: Files)
+    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let began = std.perf.now_ns()
+    let kept = Set.new<Vec<u8>>()
+    for i in f.shown {
+        if f.entries[i].chosen {
+            let _ = kept.insert(f.key_of(i))
+        }
+    }
+    let at_cursor: Vec<u8> = if f.cursor < f.shown.len() { f.key_of(f.shown[f.cursor]) } else { [] }
+    // Taken before reading, so a change made meanwhile is noticed next time.
+    f.stamp = folder_stamp(f.watched())
+    if f.spot.trash {
+        f.trashed = trash_contents(trash_bins(f.data, mounts()))
+        f.entries = trash_entries(f.trashed)
+        // Sorting by date means by when it was thrown away. They arrive newest first.
+        let n = f.entries.len().to_i64()
+        for i in 0..f.entries.len() { f.entries[i].time = n - i.to_i64() }
+    } else {
+        f.trashed.clear()
+        match try list_folder(f.spot.path) {
+            .Ok(all) => f.entries = all.clone(),
+            .Err(e) => {
+                // The folder went away: show the nearest one that is left.
+                f.message = "This folder is no longer available: ${reason(e)}."
+                f.entries.clear()
+                f.shown.clear()
+                if f.spot.path.len() > 1 {
+                    f.spot.path = parent_path(f.spot.path)
+                    f.crumbs = f.crumbs_of()
+                    let why = f.message.clone()
+                    f.reload()
+                    f.message = why
+                    return
+                }
+            },
+        }
+    }
+    for i in 0..f.entries.len() {
+        if !kept.is_empty() && kept.contains(f.key_of(i)) { f.entries[i].chosen = true }
+    }
+    f.mark_cut()
+    f.rearrange()
+    for k in 0..f.shown.len() {
+        if same_bytes(f.key_of(f.shown[k]), at_cursor) {
+            f.cursor = k
+            break
+        }
+    }
+    let spot = if f.spot.trash { "trash" } else { readable(f.spot.path) }
+    f.note("at $spot: ${f.entries.len()} entries in ${(std.perf.now_ns() - began) / 1000000} ms")
+}
+
+/// Filters and sorts again. What is no longer visible is no longer selected.
+priv fn Files.rearrange(mut f: Files) {
+    let under = if f.cursor < f.shown.len() { f.shown[f.cursor] } else { std.u64.MAX }
+    let visible = arrange(f.entries, f.sort, f.hidden || f.spot.trash, f.filter)
+    if visible.len() < f.entries.len() {
+        let on = Vec.filled<bool>(f.entries.len(), false)
+        for i in visible { on[i] = true }
+        for i in 0..f.entries.len() { if !on[i] { f.entries[i].chosen = false } }
+    }
+    f.shown = visible
+    if f.shown.find_index({ i => i == under }) is .Some(k) { f.cursor = k }
+    let last = std.num.max(f.shown.len(), 1u64) - 1
+    f.cursor = std.num.min(f.cursor, last)
+    f.anchor = std.num.min(f.anchor, last)
+    f.recount()
+}
+
+priv fn Files.recount(mut f: Files) {
+    f.picked = 0
+    f.picked_bytes = 0
+    for i in f.shown {
+        if !f.entries[i].chosen { continue }
+        f.picked += 1
+        if f.entries[i].kind != .Folder { f.picked_bytes += f.entries[i].size }
+    }
+}
+
+// ---- selection ----
+
+priv fn Files.select_range(mut f: Files, from: u64, to: u64) {
+    let low = std.num.min(from, to)
+    let high = std.num.max(from, to)
+    for k in 0..f.shown.len() { f.entries[f.shown[k]].chosen = k >= low && k <= high }
+    f.recount()
+}
+
+priv fn Files.select_none(mut f: Files) {
+    for i in f.shown { f.entries[i].chosen = false }
+    f.recount()
+}
+
+priv fn Files.only(mut f: Files, k: u64) {
+    f.cursor = k
+    f.anchor = k
+    f.select_range(k, k)
+}
+
+priv fn Files.toggle(mut f: Files, k: u64) {
+    let i = f.shown[k]
+    f.entries[i].chosen = !f.entries[i].chosen
+    f.cursor = k
+    f.anchor = k
+    f.recount()
+}
+
+priv fn Files.select_names(mut f: Files, names: Vec<Vec<u8>>) {
+    let wanted = Set.new<Vec<u8>>()
+    for n in names { let _ = wanted.insert(n.clone()) }
+    let first = true
+    for k in 0..f.shown.len() {
+        let i = f.shown[k]
+        let on = wanted.contains(f.entries[i].name)
+        f.entries[i].chosen = on
+        if on && first {
+            f.cursor = k
+            f.anchor = k
+            first = false
+        }
+    }
+    f.recount()
+    // Bring it into view on the next pass.
+    f.at = if first { f.at } else { -1 - f.cursor.to_i32() }
+}
+
+/// The selected entries, or the one under the cursor when nothing is selected.
+priv fn Files.targets(f: Files) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in f.shown { if f.entries[i].chosen { out.push(i) } }
+    out
+}
+
+priv fn Files.target_paths(f: Files) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for i in f.targets() { out.push(f.path_of(i)) }
+    out
+}
+
+priv fn Files.target_trashed(f: Files) -> Vec<Trashed> {
+    let out: Vec<Trashed> = []
+    for i in f.targets() { out.push(f.trashed[i].dup()) }
+    out
+}
+
+// ---- actions ----
+
+priv fn Files.start(mut f: Files, jobs: std.sync.Channel<Job>, label: str, move work: Work) {
+    f.sent += 1
+    f.doing.push(label.clone())
+    f.message = ""
+    f.seen_bytes = 0
+    f.seen_count = 0
+    let _ = jobs.try_send(Job { id: f.sent, work })
+}
+
+priv fn argv(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts {
+        out.push_bytes(part)
+        out.push(0u8)
+    }
+    out
+}
+
+priv fn Files.launch(mut f: Files, script: str, path: Vec<u8>, command: str, failure: str) needs { Jobs } {
+    let parts: Vec<Vec<u8>> = [bytes_of("sh"), bytes_of("-c"), bytes_of(script), bytes_of("sh"), path.clone()]
+    if !command.is_empty() { parts.push(bytes_of(command)) }
+    f.opened += 1
+    f.opening = failure.clone()
+    if !Jobs.start((f.opened & 0xFFFF).to_u32(), argv(parts), []) { f.message = failure.clone() }
+}
+
+priv fn Files.open(mut f: Files)
+    needs { Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let picked = f.targets()
+    if picked.is_empty() { return }
+    if picked.len() == 1 && f.entries[picked[0]].kind == .Folder {
+        let _ = f.go(Spot { path: f.path_of(picked[0]), trash: false })
+        return
+    }
+    if picked.len() > OPEN_MOST {
+        f.message = "Select $OPEN_MOST files or fewer to open them together."
+        return
+    }
+    for i in picked {
+        if f.entries[i].kind == .Folder { continue }
+        let name = f.entries[i].label.clone()
+        f.launch(OPEN_SCRIPT, f.path_of(i), "", "Nothing could open $name. Install an app for this kind of file.")
+    }
+}
+
+priv fn Files.open_terminal(mut f: Files) needs { Jobs } {
+    if f.terminal.is_empty() {
+        f.message = "No terminal found. Set apps.terminal in vampire.toml."
+        return
+    }
+    let where = if f.spot.trash { f.home.clone() } else { f.spot.path.clone() }
+    f.launch(TERMINAL_SCRIPT, where, f.terminal, "The terminal could not be opened here.")
+}
+
+priv fn Files.clip_file(f: Files) -> str { if f.runtime.is_empty() { "" } else { "${f.runtime}/vampire-files-clipboard" } }
+
+priv fn Files.write_clip(mut f: Files, cut: bool, paths: Vec<Vec<u8>>) needs { std.sys.Fs } {
+    let text = clip_text(cut, paths)
+    f.cut = if cut { paths.clone() } else { [] }
+    let file = f.clip_file()
+    if file.is_empty() {
+        f.clip = text
+    } else if (try std.sys.Fs.write_atomic(file, text)) is .Err(_) {
+        f.message = "Could not copy: the clipboard file cannot be written."
+    }
+}
+
+priv fn Files.read_clip(f: Files) -> (bool, Vec<Vec<u8>>) needs { std.sys.Fs } {
+    let file = f.clip_file()
+    if file.is_empty() { return parse_clip(f.clip) }
+    let .Ok(text) = try std.sys.Fs.read_regular_bounded_nofollow(file, 4194304) else { return (false, []) }
+    parse_clip(text.view_of())
+}
+
+priv fn Files.read_cut(mut f: Files) needs { std.sys.Fs } {
+    let (cut, paths) = f.read_clip()
+    f.cut = if cut { paths.clone() } else { [] }
+    f.mark_cut()
+}
+
+priv fn Files.mark_cut(mut f: Files) {
+    let gone = Set.new<Vec<u8>>()
+    for p in f.cut { let _ = gone.insert(p.clone()) }
+    for i in 0..f.entries.len() {
+        f.entries[i].cut = !gone.is_empty() && !f.spot.trash && gone.contains(f.path_of(i))
+    }
+}
+
+priv fn Files.keep_for_paste(mut f: Files, cut: bool) needs { std.sys.Fs } {
+    if f.picked == 0 || (cut && f.spot.trash) { return }
+    let paths = f.target_paths()
+    f.write_clip(cut, paths)
+    f.mark_cut()
+    f.message = if paths.len() == 1 { if cut { "Cut 1 item." } else { "Copied 1 item." } }
+        else { if cut { "Cut ${paths.len()} items." } else { "Copied ${paths.len()} items." } }
+}
+
+priv fn Files.paste(mut f: Files, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if f.spot.trash { return }
+    let (cut, paths) = f.read_clip()
+    if paths.is_empty() {
+        f.message = "Nothing to paste. Copy or cut something first."
+        return
+    }
+    let into = f.spot.path.clone()
+    if cut {
+        // A cut is pasted once.
+        f.write_clip(false, [])
+        f.mark_cut()
+        f.start(jobs, "Moving", .Move { items: paths, into })
+    } else {
+        f.start(jobs, "Copying", .Copy { items: paths, into })
+    }
+}
+
+priv fn Files.copy_path(mut f: Files) needs { Host } {
+    let paths = f.target_paths()
+    if paths.is_empty() { paths = [if f.spot.trash { f.home.clone() } else { f.spot.path.clone() }] }
+    let text = ""
+    for p in paths {
+        if !text.is_empty() { text.push("\n") }
+        text.push(pasteable(p))
+    }
+    f.message = if Host.copy("$text\0") { "Path copied." } else { "The path could not be copied." }
+}
+
+priv fn Files.ask_name(mut f: Files, mut u: Ui, move dialog: Dialog, name: str, select: u64) {
+    f.dialog = dialog
+    f.entry = name.clone()
+    f.complaint = ""
+    u.focus = FIELD
+    u.caret = select
+    u.anchor = 0
+}
+
+priv fn Files.rename(mut f: Files, mut u: Ui) needs { std.sys.Stdio } {
+    let picked = f.targets()
+    if f.spot.trash || picked.len() != 1 { return }
+    let i = picked[0]
+    let name = f.entries[i].name.view_of()
+    let label = f.entries[i].label.clone()
+    // Select the name without its extension.
+    let folder = f.entries[i].kind == .Folder
+    let stem = stem_len(name, folder)
+    let select = if plain_name(name) { stem } else { label.len() }
+    f.ask_name(mut u, .Rename { path: f.path_of(i), was: label.clone() }, label, select)
+    f.note("ask name")
+}
+
+priv fn Files.create(mut f: Files, mut u: Ui, folder: bool) needs { std.os.Libc, std.sys.Stdio } {
+    if f.spot.trash { return }
+    let suggested = readable(unused_name(f.spot.path, if folder { "New folder" } else { "New file" }))
+    f.ask_name(mut u, .Create { folder }, suggested, suggested.len())
+    f.note("ask name")
+}
+
+priv fn Files.throw_away(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, for_good: bool) needs { std.sys.Stdio } {
+    if f.picked == 0 { return }
+    let first = ""
+    for i in f.shown {
+        if f.entries[i].chosen {
+            first = f.entries[i].label.clone()
+            break
+        }
+    }
+    let what = if f.picked == 1 { "“$first”" } else { "${f.picked} items" }
+    if f.spot.trash {
+        f.dialog = .Confirm { doomed: .Trashed { items: f.target_trashed() }, question: "Delete $what for good?" }
+    } else if for_good {
+        f.dialog = .Confirm { doomed: .Paths { paths: f.target_paths() }, question: "Delete $what for good?" }
+    } else {
+        f.start(jobs, "Moving to Trash", .Trash { items: f.target_paths(), data: f.data.clone() })
+        return
+    }
+    u.focus = NO
+    f.note("ask confirm")
+}
+
+priv fn Files.empty_trash(mut f: Files, mut u: Ui) needs { std.sys.Stdio } {
+    if !f.spot.trash || f.trashed.is_empty() { return }
+    let items: Vec<Trashed> = []
+    for t in f.trashed { items.push(t.dup()) }
+    f.dialog = .Confirm { doomed: .Trashed { items }, question: "Delete everything in the Trash for good?" }
+    u.focus = NO
+    f.note("ask confirm")
+}
+
+priv fn Files.restore(mut f: Files, jobs: std.sync.Channel<Job>) {
+    if !f.spot.trash || f.picked == 0 { return }
+    f.start(jobs, "Restoring", .Restore { items: f.target_trashed() })
+}
+
+priv fn permissions(mode: u32) -> str {
+    let out = ""
+    let letters = "rwx"
+    for i in 0..9u32 {
+        out.push_byte(if mode & (0o400u32 >> i) != 0 { letters.byte((i % 3).to_u64()) & 127 } else { '-' })
+    }
+    out
+}
+
+priv fn kind_word(kind: Kind) -> str {
+    match kind {
+        .Folder => "Folder",
+        .Image => "Image",
+        .Video => "Video",
+        .Audio => "Audio",
+        .Text => "Document",
+        .Archive => "Archive",
+        .Program => "Program",
+        .Other => "File",
+    }
+}
+
+priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, std.os.Libc, std.sys.Stdio } {
+    let picked = f.targets()
+    let lines: Vec<(str, str)> = []
+    let count: Vec<Vec<u8>> = []
+    let place = if f.spot.trash { "Trash" } else { readable(f.spot.path) }
+    if picked.len() > 1 {
+        lines.push(("Selected", "${picked.len()} items"))
+        lines.push(("In", place))
+        count = f.target_paths()
+    } else {
+        let path = if picked.len() == 1 { f.path_of(picked[0]) }
+            else if f.spot.trash { return }
+            else { f.spot.path.clone() }
+        let name = if picked.len() == 1 { f.entries[picked[0]].label.clone() } else { readable(leaf_name(path)) }
+        let .Some(m) = look_path(path) else {
+            f.message = "$name is no longer there."
+            return
+        }
+        lines.push(("Name", if name.is_empty() { "/" } else { name }))
+        let kind: Kind = if picked.len() == 1 { f.entries[picked[0]].kind } else { .Folder }
+        let link = picked.len() == 1 && f.entries[picked[0]].link
+        lines.push(("Kind", if link { "Link to a ${std.text.lower(kind_word(kind))}" } else { kind_word(kind) }))
+        if f.spot.trash && picked.len() == 1 {
+            let t = picked[0]
+            let was = if f.trashed[t].origin.is_empty() { "Unknown" } else { readable(parent_path(f.trashed[t].origin)) }
+            lines.push(("Was in", was))
+            lines.push(("Deleted", f.trashed[t].deleted.replace("T", " ")))
+        } else {
+            lines.push(("In", readable(parent_path(path))))
+        }
+        lines.push(("Modified", date_text(local_time(m.sec))))
+        lines.push(("Permissions", permissions(m.mode)))
+        if m.folder() { count = [path] } else { lines.push(("Size", size_text(m.size))) }
+    }
+    let ticket = 0u64
+    if !count.is_empty() {
+        f.ticket += 1
+        ticket = f.ticket
+        tally.wanted.store(ticket, .Relaxed)
+        let _ = tally.asks.try_send(Count { ticket, paths: count })
+    }
+    f.dialog = .Properties { lines, ticket }
+    u.focus = YES
+    f.note("ask properties")
+}
+
+priv fn Files.act(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally, what: Do)
+    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    match what {
+        .Open => f.open(),
+        .Rename => f.rename(mut u),
+        .Cut => f.keep_for_paste(true),
+        .CopyItems => f.keep_for_paste(false),
+        .Paste => f.paste(jobs),
+        .Duplicate => if f.picked > 0 && !f.spot.trash {
+            f.start(jobs, "Copying", .Copy { items: f.target_paths(), into: f.spot.path.clone() })
+        },
+        .Trash => f.throw_away(mut u, jobs, false),
+        .Delete => f.throw_away(mut u, jobs, true),
+        .Restore => f.restore(jobs),
+        .EmptyTrash => f.empty_trash(mut u),
+        .CopyPath => f.copy_path(),
+        .Terminal => f.open_terminal(),
+        .NewFolder => f.create(mut u, true),
+        .NewFile => f.create(mut u, false),
+        .SelectAll => if !f.shown.is_empty() { f.select_range(0, f.shown.len() - 1) },
+        .ShowHidden => {
+            f.hidden = !f.hidden
+            f.rearrange()
+        },
+        .Reload => {
+            f.find_places()
+            f.reload()
+        },
+        .Properties => f.properties(mut u, tally),
+    }
+}
+
+/// Opens the menu of what applies to the selection, or to the folder when nothing is selected.
+priv fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bool) needs { Host, std.sys.Fs } {
+    let actions: Vec<Do> = []
+    let names: Vec<str> = []
+    let offer: Vec<(Do, str)> = []
+    if f.spot.trash {
+        if f.picked > 0 {
+            offer = [(.Restore, "Restore"), (.Open, "Open"), (.Delete, "Delete for good"), (.CopyItems, "Copy"), (.Properties, "Properties")]
+        } else {
+            offer = [(.EmptyTrash, "Empty Trash"), (.SelectAll, "Select all"), (.Reload, "Reload")]
+        }
+    } else if f.picked > 0 {
+        offer = [(.Open, "Open")]
+        if f.picked == 1 { offer.push((.Rename, "Rename")) }
+        for pair in [(Do.Cut, "Cut"), (.CopyItems, "Copy"), (.Paste, "Paste"), (.Duplicate, "Duplicate"), (.Trash, "Move to Trash"),
+            (.Delete, "Delete for good"), (.CopyPath, "Copy path"), (.Terminal, "Open terminal here"), (.Properties, "Properties")] {
+            offer.push((pair.0, pair.1.clone()))
+        }
+    } else {
+        offer = [(.NewFolder, "New folder"), (.NewFile, "New file"), (.Paste, "Paste"), (.SelectAll, "Select all"),
+            (.ShowHidden, if f.hidden { "Hide hidden files" } else { "Show hidden files" }), (.Reload, "Reload"),
+            (.Terminal, "Open terminal here"), (.CopyPath, "Copy path"), (.Properties, "Properties")]
+    }
+    let can_paste = !f.read_clip().1.is_empty()
+    for pair in offer {
+        if pair.0 == .Paste && !can_paste { continue }
+        actions.push(pair.0)
+        names.push(pair.1.clone())
+    }
+    f.menu = actions
+    u.show_menu(MENU, Rect { x, y, w: 200, h: 0 }, names, if keyboard { 0 } else { std.u64.MAX })
+}
+
+// ---- a pass over the window ----
+
+priv fn side_width(w: i32) -> i32 { if w < 640 { 130 } else { 176 } }
+
+priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally, fresh: bool)
+    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let asking = !(f.dialog is .None)
+    u.blocked = asking
+    if !asking && u.chosen(MENU) is .Some(i) && i < f.menu.len() { f.act(mut u, jobs, tally, f.menu[i]) }
+    else if !asking && u.menu is .None { f.keys(mut u, jobs, tally) }
+    // The action may have opened a question, which must not see this pass's input.
+    u.blocked = !(f.dialog is .None)
+
+    let side = side_width(u.w)
+    let list = Rect { x: side, y: TOP + HEAD, w: u.w - side, h: u.h - TOP - HEAD - STATUS }
+    f.draw_side(mut u, Rect { x: 0, y: TOP, w: side, h: u.h - TOP - STATUS })
+    f.draw_list(mut u, jobs, tally, list)
+    f.draw_toolbar(mut u)
+    f.draw_status(mut u, wire)
+    // A click on a button or heading must not leave the arrows and Delete doing nothing.
+    if u.pressed && !u.blocked && !f.typing { u.focus = LIST }
+
+    let now_asking = !(f.dialog is .None)
+    if now_asking && (!asking || fresh) {
+        u.refresh()
+        return
+    }
+    if now_asking { f.draw_dialog(mut u, wire, jobs, tally) }
+}
+
+priv fn Files.keys(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally)
+    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    if u.kind != 3 || f.typing { return }
+    let held = u.mods & (CTRL | ALT | SUPER)
+    let shift = u.mods & SHIFT != 0
+    let listing = u.focus == LIST || u.focus == 0
+    if held == CTRL {
+        match u.key {
+            'l' => f.type_path(mut u),
+            'h' => f.act(mut u, jobs, tally, .ShowHidden),
+            'a' => f.act(mut u, jobs, tally, .SelectAll),
+            'c' => if shift { f.copy_path() } else { f.keep_for_paste(false) },
+            'x' => f.keep_for_paste(true),
+            'v' => f.paste(jobs),
+            'd' => f.act(mut u, jobs, tally, .Duplicate),
+            'n' => f.create(mut u, shift),
+            32 => if listing && f.cursor < f.shown.len() { f.toggle(f.cursor) },
+            0x40000052 => if listing && f.cursor > 0 { f.move_cursor(f.cursor - 1, false, true, u) },
+            0x40000051 => if listing { f.move_cursor(f.cursor + 1, false, true, u) },
+            _ => {},
+        }
+        return
+    }
+    if held == ALT {
+        match u.key {
+            0x40000050 => f.history(false),
+            0x4000004F => f.history(true),
+            0x40000052 => f.up(),
+            13 | 0x40000058 => f.properties(mut u, tally),
+            _ => {},
+        }
+        return
+    }
+    if held != 0 { return }
+    let page = std.num.max(1, (u.h - TOP - HEAD - STATUS) / ROW).to_u64()
+    match u.key {
+        0x4000003B => f.rename(mut u),
+        0x4000003D => f.open_terminal(),
+        0x4000003E => f.act(mut u, jobs, tally, .Reload),
+        // The menu key, and Shift+F10 where there is none.
+        0x40000065 => f.menu_at_cursor(mut u),
+        0x40000043 => if shift { f.menu_at_cursor(mut u) },
+        127 => if listing { f.throw_away(mut u, jobs, shift) },
+        27 => {
+            if !f.filter.is_empty() { f.set_filter("") } else { f.select_none() }
+            u.focus = LIST
+        },
+        8 => if f.filter.is_empty() { f.up() }
+            else { f.set_filter(f.filter[0..f.filter.floor_char_boundary(f.filter.len() - 1)].clone()) },
+        13 | 0x40000058 => if listing {
+            if f.picked == 0 && f.cursor < f.shown.len() { f.only(f.cursor) }
+            f.open()
+        },
+        0x40000052 => if listing && f.cursor > 0 { f.move_cursor(f.cursor - 1, shift, false, u) } else if listing { f.move_cursor(0, shift, false, u) },
+        // With nothing selected yet, the first press selects where the cursor already is.
+        0x40000051 => if listing { f.move_cursor(if f.picked == 0 { f.cursor } else { f.cursor + 1 }, shift, false, u) },
+        0x4000004B => if listing { f.move_cursor(f.cursor - std.num.min(f.cursor, page), shift, false, u) },
+        0x4000004E => if listing { f.move_cursor(f.cursor + page, shift, false, u) },
+        0x4000004A => if listing { f.move_cursor(0, shift, false, u) },
+        0x4000004D => if listing { f.move_cursor(f.shown.len(), shift, false, u) },
+        _ => if !u.typed.is_empty() && (u.typed != " " || (listing && !f.filter.is_empty())) {
+            let next = f.filter.clone()
+            next.push(u.typed)
+            f.set_filter(next)
+            u.focus = LIST
+        },
+    }
+}
+
+/// Turns the path bar into a text field with everything selected.
+priv fn Files.type_path(mut f: Files, mut u: Ui) {
+    f.typing = true
+    f.path_text = if f.spot.trash { "" } else { readable(f.spot.path) }
+    f.path_was = f.path_text.clone()
+    u.focus = PATH
+    u.caret = f.path_text.len()
+    u.anchor = 0
+}
+
+priv fn Files.set_filter(mut f: Files, filter: str) {
+    f.filter = filter.clone()
+    f.rearrange()
+    // Leaving the filter stays with the item it found.
+    f.at = if f.filter.is_empty() { -1 - f.cursor.to_i32() } else { 0 }
+    // Typing selects the first match, so Enter opens it.
+    if !f.filter.is_empty() && !f.shown.is_empty() { f.only(0) }
+}
+
+/// `apart` moves without changing the selection, so Ctrl+Space can pick separate rows.
+priv fn Files.move_cursor(mut f: Files, to: u64, extend: bool, apart: bool, u: Ui) {
+    if f.shown.is_empty() { return }
+    let k = std.num.min(to, f.shown.len() - 1)
+    if apart {
+        f.cursor = k
+    } else if extend {
+        f.cursor = k
+        f.select_range(f.anchor, k)
+    } else {
+        f.only(k)
+    }
+    f.reveal(u.h - TOP - HEAD - STATUS)
+}
+
+priv fn Files.reveal(mut f: Files, tall: i32) {
+    let top = f.cursor.to_i32() * ROW
+    if top < f.at { f.at = top }
+    if top + ROW > f.at + tall { f.at = std.num.max(0, top + ROW - tall) }
+}
+
+priv fn Files.menu_at_cursor(mut f: Files, mut u: Ui) needs { Host, std.sys.Fs } {
+    // With nothing selected this is the folder's menu, which is the only way to it from the keyboard.
+    let y = TOP + HEAD
+    if f.picked > 0 {
+        f.reveal(u.h - TOP - HEAD - STATUS)
+        y = TOP + HEAD + f.cursor.to_i32() * ROW - f.at + ROW
+    }
+    f.show_actions(mut u, side_width(u.w) + 40, std.num.clamp(y, TOP + HEAD, u.h - STATUS), true)
+}
+
+priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
+    needs { Host, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let t = u.theme()
+    u.fill(Rect { x: 0, y: 0, w: u.w, h: TOP }, t.surface)
+    u.fill(Rect { x: 0, y: TOP - 1, w: u.w, h: 1 }, t.line)
+    if u.button(BACK, Rect { x: 8, y: 7, w: 34, h: 34 }, "←", false) { f.history(false) }
+    if u.button(FORWARD, Rect { x: 46, y: 7, w: 34, h: 34 }, "→", false) { f.history(true) }
+    if u.button(UP, Rect { x: 84, y: 7, w: 34, h: 34 }, "↑", false) { f.up() }
+    if u.button(MORE, Rect { x: u.w - 42, y: 7, w: 34, h: 34 }, "≡", false) {
+        f.show_actions(mut u, u.w - 210, TOP - 6, u.kind == 3)
+    }
+    let bar = Rect { x: 126, y: 7, w: u.w - 176, h: 34 }
+    if f.typing {
+        let _ = u.field(PATH, bar, mut f.path_text, "Folder")
+        if u.focus != PATH || (u.kind == 3 && u.key == 27) {
+            f.typing = false
+            u.focus = LIST
+        } else if u.kind == 3 && (u.key == 13 || u.key == 0x40000058) {
+            // Unchanged text stays put: it may not spell the folder's bytes exactly.
+            if f.path_text != f.path_was {
+                let to = typed_path(f.path_text, if f.spot.trash { f.home } else { f.spot.path }, f.home)
+                if f.go(Spot { path: to, trash: false }) {
+                    f.typing = false
+                    u.focus = LIST
+                }
+            } else {
+                f.typing = false
+                u.focus = LIST
+            }
+        }
+        return
+    }
+    u.fill(bar, t.raised)
+    let room = bar
+    if !f.filter.is_empty() {
+        let label = "Filter: ${f.filter}"
+        let wide = std.num.min(u.s.canvas.width(label) + 24, bar.w / 2)
+        room.w = bar.w - wide
+        let chip = Rect { x: bar.x + room.w, y: bar.y + 4, w: wide - 4, h: bar.h - 8 }
+        u.fill(chip, t.tint(60))
+        u.text(Rect { x: chip.x + 10, w: chip.w - 14, ..chip }, t.text, label)
+        if u.pressed && u.over(chip) { f.set_filter("") }
+    }
+    // The end of the path matters most, so leading parts give way.
+    let arrow = u.s.canvas.width("›") + 16
+    let widths: Vec<i32> = []
+    for crumb in f.crumbs { widths.push(u.s.canvas.width(crumb.0) + 16) }
+    let first = widths.len() - 1
+    let used = widths[first]
+    while first > 0 && used + widths[first - 1] + arrow <= room.w - 40 {
+        first -= 1
+        used += widths[first] + arrow
+    }
+    let x = room.x + 4
+    u.clip(room)
+    if first > 0 {
+        u.text(Rect { x: x + 4, y: room.y, w: 20, h: room.h }, t.muted, "…")
+        x += 22
+    }
+    let pressed: Option<u64> = .None
+    for i in first..widths.len() {
+        let last = i + 1 == widths.len()
+        let part = Rect { x, y: room.y + 4, w: std.num.min(widths[i], room.x + room.w - x), h: room.h - 8 }
+        if u.over(part) { u.fill(part, t.line) }
+        u.text(Rect { x: part.x + 8, w: part.w - 12, ..part }, if last { t.text } else { t.muted }, f.crumbs[i].0)
+        if u.pressed && u.over(part) { pressed = .Some(i) }
+        x += widths[i]
+        if !last {
+            u.text(Rect { x: x + 6, y: room.y, w: arrow, h: room.h }, t.muted, "›")
+            x += arrow
+        }
+    }
+    u.unclip()
+    if pressed is .Some(i) && !f.spot.trash {
+        let _ = f.go(Spot { path: f.crumbs[i].1.clone(), trash: false })
+        u.focus = LIST
+    } else if u.pressed && u.over(room) && u.x > x {
+        f.type_path(mut u)
+        u.refresh()
+    }
+}
+
+priv fn Files.draw_side(mut f: Files, mut u: Ui, area: Rect)
+    needs { Host, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let t = u.theme()
+    u.fill(area, t.surface)
+    u.fill(Rect { x: area.x + area.w - 1, w: 1, ..area }, t.line)
+    let focused = u.reach(SIDE, area)
+    let go: Option<u64> = .None
+    let total = 12i32
+    for p in f.places { total += ROW + if p.gap { 12 } else { 0 } }
+    if focused && u.kind == 3 && u.mods & (CTRL | ALT | SUPER) == 0 && u.menu is .None {
+        match u.key {
+            0x40000052 => if f.side > 0 { f.side -= 1 },
+            0x40000051 => if f.side + 1 < f.places.len() { f.side += 1 },
+            13 | 32 | 0x40000058 => go = .Some(f.side),
+            _ => {},
+        }
+        // Keep the keyboard's line in view.
+        let y = f.side.to_i32() * ROW
+        if y < f.side_at { f.side_at = y }
+        if y + 2 * ROW > f.side_at + area.h { f.side_at = y + 2 * ROW - area.h }
+    }
+    u.scroll(SIDE_SCROLL, area, total, mut f.side_at)
+    u.clip(Rect { w: area.w - 1, ..area })
+    let y = area.y + 6 - f.side_at
+    for i in 0..f.places.len() {
+        if f.places[i].gap {
+            u.fill(Rect { x: 12, y: y + 6, w: area.w - 24, h: 1 }, t.line)
+            y += 12
+        }
+        let r = Rect { x: 6, y, w: area.w - 14, h: ROW - 2 }
+        let here = f.places[i].trash == f.spot.trash && (f.spot.trash || same_bytes(f.places[i].path, f.spot.path))
+        if u.item(r, here) == .Click { go = .Some(i) }
+        if focused && f.side == i { u.outline(r, t.accent) }
+        u.text(Rect { x: r.x + 10, w: r.w - 16, ..r }, if here { t.text } else { t.muted }, f.places[i].label)
+        y += ROW
+    }
+    u.unclip()
+    if go is .Some(i) {
+        f.side = i
+        let spot = Spot { path: f.places[i].path.clone(), trash: f.places[i].trash }
+        if f.go(spot) { u.focus = LIST }
+    }
+}
+
+/// Widths of the date and size columns in a list this wide. 0 leaves one out.
+priv fn columns(w: i32) -> (i32, i32) {
+    if w >= 520 { (160, 90) } else if w >= 330 { (100, 80) } else { (0, 80) }
+}
+
+priv fn Files.heading(mut f: Files, mut u: Ui, id: u64, r: Rect, label: str, column: u64, right: bool) needs { Host } {
+    if r.w <= 0 { return }
+    let t = u.theme()
+    let focused = u.reach(id, r)
+    if u.over(r) { u.fill(r, t.raised) }
+    if focused { u.outline(r, t.accent) }
+    let text = if f.sort.column != column { label.clone() } else if f.sort.down { "$label ▾" } else { "$label ▴" }
+    let inner = Rect { x: r.x + 8, w: r.w - 16, ..r }
+    let ink = if f.sort.column == column { t.text } else { t.muted }
+    if right { u.text_right(inner, ink, text) } else { u.text(inner, ink, text) }
+    if u.activated(focused, r) {
+        f.sort = Sorting { column, down: f.sort.column == column && !f.sort.down }
+        f.rearrange()
+    }
+}
+
+/// A small drawing for each kind of entry, in the theme's colours.
+priv fn kind_mark(c: Canvas, x: i32, y: i32, kind: Kind, link: bool, faded: bool) needs { Host } {
+    let t = c.t
+    let ink = if faded { t.line } else { t.muted }
+    let strong = if faded { t.line } else { t.accent }
+    if kind == .Folder {
+        c.fill(x, y + 2, 8, 3, strong)
+        c.fill(x, y + 4, 18, 12, strong)
+        c.fill(x + 1, y + 7, 16, 1, t.background)
+    } else if kind == .Program {
+        c.fill(x, y + 2, 18, 14, ink)
+        c.fill(x + 1, y + 5, 16, 10, t.background)
+        for i in 0..3i32 {
+            c.fill(x + 3 + i * 2, y + 7 + i * 2, 2, 2, strong)
+            c.fill(x + 5 - i * 2 + 2, y + 9 + i * 2, 2, 2, strong)
+        }
+        c.fill(x + 10, y + 12, 5, 2, strong)
+    } else {
+        // A page, with what is on it.
+        c.fill(x + 2, y, 14, 18, ink)
+        c.fill(x + 3, y + 1, 12, 16, t.background)
+        match kind {
+            .Image => {
+                c.fill(x + 5, y + 4, 3, 3, strong)
+                for i in 0..5i32 { c.fill(x + 8 - i, y + 10 + i, 2 * i + 1, 1, strong) }
+                for i in 0..3i32 { c.fill(x + 12 - i, y + 12 + i, 2 * i + 1, 1, strong) }
+            },
+            .Video => for i in 0..5i32 { c.fill(x + 6 + i, y + 5 + i, 1, 9 - 2 * i, strong) },
+            .Audio => {
+                c.fill(x + 10, y + 4, 2, 9, strong)
+                c.fill(x + 6, y + 11, 6, 4, strong)
+                c.fill(x + 12, y + 4, 2, 3, strong)
+            },
+            .Text => for i in 0..4i32 { c.fill(x + 5, y + 4 + i * 3, if i == 3 { 5 } else { 8 }, 1, ink) },
+            .Archive => for i in 0..6i32 { c.fill(x + 7 + 2 * (i % 2), y + 2 + i * 2, 2, 2, strong) },
+            _ => {
+                c.fill(x + 11, y, 5, 5, t.background)
+                c.fill(x + 11, y + 4, 5, 1, ink)
+                c.fill(x + 11, y, 1, 5, ink)
+                for i in 0..4i32 { c.fill(x + 12 + i, y + 1 + i, 1, 1, ink) }
+            },
+        }
+    }
+    if link {
+        c.fill(x - 1, y + 10, 9, 9, t.background)
+        c.fill(x, y + 11, 7, 7, t.text)
+        c.fill(x + 1, y + 12, 5, 5, t.background)
+        c.fill(x + 3, y + 13, 3, 1, t.text)
+        c.fill(x + 5, y + 13, 1, 3, t.text)
+        for i in 0..3i32 { c.fill(x + 2 + i, y + 16 - i, 1, 1, t.text) }
+    }
+}
+
+priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally, list: Rect)
+    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let t = u.theme()
+    let (date_w, size_w) = columns(list.w)
+    let wide = list.w - 12
+    let name_w = wide - date_w - size_w
+    let head = Rect { x: list.x, y: list.y - HEAD, w: list.w, h: HEAD }
+    f.heading(mut u, BY_NAME, Rect { x: head.x + 2, w: name_w - 2, ..head }, "Name", 0, false)
+    f.heading(mut u, BY_SIZE, Rect { x: head.x + name_w, w: size_w, ..head }, "Size", 1, true)
+    f.heading(mut u, BY_TIME, Rect { x: head.x + name_w + size_w, w: date_w, ..head }, if f.spot.trash { "Deleted" } else { "Modified" }, 2, false)
+    u.fill(Rect { x: list.x, y: list.y - 1, w: list.w, h: 1 }, t.line)
+    let focused = u.reach(LIST, list)
+    let count = f.shown.len().to_i32()
+    // A selection made elsewhere asks to be brought into view.
+    if f.at < 0 { f.at = std.num.max(0, (-1 - f.at) * ROW - list.h / 2) }
+    u.scroll(SCROLL, list, count * ROW, mut f.at)
+    u.clip(list)
+    let pressed: Option<(u64, Press)> = .None
+    let first = (f.at / ROW).to_u64()
+    let last = std.num.min(f.shown.len(), ((f.at + list.h) / ROW + 1).to_u64())
+    for k in first..last {
+        let i = f.shown[k]
+        let r = Rect { x: list.x + 2, y: list.y + k.to_i32() * ROW - f.at, w: wide - 2, h: ROW }
+        let press = u.item(r, f.entries[i].chosen)
+        if press != .None { pressed = .Some((k, press)) }
+        if focused && k == f.cursor { u.outline(inset(r, 1), if f.entries[i].chosen { t.accent } else { t.line }) }
+        let faded = f.entries[i].cut
+        let dim = faded || f.entries[i].name.view_of()[0] == '.'
+        kind_mark(u.s.canvas, r.x + 8, r.y + 7, f.entries[i].kind, f.entries[i].link, faded)
+        u.text(Rect { x: r.x + 34, w: name_w - 42, ..r }, if dim { t.muted } else { t.text }, f.entries[i].label)
+        if f.entries[i].kind != .Folder {
+            u.text_right(Rect { x: list.x + name_w + 8, w: size_w - 16, ..r }, t.muted, size_text(f.entries[i].size))
+        }
+        if date_w > 0 {
+            let when = if f.spot.trash { f.trashed[i].deleted.replace("T", " ") } else { date_text(local_time(f.entries[i].time)) }
+            let brief = if date_w < 140 && when.len() > 10 { when[0..when.floor_char_boundary(10)].clone() } else { when }
+            u.text(Rect { x: list.x + name_w + size_w + 8, w: date_w - 12, ..r }, t.muted, brief)
+        }
+    }
+    if f.shown.is_empty() {
+        let why = if !f.filter.is_empty() { "Nothing matches. Press Escape to clear the filter." }
+            else if f.spot.trash { "The Trash is empty." }
+            else if !f.entries.is_empty() { "Only hidden files here. Ctrl+H shows them." }
+            else { "This folder is empty." }
+        u.text(Rect { x: list.x + 20, y: list.y + 16, w: list.w - 40, h: ROW }, t.muted, why)
+    }
+    u.unclip()
+    if pressed is .Some(hit) {
+        let k = hit.0
+        let id = f.key_of(f.shown[k])
+        if hit.1 == .Menu {
+            if !f.entries[f.shown[k]].chosen { f.only(k) }
+            f.cursor = k
+            f.show_actions(mut u, u.x, u.y, false)
+        } else if u.mods & CTRL != 0 {
+            f.toggle(k)
+        } else if u.mods & SHIFT != 0 {
+            f.cursor = k
+            f.select_range(f.anchor, k)
+        } else {
+            f.only(k)
+            // Two quick clicks on different rows are not a double click.
+            if hit.1 == .Double && same_bytes(id, f.clicked) { f.open() }
+        }
+        f.clicked = id
+        u.focus = LIST
+    } else if u.over(list) && (u.pressed || u.menu_pressed) && u.x < list.x + wide && u.y >= list.y + count * ROW - f.at {
+        f.select_none()
+        if u.menu_pressed { f.show_actions(mut u, u.x, u.y, false) }
+    }
+}
+
+priv fn Files.draw_status(mut f: Files, mut u: Ui, wire: Wire) needs { Host } {
+    let t = u.theme()
+    let bar = Rect { x: 0, y: u.h - STATUS, w: u.w, h: STATUS }
+    u.fill(bar, t.surface)
+    u.fill(Rect { h: 1, ..bar }, t.line)
+    let text = Rect { x: 14, y: bar.y + 1, w: u.w - 28, h: STATUS - 1 }
+    if f.finished < f.sent {
+        let label = f.doing[f.finished]
+        let done = wire.bytes.load(.Relaxed)
+        let total = wire.total.load(.Relaxed)
+        let line = if total > 0 { "$label ${f.step}: ${size_text(done)} of ${size_text(total)}" }
+            else { "$label ${f.step}${if wire.count.load(.Relaxed) > 0 { ": ${wire.count.load(.Relaxed)} items" } else { "…" }}" }
+        if f.sent - f.finished > 1 { line.push("  (${f.sent - f.finished - 1} waiting)") }
+        u.text(Rect { w: text.w - 92, ..text }, t.text, line)
+        if total > 0 {
+            let full = (u.w - 92).to_u64() * std.num.min(done, total) / total
+            u.fill(Rect { x: 0, y: bar.y, w: full.to_i32(), h: 3 }, t.accent)
+        }
+        if u.button(CANCEL, Rect { x: u.w - 88, y: bar.y + 4, w: 80, h: STATUS - 8 }, "Cancel", false) {
+            wire.stop.store(f.finished + 1, .Relaxed)
+            u.focus = LIST
+        }
+        return
+    }
+    if !f.message.is_empty() {
+        u.text(text, t.accent, f.message)
+    } else if f.picked > 0 {
+        let size = if f.picked_bytes > 0 { " (${size_text(f.picked_bytes)})" } else { "" }
+        u.text(text, t.text, "${f.picked} selected$size")
+    } else {
+        u.text(text, t.muted, if f.shown.len() == 1 { "1 item" } else { "${f.shown.len()} items" })
+    }
+}
+
+/// A path as shown to the user, cut into its folder and the name in it.
+priv fn split_shown(path: str) -> (str, str) {
+    match try path.rfind("/") {
+        .Ok(at) => (path[0..at].clone(), path[at + 1..path.len()].clone()),
+        .Err(_) => ("", path.clone()),
+    }
+}
+
+priv fn Files.draw_dialog(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally)
+    needs { Host, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let t = u.theme()
+    u.blocked = false
+    let escape = u.kind == 3 && u.key == 27
+    let enter = u.kind == 3 && (u.key == 13 || u.key == 0x40000058)
+    let dialog = std.mem.replace(mut f.dialog, .None)
+    let open = true
+    match dialog {
+        .None => open = false,
+        .Rename { path, was } => {
+            let b = u.dialog(420, 176, "Rename")
+            if f.name_form(mut u, b, "Rename", escape, enter) is .Some(accept) {
+                if !accept || f.entry == was { open = false }
+                else {
+                    let why = rename_item(path, bytes_of(f.entry))
+                    if why.is_empty() {
+                        open = false
+                        f.reload()
+                        f.select_names([bytes_of(f.entry)])
+                    } else {
+                        f.complaint = why
+                        u.focus = FIELD
+                        u.refresh()
+                    }
+                }
+            }
+        },
+        .Create { folder } => {
+            let title = if folder { "New folder" } else { "New file" }
+            let b = u.dialog(420, 176, title)
+            if f.name_form(mut u, b, "Create", escape, enter) is .Some(accept) {
+                if !accept { open = false }
+                else {
+                    let why = make_item(f.spot.path, bytes_of(f.entry), folder)
+                    if why.is_empty() {
+                        open = false
+                        f.reload()
+                        f.select_names([bytes_of(f.entry)])
+                    } else {
+                        f.complaint = why
+                        u.focus = FIELD
+                        u.refresh()
+                    }
+                }
+            }
+        },
+        .Confirm { doomed, question } => {
+            let b = u.dialog(440, 160, "Delete for good")
+            u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, question)
+            u.text(Rect { x: b.x, y: b.y + 24, w: b.w, h: 24 }, t.muted, "This cannot be undone.")
+            // Cancel has the keyboard, so Enter alone deletes nothing.
+            if u.button(NO, Rect { x: b.x + b.w - 236, y: b.y + 56, w: 110, h: 34 }, "Cancel", false) || escape { open = false }
+            else if u.button(YES, Rect { x: b.x + b.w - 116, y: b.y + 56, w: 116, h: 34 }, "Delete", true) {
+                open = false
+                match doomed {
+                    .Paths { paths } => f.start(jobs, "Deleting", .Delete { items: paths.clone() }),
+                    .Trashed { items } => {
+                        let all: Vec<Trashed> = []
+                        for it in items { all.push(it.dup()) }
+                        f.start(jobs, "Deleting", .Purge { items: all })
+                    },
+                }
+            }
+        },
+        .Conflict { name, merge, replace } => {
+            let b = u.dialog(440, 216, "Already there")
+            u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, "“${split_shown(name).1}” is already in this folder.")
+            let explain = if merge { "Merge adds the new files to the folder that is there." }
+                else if replace { "Replace puts the new file in its place." }
+                else { "A file and a folder cannot replace each other." }
+            u.text(Rect { x: b.x, y: b.y + 26, w: b.w, h: 24 }, t.muted, explain)
+            let _ = u.toggle(ALL, Rect { x: b.x, y: b.y + 58, w: 46, h: 30 }, mut f.for_all)
+            u.text(Rect { x: b.x + 54, y: b.y + 58, w: b.w - 54, h: 30 }, t.text, "Do this for all conflicts")
+            let n: i32 = if replace { 4 } else { 3 }
+            let each = (b.w - (n - 1) * 8) / n
+            let x = b.x
+            let y = b.y + 100
+            let choice: Option<Choice> = .None
+            if replace {
+                if u.button(YES, Rect { x, y, w: each, h: 34 }, if merge { "Merge" } else { "Replace" }, false) { choice = .Some(.Replace) }
+                x += each + 8
+            }
+            if u.button(KEEP, Rect { x, y, w: each, h: 34 }, "Keep both", false) { choice = .Some(.KeepBoth) }
+            if u.button(SKIP, Rect { x: x + each + 8, y, w: each, h: 34 }, "Skip", true) { choice = .Some(.Skip) }
+            if u.button(STOP, Rect { x: x + 2 * (each + 8), y, w: each, h: 34 }, "Stop", false) || escape { choice = .Some(.Stop) }
+            if choice is .Some(c) {
+                open = false
+                let _ = wire.answers.try_send(Answer { choice: c, all: f.for_all && c != .Stop })
+                if c == .Stop { wire.stop.store(f.finished + 1, .Relaxed) }
+            }
+        },
+        .Failures => {
+            let n = f.failures.len()
+            let tall = std.num.min(u.h - 40, 320)
+            let b = u.dialog(520, tall, if n == 1 { "Something could not be done" } else { "$n things could not be done" })
+            let list = Rect { x: b.x, y: b.y - 4, w: b.w, h: b.h - 44 }
+            u.scroll(FAIL_SCROLL, list, n.to_i32() * 46, mut f.fail_at)
+            if u.kind == 3 && u.key == 0x40000051 { f.fail_at += 46 }
+            if u.kind == 3 && u.key == 0x40000052 { f.fail_at -= 46 }
+            u.clip(list)
+            let first = std.num.max(0, f.fail_at / 46).to_u64()
+            for i in first..std.num.min(n, first + 10) {
+                let y = list.y + i.to_i32() * 46 - f.fail_at
+                // The name leads, so a long folder can only cut off the folder.
+                let (folder, name) = split_shown(f.failures[i].0)
+                let inside = if folder.is_empty() { "" } else { " In $folder" }
+                u.text(Rect { x: b.x, y, w: b.w - 16, h: 22 }, t.text, name)
+                u.text(Rect { x: b.x, y: y + 20, w: b.w - 16, h: 22 }, t.muted, "Because ${f.failures[i].1}.$inside")
+            }
+            u.unclip()
+            if u.button(YES, Rect { x: b.x + b.w - 110, y: b.y + b.h - 32, w: 110, h: 34 }, "Close", true) || escape {
+                open = false
+                f.failures.clear()
+            }
+        },
+        .Properties { lines, ticket } => {
+            let rows = lines.len().to_i32() + if ticket != 0 { 1 } else { 0 }
+            let b = u.dialog(440, 122 + rows * 26, "Properties")
+            let y = b.y
+            for line in lines {
+                u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, line.0)
+                u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, line.1)
+                y += 26
+            }
+            if ticket != 0 {
+                let done = tally.done.load(.Acquire) == ticket
+                u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, "Size")
+                let items = tally.items.load(.Relaxed)
+                let text = "${size_text(tally.bytes.load(.Relaxed))} in $items ${if items == 1 { "item" } else { "items" }}"
+                u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, if done { text } else { "Counting… $text" })
+                y += 26
+            }
+            if u.button(YES, Rect { x: b.x + b.w - 110, y: y + 10, w: 110, h: 34 }, "Close", true) || escape { open = false }
+        },
+    }
+    if open && f.dialog is .None { f.dialog = dialog }
+    if !open {
+        u.focus = LIST
+        u.refresh()
+    }
+}
+
+/// The field and buttons of a naming dialog. Some(true) to accept, Some(false) to give up.
+priv fn Files.name_form(mut f: Files, mut u: Ui, b: Rect, yes: str, escape: bool, enter: bool) -> Option<bool> needs { Host } {
+    let t = u.theme()
+    let typed = u.focus == FIELD && enter
+    if u.field(FIELD, Rect { x: b.x, y: b.y, w: b.w, h: 36 }, mut f.entry, "Name") { f.complaint = "" }
+    u.text(Rect { x: b.x, y: b.y + 40, w: b.w, h: 22 }, t.accent, f.complaint)
+    let cancel = u.button(NO, Rect { x: b.x + b.w - 236, y: b.y + 72, w: 110, h: 34 }, "Cancel", false)
+    let accept = u.button(YES, Rect { x: b.x + b.w - 116, y: b.y + 72, w: 116, h: 34 }, yes, true)
+    if cancel || escape { return .Some(false) }
+    if accept || typed { return .Some(true) }
+    .None
+}

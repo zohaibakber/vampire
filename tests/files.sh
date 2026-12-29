@@ -1,0 +1,547 @@
+#!/usr/bin/env bash
+# `vampire files` end to end: XTest -> private Xvfb -> Files, then look at the disk.
+# Run after `make build`. VAMPIRE=path overrides the binary under test.
+# SHOTS=dir keeps screenshots. Needs user namespaces, for drives of its own without root.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+binary=${VAMPIRE:-$root/vampire}
+
+# Three parts, each with a display and folders of its own, side by side.
+if [[ -z ${FILES_TEST_PART:-} ]]; then
+    pids=()
+    for part in items drives many; do
+        FILES_TEST_PART=$part bash "${BASH_SOURCE[0]}" &
+        pids+=($!)
+    done
+    failed=0
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    exit "$failed"
+fi
+
+if [[ -z ${FILES_TEST_DIR:-} ]]; then
+    tmp=$(mktemp -d)
+    xvfb=
+    cleanup() {
+        if [[ -n $xvfb ]]; then
+            kill "$xvfb" 2>/dev/null || true
+            wait "$xvfb" 2>/dev/null || true
+        fi
+        chmod -R u+w "$tmp" 2>/dev/null || true
+        rm -rf -- "$tmp"
+    }
+    trap cleanup EXIT
+    # Nothing below may reach the host session.
+    unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
+    Xvfb -displayfd 3 -screen 0 1600x1000x24 -nolisten tcp 3>"$tmp/display" 2>"$tmp/xvfb.log" &
+    xvfb=$!
+    for _ in {1..250}; do
+        [[ -s $tmp/display ]] && break
+        sleep 0.02
+    done
+    DISPLAY=:$(<"$tmp/display")
+    export DISPLAY
+    FILES_TEST_DIR=$tmp unshare --user --map-root-user --mount bash "${BASH_SOURCE[0]}"
+    exit
+fi
+
+# Inside the namespace: a second drive, a full one and a read-only one.
+tmp=$FILES_TEST_DIR
+mkdir "$tmp/drive" "$tmp/full" "$tmp/frozen"
+mount -t tmpfs -o size=64m tmpfs "$tmp/drive"
+mount -t tmpfs -o size=1m tmpfs "$tmp/full"
+mount -t tmpfs -o ro,size=1m tmpfs "$tmp/frozen"
+printf 'tmpfs %s tmpfs rw 0 0\n' "$tmp/drive" >"$tmp/mounts"
+# Drop every privilege again, so that permissions count.
+exec unshare --user --map-user=1000 --map-group=1000 python3 -I - "$binary" "$tmp" <<'PY'
+import os, re, shutil, signal, stat, subprocess, sys, time
+from ctypes import CDLL, c_void_p, c_ulong, c_int
+binary, tmp = sys.argv[1], sys.argv[2]
+home = tmp + '/home'
+work = home + '/work'
+shots = os.environ.get('SHOTS')
+
+x = CDLL('libX11.so.6')
+xt = CDLL('libXtst.so.6')
+x.XOpenDisplay.restype = c_void_p
+x.XKeycodeToKeysym.restype = c_ulong
+x.XKeycodeToKeysym.argtypes = [c_void_p, c_int, c_int]
+x.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+display = c_void_p(x.XOpenDisplay(None))
+
+KEYS = {'ctrl': 0xffe3, 'shift': 0xffe1, 'alt': 0xffe9, 'Return': 0xff0d, 'Escape': 0xff1b,
+        'BackSpace': 0xff08, 'Delete': 0xffff, 'F2': 0xffbf, 'F4': 0xffc1, 'F5': 0xffc2,
+        'Tab': 0xff09, 'Up': 0xff52, 'Down': 0xff54, 'Left': 0xff51, 'Page_Down': 0xff56,
+        'End': 0xff57, 'Home': 0xff50, 'Menu': 0xff67, 'space': 0x20}
+
+def press(sym, down):
+    code = x.XKeysymToKeycode(display, sym)
+    assert code, hex(sym)
+    xt.XTestFakeKeyEvent(display, code, down, 0)
+
+def key(chord, pause=0.05):
+    *mods, last = chord.split('+') if chord != '+' else ['+']
+    sym = KEYS.get(last) or ord(last)
+    for m in mods:
+        press(KEYS[m], 1)
+    press(sym, 1)
+    press(sym, 0)
+    for m in reversed(mods):
+        press(KEYS[m], 0)
+    x.XSync(display, 0)
+    time.sleep(pause)
+
+def text(s):
+    for ch in s:
+        sym = ord(ch)
+        shifted = x.XKeycodeToKeysym(display, x.XKeysymToKeycode(display, sym), 0) != sym
+        if shifted:
+            press(KEYS['shift'], 1)
+        press(sym, 1)
+        press(sym, 0)
+        if shifted:
+            press(KEYS['shift'], 0)
+        x.XSync(display, 0)
+        # A release and press of Shift within a millisecond reads as key repeat.
+        time.sleep(0.004)
+    time.sleep(0.05)
+
+class Files:
+    def __init__(self, *args, env={}):
+        self.log = f'{tmp}/files-{len(os.listdir(tmp))}.log'
+        open(self.log, 'wb').close()
+        with open(self.log, 'ab') as out:
+            self.proc = subprocess.Popen([binary, 'files', *args], env={**ENV, **env}, stderr=out, stdout=out, cwd=home)
+        self.seen = 0
+        self.wait(r'at ')
+        time.sleep(0.3)
+        self.window = None
+        for _ in range(500):
+            tree = subprocess.run(['xwininfo', '-root', '-tree'], capture_output=True, text=True).stdout
+            found = re.search(r'(0x[0-9a-f]+) "Files"', tree)
+            if found:
+                self.window = int(found[1], 16)
+                break
+            time.sleep(0.02)
+        assert self.window, 'no window'
+        x.XSetInputFocus(display, c_ulong(self.window), 2, c_ulong(0))
+        x.XSync(display, 0)
+        self.place()
+        time.sleep(0.2)
+
+    def place(self):
+        info = subprocess.check_output(['xwininfo', '-id', str(self.window)], text=True)
+        self.x, self.y = (int(v) for v in re.findall(r'Absolute.*?(-?\d+)\n', info))
+        self.w = int(re.search(r'Width: (\d+)', info)[1])
+        self.h = int(re.search(r'Height: (\d+)', info)[1])
+
+    def lines(self):
+        return open(self.log, 'rb').read().decode('utf-8', 'replace')
+
+    def wait(self, pattern, seconds=15):
+        """The next line matching `pattern` since the last wait."""
+        end = time.time() + seconds
+        while True:
+            body = self.lines()
+            found = re.compile(pattern, re.M).search(body, self.seen)
+            if found:
+                self.seen = found.end()
+                return found
+            assert time.time() < end, f'timed out waiting for {pattern!r}:\n{body[-3000:]}'
+            assert self.proc.poll() is None, f'Files died waiting for {pattern!r}:\n{body[-3000:]}'
+            time.sleep(0.01)
+
+    def move(self, px, py):
+        xt.XTestFakeMotionEvent(display, -1, self.x + px, self.y + py, 0)
+
+    def click(self, px, py, button=1):
+        self.move(px, py)
+        xt.XTestFakeButtonEvent(display, button, 1, 0)
+        xt.XTestFakeButtonEvent(display, button, 0, 0)
+        x.XSync(display, 0)
+        time.sleep(0.15)
+
+    def shot(self, name):
+        if shots:
+            time.sleep(0.4)
+            subprocess.run(['import', '-window', str(self.window), f'{shots}/{name}.png'], check=True)
+
+    def goto(self, path):
+        key('ctrl+l')
+        text(path)
+        key('Return')
+        self.wait(rf'at {re.escape(path)}: \d+ entries')
+
+    def select(self, name):
+        """Filter to the name, which selects it, then leave the filter."""
+        text(name)
+        key('Escape')
+
+    def job(self, *keys):
+        for k in keys:
+            key(k)
+        self.wait(r'done \d+')
+
+    def ticks(self):
+        total = 0
+        for task in os.listdir(f'/proc/{self.proc.pid}/task'):
+            fields = open(f'/proc/{self.proc.pid}/task/{task}/stat').read().rsplit(')', 1)[1].split()
+            total += int(fields[11]) + int(fields[12])
+        return total
+
+    def close(self):
+        self.proc.send_signal(signal.SIGTERM)
+        try:
+            status = self.proc.wait(20)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            raise AssertionError('Files did not close')
+        assert status == 0, f'Files exited with {status}:\n{self.lines()[-3000:]}'
+
+def put(path, data=b'x', mode=None):
+    with open(path, 'wb') as f:
+        f.write(data)
+    if mode is not None:
+        os.chmod(path, mode)
+
+def get(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+def parts(under):
+    return [os.path.join(d, n) for d, ds, fs in os.walk(under) for n in ds + fs if n.startswith('.vampire-part')]
+
+def until(what, check, seconds=10):
+    end = time.time() + seconds
+    while not check():
+        assert time.time() < end, 'timed out waiting for ' + what
+        time.sleep(0.01)
+
+def passed(what):
+    print('PASS:', what, flush=True)
+
+for d in [home, tmp + '/run', tmp + '/etc', tmp + '/bin', work, work + '/src', work + '/dst',
+          work + '/outside', home + '/.config', home + '/.config/vampire', home + '/Documents']:
+    os.makedirs(d, exist_ok=True)
+os.chmod(tmp + '/run', 0o700)
+put(home + '/.config/user-dirs.dirs', b'XDG_DOCUMENTS_DIR="$HOME/Documents"\nXDG_MUSIC_DIR="$HOME"\n')
+put(home + '/.config/vampire/vampire.toml', f'[apps]\nterminal = "{tmp}/bin/fake-term"\n'.encode())
+# Stand-ins that write down what they were asked to do.
+put(tmp + '/bin/gio', f'#!/bin/sh\nprintf "%s\\0" "$@" >>{tmp}/opened\n'.encode(), 0o755)
+put(tmp + '/bin/fake-term', f'#!/bin/sh\npwd -P >{tmp}/terminal\n'.encode(), 0o755)
+
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(('XDG_', 'WAYLAND', 'DBUS', 'GTK', 'QT_', 'IBUS'))}
+ENV.update(HOME=home, XDG_RUNTIME_DIR=tmp + '/run', XDG_CONFIG_DIRS=tmp + '/etc', PATH=tmp + '/bin:' + os.environ['PATH'],
+           SDL_VIDEO_DRIVER='x11', LC_ALL='C.UTF-8', VAMPIRE_FILES_TRACE='1', VAMPIRE_FILES_MOUNTS=tmp + '/mounts')
+
+def items():
+    # ---- copy a tree with links and odd names, then paste it elsewhere ----
+    tree = work + '/src/tree'
+    os.makedirs(tree + '/sub')
+    odd = os.fsencode(tree) + b'/bad\xff\xfename'
+    put(tree + '/-rf', b'dash')
+    put(tree + '/two\nlines', b'newline')
+    put(odd, b'raw')
+    put(tree + '/sub/run', b'#!/bin/sh\n', 0o750)
+    os.utime(tree + '/sub/run', ns=(1_000_000_000_123_456_789, 1_111_111_111_123_456_789))
+    put(work + '/outside/keep', b'outside')
+    os.symlink('../../outside', tree + '/away')
+    os.symlink('/does/not/exist', tree + '/nowhere')
+    os.chmod(tree + '/sub', 0o555)
+
+    app = Files(work)
+    app.shot('folder')
+    app.goto(work + '/src')
+    app.select('tree')
+    key('ctrl+c')
+    app.goto(work + '/dst')
+    app.job('ctrl+v')
+    copy = work + '/dst/tree'
+    assert sorted(os.listdir(os.fsencode(copy))) == sorted(os.listdir(os.fsencode(tree)))
+    assert get(copy + '/-rf') == b'dash' and get(copy + '/two\nlines') == b'newline'
+    assert get(os.fsencode(copy) + b'/bad\xff\xfename') == b'raw'
+    assert os.readlink(copy + '/away') == '../../outside' and os.readlink(copy + '/nowhere') == '/does/not/exist'
+    assert stat.S_IMODE(os.stat(copy + '/sub/run').st_mode) == 0o750
+    assert os.stat(copy + '/sub/run').st_mtime_ns == 1_111_111_111_123_456_789
+    assert stat.S_IMODE(os.stat(copy + '/sub').st_mode) == 0o555
+    assert os.listdir(work + '/outside') == ['keep'] and not parts(work)
+    passed('a copy keeps links, odd names, modes and times')
+
+    # ---- cut and paste ----
+    put(work + '/src/moved.txt', b'moving')
+    key('alt+Left')
+    app.wait(rf'at {re.escape(work)}/src: ')
+    app.select('moved')
+    key('ctrl+x')
+    app.goto(work + '/dst')
+    app.job('ctrl+v')
+    assert get(work + '/dst/moved.txt') == b'moving' and not os.path.exists(work + '/src/moved.txt')
+    passed('cut and paste moves the item')
+
+    # ---- conflicts ----
+    put(work + '/src/moved.txt', b'newer')
+    app.goto(work + '/src')
+    app.select('moved')
+    key('ctrl+c')
+    app.goto(work + '/dst')
+    key('ctrl+v')
+    app.wait('ask conflict')
+    time.sleep(0.3)
+    app.shot('conflict')
+    app.job('Return')  # Skip has the keyboard
+    assert get(work + '/dst/moved.txt') == b'moving'
+    key('ctrl+v')
+    app.wait('ask conflict')
+    time.sleep(0.3)
+    app.job('shift+Tab', 'Return')  # Keep both
+    assert get(work + '/dst/moved.txt') == b'moving' and get(work + '/dst/moved (2).txt') == b'newer'
+    key('ctrl+v')
+    app.wait('ask conflict')
+    time.sleep(0.3)
+    app.job('shift+Tab', 'shift+Tab', 'Return')  # Replace
+    assert get(work + '/dst/moved.txt') == b'newer' and not parts(work)
+    passed('a conflict can be skipped, kept beside or replaced')
+
+    # ---- duplicate, rename, new folder and new file ----
+    app.select('moved.txt')
+    app.job('ctrl+d')
+    assert get(work + '/dst/moved (copy).txt') == b'newer'
+    app.select('moved (copy)')
+    key('F2')
+    app.wait('ask name')
+    time.sleep(0.2)
+    text('renamed')
+    app.shot('rename')
+    key('Return')
+    until('the rename', lambda: os.path.exists(work + '/dst/renamed.txt'))
+    assert not os.path.exists(work + '/dst/moved (copy).txt')
+    key('ctrl+shift+n')
+    app.wait('ask name')
+    time.sleep(0.2)
+    text('-made here')
+    key('Return')
+    until('the folder', lambda: os.path.isdir(work + '/dst/-made here'))
+    key('ctrl+n')
+    app.wait('ask name')
+    time.sleep(0.2)
+    key('Return')
+    until('the file', lambda: os.path.isfile(work + '/dst/New file'))
+    # Renaming onto another name changes neither.
+    app.select('renamed')
+    key('F2')
+    app.wait('ask name')
+    time.sleep(0.2)
+    key('ctrl+a')
+    text('moved.txt')
+    key('Return')
+    time.sleep(0.4)
+    assert get(work + '/dst/renamed.txt') == b'newer' and get(work + '/dst/moved.txt') == b'newer'
+    key('Escape')
+    time.sleep(0.2)
+    passed('duplicate, rename, new folder and new file')
+
+    # ---- open and terminal ----
+    app.goto(work + '/src/tree')
+    app.select('two')
+    key('Return')
+    until('the opener', lambda: os.path.exists(tmp + '/opened') and get(tmp + '/opened').endswith(b'\0'))
+    assert get(tmp + '/opened') == b'open\0' + os.fsencode(tree) + b'/two\nlines\0'
+    key('F4')
+    until('the terminal', lambda: os.path.exists(tmp + '/terminal') and get(tmp + '/terminal').endswith(b'\n'))
+    assert get(tmp + '/terminal') == os.fsencode(os.path.realpath(tree)) + b'\n'
+    passed('files open with their exact name, and a terminal opens in the folder')
+
+    # ---- trash and restore ----
+    data = home + '/.local/share/Trash'
+    victim = work + '/dst/renamed.txt'
+    app.goto(work + '/dst')
+    app.select('renamed')
+    app.job('Delete')
+    assert not os.path.exists(victim)
+    assert get(data + '/files/renamed.txt') == b'newer'
+    info = get(data + '/info/renamed.txt.trashinfo').decode()
+    assert info.startswith(f'[Trash Info]\nPath={victim}\nDeletionDate=2'), info
+    # A name that is not text goes to the trash exactly.
+    app.goto(work + '/dst/tree')
+    # A folder without write permission cannot change its parent, so it is reported and stays.
+    key('ctrl+a')
+    app.job('Delete')
+    app.wait('ask failures')
+    time.sleep(0.2)
+    key('Return')
+    time.sleep(0.2)
+    assert os.listdir(work + '/dst/tree') == ['sub']
+    assert b'bad\xff\xfename' in os.listdir(os.fsencode(data + '/files'))
+    assert os.listdir(work + '/outside') == ['keep'], 'trashing a link touched its target'
+    # Trash is the third place in the sidebar: Home, Documents, Trash.
+    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    app.wait(r'at trash: ')
+    app.shot('trash')
+    app.select('renamed')
+    app.job('Menu', 'Return')  # Restore
+    assert get(victim) == b'newer'
+    assert not os.path.exists(data + '/files/renamed.txt') and not os.path.exists(data + '/info/renamed.txt.trashinfo')
+    passed('trash follows the specification and restores')
+
+    # ---- permanent delete and empty trash ----
+    os.makedirs(work + '/dst/doomed')
+    os.symlink('../../outside', work + '/dst/doomed/link')
+    app.goto(work + '/dst')
+    app.select('doomed')
+    app.click(400, 63)  # a heading; the keys must still reach the list
+    key('shift+Delete')
+    app.wait('ask confirm')
+    time.sleep(0.3)
+    app.shot('confirm')
+    key('Return')  # Cancel has the keyboard
+    time.sleep(0.5)
+    assert os.path.isdir(work + '/dst/doomed')
+    key('shift+Delete')
+    app.wait('ask confirm')
+    time.sleep(0.3)
+    app.job('Tab', 'Return')
+    assert not os.path.lexists(work + '/dst/doomed')
+    assert os.listdir(work + '/outside') == ['keep'] and get(work + '/outside/keep') == b'outside'
+    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    app.wait(r'at trash: ')
+    assert os.listdir(data + '/files')
+    key('Menu')
+    time.sleep(0.2)
+    key('Return')  # Empty Trash
+    app.wait('ask confirm')
+    time.sleep(0.3)
+    app.job('Tab', 'Return')
+    assert os.listdir(data + '/files') == [] and os.listdir(data + '/info') == []
+    assert os.listdir(work + '/outside') == ['keep']
+    passed('permanent delete and Empty Trash ask first and never follow links')
+    app.close()
+
+def drives():
+    # ---- another drive: move there and back, and its own trash ----
+    app = Files(work)
+    drive = tmp + '/drive'
+    os.makedirs(work + '/src/travel/inner')
+    put(work + '/src/travel/inner/f', b'far', 0o640)
+    os.symlink('inner/f', work + '/src/travel/link')
+    app.goto(work + '/src')
+    app.select('travel')
+    key('ctrl+x')
+    app.goto(drive)
+    app.job('ctrl+v')
+    assert not os.path.lexists(work + '/src/travel')
+    assert get(drive + '/travel/inner/f') == b'far' and os.readlink(drive + '/travel/link') == 'inner/f'
+    assert stat.S_IMODE(os.stat(drive + '/travel/inner/f').st_mode) == 0o640 and not parts(drive)
+    app.select('travel')
+    app.job('Delete')
+    assert os.listdir(drive) == ['.Trash-1000']
+    record = get(drive + '/.Trash-1000/info/travel.trashinfo').decode()
+    assert '\nPath=travel\n' in record, record
+    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    app.wait(r'at trash: ')
+    app.select('travel')
+    app.job('Menu', 'Return')
+    assert get(drive + '/travel/inner/f') == b'far' and os.listdir(drive + '/.Trash-1000/files') == []
+    passed('moving between drives, and the trash of a drive')
+
+    # ---- a full drive, a read-only drive and a locked folder ----
+    big = work + '/src/big.bin'
+    put(big, os.urandom(3 * 1024 * 1024))
+    put(work + '/src/small.txt', b'small')
+    app.goto(work + '/src')
+    app.select('big.bin')
+    key('ctrl+x')
+    app.goto(tmp + '/full')
+    key('ctrl+v')
+    app.wait(r'failed \S*/big\.bin: the drive is full')
+    app.wait('ask failures')
+    time.sleep(0.3)
+    app.shot('failures')
+    key('Return')
+    time.sleep(0.2)
+    assert os.listdir(tmp + '/full') == [] and os.path.getsize(big) == 3 * 1024 * 1024
+    passed('a full drive is reported, and the original stays')
+
+    app.goto(work + '/src')
+    app.select('small')
+    key('ctrl+x')
+    app.goto(tmp + '/frozen')
+    key('ctrl+v')
+    app.wait(r'failed \S*/small\.txt: the drive is read-only')
+    app.wait('ask failures')
+    time.sleep(0.2)
+    key('Return')
+    time.sleep(0.2)
+    assert get(work + '/src/small.txt') == b'small'
+    os.makedirs(work + '/locked', mode=0o500)
+    app.goto(work + '/src')
+    app.select('small')
+    key('ctrl+c')
+    app.goto(work + '/locked')
+    key('ctrl+v')
+    app.wait(r'failed \S*/small\.txt: you do not have permission')
+    app.wait('ask failures')
+    time.sleep(0.2)
+    key('Return')
+    time.sleep(0.2)
+    assert os.listdir(work + '/locked') == []
+    passed('read-only places are reported, and nothing is lost')
+
+    # ---- cancel a large copy, then close the window during one ----
+    huge = work + '/src/huge'
+    os.makedirs(huge)
+    for n in range(3):
+        with open(f'{huge}/{n}', 'wb') as f:
+            f.truncate(700 * 1024 * 1024)
+    app.goto(work + '/src')
+    app.select('huge')
+    key('ctrl+c')
+    app.goto(work + '/dst')
+    key('ctrl+v')
+    until('the copy to start', lambda: parts(work + '/dst'), 10)
+    app.click(app.w - 48, app.h - 17)  # Cancel
+    app.wait(r'done \d+')
+    assert not os.path.exists(work + '/dst/huge') and not parts(work), os.listdir(work + '/dst')
+    assert sorted(os.listdir(huge)) == ['0', '1', '2']
+    passed('Cancel stops a copy and leaves no half of it')
+
+    key('ctrl+v')
+    until('the copy to start', lambda: parts(work + '/dst'), 10)
+    app.close()
+    assert not os.path.exists(work + '/dst/huge') and not parts(work)
+    passed('closing the window stops the copy and tidies up')
+
+def many():
+    # ---- many files: speed and idleness ----
+    crowd = work + '/many'
+    os.makedirs(crowd)
+    for n in range(50000):
+        os.close(os.open(f'{crowd}/file{n}.txt', os.O_CREAT, 0o644))
+    app = Files(crowd)
+    found = re.search(r'50000 entries in (\d+) ms', app.lines())
+    assert found, app.lines()
+    listing = int(found[1])
+    for _ in range(20):
+        key('Page_Down')
+    key('End')
+    key('Home')
+    for _ in range(20):
+        app.click(400, 300, 5)
+    app.click(500, 63)  # sort by size
+    app.click(500, 63)
+    app.shot('many')
+    time.sleep(0.5)
+    frames = sorted(int(v) for v in re.findall(r'frame (\d+) us, 50000 rows', app.lines()))
+    assert len(frames) > 20
+    before = app.ticks()
+    time.sleep(10)
+    idle = app.ticks() - before
+    print(f'50000 entries: listed in {listing} ms; frame median {frames[len(frames) // 2] / 1000:.1f} ms, '
+          f'slowest {frames[-1] / 1000:.1f} ms; idle CPU ticks in 10 s: {idle}', flush=True)
+    assert listing < 3000 and idle <= 2
+    # Another program changes the folder.
+    os.rename(crowd + '/file1.txt', crowd + '/renamed-elsewhere')
+    app.wait(r'at .*many: 50000 entries', 6)
+    app.close()
+    passed('50,000 files stay quick, idle costs nothing, outside changes appear')
+
+{'items': items, 'drives': drives, 'many': many}[os.environ['FILES_TEST_PART']]()
+PY

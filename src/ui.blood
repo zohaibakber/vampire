@@ -1,0 +1,588 @@
+namespace vampire
+
+// The toolkit behind Vampire's own apps. An app is a loop: `while u.next() { draw and react; u.end() }`.
+// Each pass draws the whole window and answers what was pressed on the way, so there is no widget tree
+// to keep in step with the app's state. A pass that changed something is followed by a quiet one.
+
+@derive(Copy, Eq, Show)
+enum Press { None, Click, Double, Menu }
+
+/// An open drop-down or context menu. It takes all input until it closes.
+struct Menu { id: u64, at: Rect, names: Vec<str>, choice: u64, first: u64, rows: u64 }
+
+priv const MENU_ROW: i32 = 32
+priv const MENU_ROWS: u64 = 12
+const LINE: i32 = 36
+
+struct Ui {
+    s: Look
+    paths: Vec<str>
+    w: i32 = 0
+    h: i32 = 0
+    /// The event of this pass, as Host.wait reports it. 0 when nothing happened.
+    kind: i32 = 0
+    key: i32 = 0
+    mods: i32 = 0
+    typed: str = ""
+    x: i32 = -1
+    y: i32 = -1
+    wheel: i32 = 0
+    /// The left button went down in this pass, and whether that was a double click.
+    pressed: bool = false
+    double: bool = false
+    menu_pressed: bool = false
+    held: bool = false
+    /// The widget with the keyboard and the one being dragged. 0 is neither.
+    focus: u64 = 0
+    drag: u64 = 0
+    caret: u64 = 0
+    anchor: u64 = 0
+    menu: Option<Menu> = .None
+    picked: u64 = 0
+    pick: u64 = 0
+    /// Milliseconds until the next pass even without input. -1 waits for as long as it takes.
+    wake: i32 = -1
+    /// Widgets drawn now ignore input. For what lies behind a dialog.
+    blocked: bool = false
+    priv order: Vec<u64> = []
+    priv again: bool = true
+    priv clip: Rect
+    priv pressed_at: u64 = 0
+    priv later: Option<(i32, Event)> = .None
+}
+
+
+/// Apps lay out in units that are pixels at the default font size. Only the functions here know the
+/// real ones. Edges are rounded, not sizes, so what touches in units touches on screen.
+fn Ui.screen(u: Ui, r: Rect) -> Rect {
+    let x = pixels(u.s.size, r.x)
+    let y = pixels(u.s.size, r.y)
+    let w = pixels(u.s.size, r.x + r.w) - x
+    let h = pixels(u.s.size, r.y + r.h) - y
+    Rect { x, y, w: if r.w > 0 { std.num.max(w, 1) } else { 0 }, h: if r.h > 0 { std.num.max(h, 1) } else { 0 } }
+}
+
+/// The unit that covers a pixel.
+fn units(size: i32, pixel: i32) -> i32 { (pixel * 28 + 13) / (size * 2) }
+
+/// Room a text takes, in units.
+fn Ui.width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.width(s) * 14 + u.s.size - 1) / u.s.size }
+
+/// Opens the window. Call `close` when `next` returns false.
+fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.sys.Fs, std.sys.Env } {
+    let _ = Host.hint(c"SDL_APP_ID", "$id\0")
+    let paths = config_paths()
+    let (loaded, _) = load_config(paths, SUPER)
+    let cfg = loaded.config.clone()
+    keyboard_environment(cfg)
+    if !Host.init(0x20) || !Host.fonts() { return .None }
+    Host.repeats(true)
+    let .Some(win) = Host.app_window("$title\0", w, h) else { return .None }
+    let _ = Host.minimum(win, 480, 320)
+    let .Some(r) = Host.renderer(win, .None) else { return .None }
+    let normal = default_size(win, r, false)
+    if !loaded.explicit_size { cfg.font_size = normal }
+    let .Some(engine) = Host.engine(r) else { return .None }
+    let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return .None }
+    let canvas = Canvas { size: cfg.font_size, r, font, engine, t: cfg.theme }
+    let s = Look { normal, canvas, stamp: config_stamp(paths), family: cfg.font.clone(), size: cfg.font_size, wallpaper: cfg.wallpaper.clone() }
+    .Some(Ui { s, paths, clip: Rect { x: 0, y: 0, w, h } })
+}
+
+/// Waits for something to happen and starts a pass. False when the window was closed.
+fn Ui.next(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
+    u.kind = 0
+    u.typed = ""
+    u.wheel = 0
+    u.pressed = false
+    u.double = false
+    u.menu_pressed = false
+    u.blocked = false
+    if u.again { u.again = false } else if !u.event() { return false }
+    let _ = Host.size(u.s.canvas.r, mut u.w, mut u.h)
+    u.w = units(u.s.size, u.w - 1) + 1
+    u.h = units(u.s.size, u.h - 1) + 1
+    u.order.clear()
+    u.unclip()
+    if u.kind == EXPOSED { u.menu = .None }
+    if u.menu is .Some(_) && u.kind != 0 { u.menu_input() }
+    let t = u.theme()
+    u.fill(Rect { x: 0, y: 0, w: u.w, h: u.h }, t.background)
+    true
+}
+
+priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
+    let e = Event {}
+    if u.later is .Some(kept) {
+        u.kind = kept.0
+        e = kept.1
+        u.later = .None
+    } else {
+        loop {
+            u.kind = Host.wait(u.wake, mut e)
+            if u.kind != 0 || u.wake >= 0 { break }
+        }
+        // Only the last of a run of movements matters.
+        while u.kind == MOTION {
+            let after = Event {}
+            let kind = Host.wait(0, mut after)
+            if kind == 0 { break }
+            if kind != MOTION {
+                u.later = .Some((kind, after))
+                break
+            }
+            e = after
+        }
+    }
+    match u.kind {
+        QUIT => return false,
+        KEY_DOWN | KEY_UP => {
+            u.mods = e.mods
+            let typed = if e.code > 0 { Host.typed(e.code.to_u32(), u.kind == KEY_DOWN).to_str() ?? "" } else { "" }
+            if u.kind == KEY_DOWN {
+                u.key = e.key
+                if e.mods & (CTRL | ALT | SUPER) == 0 { u.typed = typed }
+            }
+        },
+        BUTTON_DOWN | BUTTON_UP | MOTION => {
+            u.x = units(u.s.size, e.x)
+            u.y = units(u.s.size, e.y)
+            if u.kind == BUTTON_DOWN && e.code == 272 {
+                let now = Host.ticks()
+                u.pressed = true
+                u.double = now - u.pressed_at < 400
+                u.pressed_at = if u.double { 0 } else { now }
+                u.held = true
+            }
+            if u.kind == BUTTON_DOWN && e.code == 273 { u.menu_pressed = true }
+            if u.kind == BUTTON_UP && e.code == 272 { u.held = false }
+        },
+        WHEEL => u.wheel = e.y,
+        BLURRED => {
+            u.held = false
+            Host.forget_keys()
+        },
+        FOCUSED => u.restyle(),
+        LEFT => {
+            u.x = -1
+            u.y = -1
+        },
+        _ => {},
+    }
+    // Widgets drawn before the one that reacted show the change one pass later.
+    if u.kind != MOTION && u.kind != KEY_UP && u.kind != 0 { u.again = true }
+    true
+}
+
+/// Take on changed colours and fonts.
+fn Ui.restyle(mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
+    u.paths = config_paths()
+    let stamp = config_stamp(u.paths)
+    if stamp == u.s.stamp { return }
+    u.s.stamp = stamp
+    let (loaded, failed) = load_config(u.paths, SUPER)
+    if failed { return }
+    let cfg = loaded.config.clone()
+    if !loaded.explicit_size { cfg.font_size = u.s.normal }
+    u.menu = .None
+    cfg.wallpaper = u.s.wallpaper.clone() // apps do not draw it
+    let _ = u.s.dress(cfg)
+}
+
+/// Finish the pass: menus go on top, Tab moves the keyboard, and the window is shown.
+fn Ui.end(mut u: Ui) needs { Host } {
+    u.unclip()
+    if u.kind == KEY_DOWN && u.key == KEY_TAB && !u.order.is_empty() {
+        let n = u.order.len()
+        let step = if u.mods & SHIFT != 0 { n - 1 } else { 1 }
+        u.focus = match u.order.find_index({ id => id == u.focus }) {
+            .Some(i) => u.order[(i + step) % n],
+            .None => u.order[0],
+        }
+        u.caret = std.u64.MAX
+        u.anchor = 0
+    }
+    if !u.held { u.drag = 0 }
+    u.picked = 0
+    u.draw_menu()
+    // The quiet pass that follows a change replaces this one before anyone could see it.
+    if u.kind == 0 || !u.again { let _ = Host.present(u.s.canvas.r) }
+}
+
+fn Ui.close(mut u: Ui) needs { Host } {
+    Host.close_font(u.s.canvas.font)
+    Host.destroy_engine(u.s.canvas.engine)
+    Host.destroy_renderer(u.s.canvas.r)
+    Host.quit_fonts()
+    Host.quit()
+}
+
+fn Ui.theme(u: Ui) -> Theme { u.s.canvas.t }
+
+/// Ask for another pass at once, for a change that no widget made.
+fn Ui.refresh(mut u: Ui) { u.again = true }
+
+/// A key pressed in this pass that no text field wants.
+fn Ui.shortcut(u: Ui, mods: i32, key: i32) -> bool { u.kind == KEY_DOWN && !u.blocked && u.mods == mods && u.key == key }
+
+fn Ui.over(u: Ui, r: Rect) -> bool {
+    !u.blocked && u.menu is .None && r.contains(u.x, u.y) && u.clip.contains(u.x, u.y)
+}
+
+/// Draw and react only inside r until `unclip`.
+fn Ui.clip(mut u: Ui, r: Rect) needs { Host } {
+    u.clip = r
+    let b = u.screen(r)
+    let _ = Host.clip(u.s.canvas.r, ClipRect { x: b.x, y: b.y, w: b.w, h: b.h })
+}
+
+fn Ui.unclip(mut u: Ui) needs { Host } {
+    let all = Rect { x: 0, y: 0, w: u.w, h: u.h }
+    u.clip(all)
+}
+
+fn Ui.fill(u: Ui, r: Rect, rgb: u32) needs { Host } { u.s.canvas.box(u.screen(r), rgb) }
+
+/// One line of text, centred on the height of r and shortened to its width.
+fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
+    let b = u.screen(r)
+    u.s.canvas.label_in(b.x, u.baseline(b), b.w, rgb, s)
+}
+
+fn Ui.text_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
+    let b = u.screen(r)
+    u.s.canvas.label_right(b.x + b.w, u.baseline(b), rgb, s)
+}
+
+priv fn Ui.baseline(u: Ui, b: Rect) -> i32 { b.y + (b.h - pixels(u.s.size, 20)) / 2 }
+
+/// Registers a widget that can take the keyboard. True when it has it.
+fn Ui.reach(mut u: Ui, id: u64, r: Rect) -> bool {
+    if u.blocked { return false }
+    u.order.push(id)
+    if u.pressed && u.over(r) { u.focus = id }
+    u.focus == id
+}
+
+fn Ui.outline(u: Ui, r: Rect, rgb: u32) needs { Host } {
+    let c = u.s.canvas
+    let b = u.screen(r)
+    let line = pixels(u.s.size, 1)
+    c.box(Rect { h: line, ..b }, rgb)
+    c.box(Rect { y: b.y + b.h - line, h: line, ..b }, rgb)
+    c.box(Rect { w: line, ..b }, rgb)
+    c.box(Rect { x: b.x + b.w - line, w: line, ..b }, rgb)
+}
+
+fn Ui.activated(u: Ui, focused: bool, r: Rect) -> bool {
+    (u.pressed && u.over(r)) || (focused && u.menu is .None && u.kind == KEY_DOWN && (u.key == KEY_RETURN || u.key == KEY_SPACE))
+}
+
+fn Ui.button(mut u: Ui, id: u64, r: Rect, label: str, strong: bool) -> bool needs { Host } {
+    let t = u.theme()
+    let focused = u.reach(id, r)
+    let over = u.over(r)
+    u.fill(r, if strong { t.tint(if over { 150 } else { 110 }) } else if over { t.line } else { t.raised })
+    if focused { u.outline(r, t.accent) }
+    let b = u.screen(r)
+    u.s.canvas.label_mid(b.x + b.w / 2, u.baseline(b), t.text, label)
+    u.activated(focused, r)
+}
+
+/// A switch. True when it was flipped in this pass.
+fn Ui.toggle(mut u: Ui, id: u64, r: Rect, mut on: bool) -> bool needs { Host } {
+    let t = u.theme()
+    let b = Rect { x: r.x, y: r.y + (r.h - 22) / 2, w: 42, h: 22 }
+    let focused = u.reach(id, b)
+    let flipped = u.activated(focused, b)
+    if flipped { on = !on }
+    u.fill(b, if on { t.accent } else { t.line })
+    if focused { u.outline(inset(b, -2), t.accent) }
+    u.fill(Rect { x: if on { b.x + 23 } else { b.x + 3 }, y: b.y + 3, w: 16, h: 16 }, if on { t.background } else { t.muted })
+    flipped
+}
+
+/// A number from lo to hi, dragged or stepped with the arrow keys. True when it changed.
+fn Ui.slider(mut u: Ui, id: u64, r: Rect, mut value: i32, lo: i32, hi: i32, step: i32) -> bool needs { Host } {
+    let t = u.theme()
+    let track = Rect { x: r.x + 8, y: r.y + r.h / 2 - 2, w: r.w - 16, h: 4 }
+    let focused = u.reach(id, r)
+    if u.pressed && u.over(r) { u.drag = id }
+    let next = value
+    if u.drag == id && track.w > 0 {
+        let raw = lo + ((u.x - track.x) * (hi - lo) + track.w / 2) / track.w
+        next = lo + (raw - lo + step / 2) / step * step
+    }
+    if focused && u.menu is .None && u.kind == KEY_DOWN {
+        if u.key == KEY_ARROW_LEFT { next -= step }
+        if u.key == KEY_ARROW_RIGHT { next += step }
+    }
+    next = std.num.clamp(next, lo, hi)
+    let changed = next != value
+    value = next
+    let at = if hi > lo { track.w * (value - lo) / (hi - lo) } else { 0 }
+    u.fill(track, t.line)
+    u.fill(Rect { w: at, ..track }, t.accent)
+    u.fill(Rect { x: track.x + at - 6, y: r.y + r.h / 2 - 8, w: 12, h: 16 }, if focused { t.text } else { t.accent })
+    changed
+}
+
+/// A drop-down. The index chosen in this pass, if any.
+fn Ui.choice(mut u: Ui, id: u64, r: Rect, names: Vec<str>, current: u64) -> Option<u64> needs { Host } {
+    let t = u.theme()
+    let focused = u.reach(id, r)
+    u.fill(r, if u.over(r) { t.line } else { t.raised })
+    if focused { u.outline(r, t.accent) }
+    let label = if current < names.len() { names[current].clone() } else { "" }
+    u.text(Rect { x: r.x + 12, w: r.w - 40, ..r }, t.text, label)
+    u.text_right(Rect { w: r.w - 12, ..r }, t.muted, "▾")
+    if u.activated(focused, r) && !names.is_empty() { u.show_menu(id, Rect { y: r.y + r.h, ..r }, names, current) }
+    u.chosen(id)
+}
+
+/// Opens a menu with its corner at the top left of `at`. `chosen` tells what was picked, one pass later.
+fn Ui.show_menu(mut u: Ui, id: u64, at: Rect, names: Vec<str>, choice: u64) needs { Host } {
+    let wide = at.w
+    for name in names { wide = std.num.max(wide, u.width(name) + 32) }
+    wide = std.num.min(wide, u.w)
+    // A short window shows fewer rows and scrolls.
+    let fit = std.num.max(1, (u.h - 8) / MENU_ROW).to_u64()
+    let rows = std.num.min(std.num.min(names.len(), MENU_ROWS), fit)
+    let tall = rows.to_i32() * MENU_ROW + 8
+    let x = std.num.max(0, std.num.min(at.x, u.w - wide))
+    let y = std.num.max(0, if at.y + tall > u.h { std.num.min(at.y, u.h) - tall } else { at.y })
+    let first = if choice < rows { 0 } else { std.num.min(choice, names.len() - 1) + 1 - rows }
+    u.menu = .Some(Menu { id, at: Rect { x, y, w: wide, h: tall }, names: names.clone(), choice, first, rows })
+}
+
+fn Ui.chosen(u: Ui, id: u64) -> Option<u64> { if u.picked == id && id != 0 { .Some(u.pick) } else { .None } }
+
+priv fn Ui.menu_row(u: Ui, m: Menu, i: u64) -> Rect {
+    Rect { x: m.at.x + 4, y: m.at.y + 4 + i.to_i32() * MENU_ROW, w: m.at.w - 8, h: MENU_ROW }
+}
+
+/// The menu eats the event, so nothing underneath reacts to it.
+priv fn Ui.menu_input(mut u: Ui) {
+    let .Some(m) = std.mem.take(mut u.menu) else { return }
+    let n = m.names.len()
+    let rows = m.rows
+    let open = true
+    let pick = std.u64.MAX
+    if u.kind == KEY_DOWN {
+        match u.key {
+            KEY_ESCAPE => open = false,
+            KEY_RETURN | KEY_SPACE => if m.choice < n { pick = m.choice },
+            KEY_ARROW_DOWN => m.choice = if m.choice + 1 < n { m.choice + 1 } else { 0 },
+            KEY_ARROW_UP => m.choice = if m.choice > 0 && m.choice < n { m.choice - 1 } else { n - 1 },
+            _ => {},
+        }
+        if m.choice < n {
+            if m.choice < m.first { m.first = m.choice }
+            if m.choice >= m.first + rows { m.first = m.choice + 1 - rows }
+        }
+    }
+    if u.wheel > 0 { m.first = std.num.min(m.first + 1, n - rows) }
+    if u.wheel < 0 && m.first > 0 { m.first -= 1 }
+    for i in 0..rows {
+        if (u.kind == MOTION || u.pressed) && u.menu_row(m, i).contains(u.x, u.y) {
+            m.choice = m.first + i
+            if u.pressed { pick = m.choice }
+        }
+    }
+    if (u.pressed || u.menu_pressed) && !m.at.contains(u.x, u.y) { open = false }
+    if pick < n {
+        u.picked = m.id
+        u.pick = pick
+        open = false
+    }
+    if open { u.menu = .Some(m) }
+    u.again = true
+    u.kind = 0
+    u.typed = ""
+    u.wheel = 0
+    u.pressed = false
+    u.double = false
+    u.menu_pressed = false
+}
+
+priv fn Ui.draw_menu(u: Ui) needs { Host } {
+    let .Some(m) = u.menu else { return }
+    let t = u.theme()
+    u.fill(inset(m.at, -1), t.tint(92))
+    u.fill(m.at, t.surface)
+    let rows = m.rows
+    for i in 0..rows {
+        let r = u.menu_row(m, i)
+        if m.first + i == m.choice { u.fill(r, t.tint(60)) }
+        u.text(Rect { x: r.x + 10, w: r.w - 20, ..r }, t.text, m.names[m.first + i])
+    }
+    if m.names.len() > rows {
+        let tall = m.at.h * rows.to_i32() / m.names.len().to_i32()
+        let y = m.at.y + m.at.h * m.first.to_i32() / m.names.len().to_i32()
+        u.fill(Rect { x: m.at.x + m.at.w - 3, y, w: 3, h: tall }, t.accent)
+    }
+}
+
+/// A row of a list: draws its background and reports the press.
+fn Ui.item(u: Ui, r: Rect, chosen: bool) -> Press needs { Host } {
+    let t = u.theme()
+    let over = u.over(r)
+    if chosen { u.fill(r, t.tint(60)) } else if over { u.fill(r, t.raised) }
+    if !over { return .None }
+    if u.menu_pressed { return .Menu }
+    if !u.pressed { return .None }
+    if u.double { .Double } else { .Click }
+}
+
+/// Scrolls `at` over content `total` pixels high and draws the bar in the last 10 pixels of area.
+fn Ui.scroll(mut u: Ui, id: u64, area: Rect, total: i32, mut at: i32) needs { Host } {
+    let t = u.theme()
+    let most = std.num.max(0, total - area.h)
+    if u.over(area) { at += u.wheel * LINE * 3 }
+    if most > 0 {
+        let bar = Rect { x: area.x + area.w - 10, w: 10, ..area }
+        let thumb = std.num.min(area.h, std.num.max(24, (area.h.to_i64() * area.h.to_i64() / total.to_i64()).to_i32()))
+        let room = std.num.max(1, area.h - thumb)
+        if u.pressed && u.over(bar) { u.drag = id }
+        if u.drag == id { at = ((u.y - area.y - thumb / 2).to_i64() * most.to_i64() / room.to_i64()).to_i32() }
+        at = std.num.clamp(at, 0, most)
+        let y = area.y + (room.to_i64() * at.to_i64() / most.to_i64()).to_i32()
+        u.fill(Rect { x: bar.x + 4, y, w: 4, h: thumb }, if u.drag == id { t.accent } else { t.line })
+    } else { at = 0 }
+}
+
+/// A one-line text field. True when the text changed. Enter and Escape are left to the app.
+fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
+    let t = u.theme()
+    let had = u.focus == id
+    let focused = u.reach(id, r)
+    if focused && !had {
+        u.caret = text.len()
+        // Arriving by keyboard selects everything, arriving by mouse nothing.
+        u.anchor = if u.pressed { u.caret } else { 0 }
+    }
+    u.caret = if focused { text.floor_char_boundary(std.num.min(u.caret, text.len())) } else { u.caret }
+    u.anchor = if focused { text.floor_char_boundary(std.num.min(u.anchor, text.len())) } else { u.anchor }
+    let changed = focused && u.menu is .None && u.kind == KEY_DOWN && u.edit(mut text)
+    u.fill(r, t.background)
+    u.outline(r, if focused { t.accent } else { t.line })
+    let room = Rect { x: r.x + 11, y: r.y + 1, w: r.w - 22, h: r.h - 2 }
+    if text.is_empty() && !focused {
+        u.text(room, t.muted, empty)
+        return changed
+    }
+    if !focused {
+        u.text(room, t.text, text)
+        return changed
+    }
+    // Text is measured in pixels, so the rest is too.
+    let c = u.s.canvas
+    let box = u.screen(room)
+    let pointer = pixels(u.s.size, u.x)
+    // Slide the text so the caret stays inside.
+    let left = box.x - std.num.max(0, c.width_to(text, u.caret) - box.w + 2)
+    if u.pressed && u.over(r) && had {
+        u.caret = c.caret_at(text, pointer - left)
+        u.anchor = u.caret
+    } else if u.drag == id { u.caret = c.caret_at(text, pointer - left) }
+    if u.pressed && u.over(r) { u.drag = id }
+    let outer = u.clip
+    u.clip(room)
+    let from = std.num.min(u.caret, u.anchor)
+    let to = std.num.max(u.caret, u.anchor)
+    let gap = c.px(5)
+    if from != to {
+        let x = c.width_to(text, from)
+        c.box(Rect { x: left + x, y: box.y + gap, w: c.width_to(text, to) - x, h: box.h - gap * 2 }, t.tint(120))
+    }
+    c.label(left, u.baseline(box), t.text, text)
+    c.box(Rect { x: left + c.width_to(text, u.caret), y: box.y + c.px(7), w: c.px(1), h: box.h - c.px(14) }, t.accent)
+    u.clip(outer)
+    changed
+}
+
+/// Applies the pressed key to text around the caret. True when the text changed.
+fn Ui.edit(mut u: Ui, mut text: str) -> bool needs { Host } {
+    let from = std.num.min(u.caret, u.anchor)
+    let to = std.num.max(u.caret, u.anchor)
+    let keep = u.mods & SHIFT != 0
+    let insert = u.typed.clone()
+    let control = u.mods & (CTRL | ALT | SUPER) == CTRL
+    match u.key {
+        'a' if control => {
+            u.anchor = 0
+            u.caret = text.len()
+            return false
+        },
+        'c' | 'x' if control => {
+            if from == to { return false }
+            let _ = Host.copy("${text[from..to]}\0")
+            if u.key == 'c' { return false }
+        },
+        'v' if control => {
+            for letter in (Host.paste().to_str() ?? "").chars() { if letter >= 32 { insert.push_char(letter) } }
+            if insert.is_empty() { return false }
+        },
+        KEY_ARROW_LEFT | KEY_ARROW_RIGHT | KEY_HOME | KEY_END => {
+            u.caret = match u.key {
+                KEY_ARROW_LEFT => if from != to && !keep { from } else { previous(text, u.caret) },
+                KEY_ARROW_RIGHT => if from != to && !keep { to } else { following(text, u.caret) },
+                KEY_HOME => 0,
+                _ => text.len(),
+            }
+            if !keep { u.anchor = u.caret }
+            return false
+        },
+        KEY_BACKSPACE if from == to => {
+            if from == 0 { return false }
+            from = previous(text, from)
+        },
+        KEY_DELETE if from == to => {
+            if to == text.len() { return false }
+            to = following(text, to)
+        },
+        KEY_BACKSPACE | KEY_DELETE => {},
+        _ => if insert.is_empty() { return false },
+    }
+    let next = text[0..from].clone()
+    next.push(insert)
+    u.caret = next.len()
+    u.anchor = u.caret
+    next.push(text[to..])
+    text = next
+    true
+}
+
+/// Width of the first `end` bytes.
+priv fn Canvas.width_to(c: Canvas, text: str, end: u64) -> i32 needs { Host } { c.width(text[0..end]) }
+
+/// How much of the text fits in x pixels: bytes, and the width they take.
+priv fn Canvas.fitting(c: Canvas, text: str, x: i32) -> (u64, i32) needs { Host } {
+    let used = 0i32
+    let fit = 0u64
+    if x <= 0 || text.is_empty() || !Host.measure(c.font, text, x, mut used, mut fit) { return (0, 0) }
+    (fit, used)
+}
+
+/// The character boundary nearest to x pixels into the text.
+fn Canvas.caret_at(c: Canvas, text: str, x: i32) -> u64 needs { Host } {
+    let fit = c.fitting(text, x)
+    let at = fit.0
+    let next = following(text, at)
+    if at >= text.len() { return at }
+    let after = c.width_to(text, next)
+    if (fit.1 + after) / 2 < x { next } else { at }
+}
+
+/// Draws a dialog box over the window. Set `blocked` while drawing what lies behind.
+fn Ui.dialog(mut u: Ui, w: i32, h: i32, title: str) -> Rect needs { Host } {
+    let t = u.theme()
+    u.blocked = false
+    let wide = std.num.min(w, u.w - 24)
+    let tall = std.num.min(h, u.h - 24)
+    let r = Rect { x: (u.w - wide) / 2, y: std.num.max(12, (u.h - tall) / 3), w: wide, h: tall }
+    u.fill(inset(r, -1), t.tint(92))
+    u.fill(r, t.surface)
+    u.text(Rect { x: r.x + 20, y: r.y + 14, w: r.w - 40, h: 28 }, t.text, title)
+    Rect { x: r.x + 20, y: r.y + 52, w: r.w - 40, h: tall - 72 }
+}

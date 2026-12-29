@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+export TERM=xterm-256color
+unset WAYLAND_SOCKET DISPLAY
+root=$(cd "$(dirname "$0")/.." && pwd)
+args=(--config=/dev/null --override=csd.preferred=none --override=colors-dark.background=17141e --override=colors-dark.foreground=f6eef0 --term=xterm-256color --override=main.pad=12x10 --override=main.font=monospace:size=11)
+if command -v foot >/dev/null; then exec foot "${args[@]}" "$@"; fi
+exec /usr/lib/ld-linux-x86-64.so.2 --library-path "$root/.runtime/usr/lib" "$root/.runtime/usr/bin/foot" "${args[@]}" "$@"

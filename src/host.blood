@@ -1,0 +1,225 @@
+namespace vampire
+
+@repr(transparent) @derive(Copy) struct Window { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Renderer { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Font { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Engine { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct EventLoop { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Text { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Surface { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Texture { priv raw: u64 }
+@repr(C) @derive(Copy) struct BoxF { x: f32, y: f32, w: f32, h: f32 }
+
+@repr(C) @derive(Copy) struct ClipRect { x: i32, y: i32, w: i32, h: i32 }
+
+@repr(C) @derive(Copy)
+struct Event {
+    key: i32 = 0, code: i32 = 0, x: i32 = 0, y: i32 = 0
+    /// SHIFT, CTRL, ALT and SUPER bits.
+    mods: i32 = 0
+}
+
+extern service Host {
+    fn display_scale(win: Window) -> f32 = "SDL_GetWindowDisplayScale"
+    fn physical(win: Window, mut w: i32, mut h: i32) -> bool = "vp_physical"
+    fn init(flags: u32) -> bool = "SDL_Init"
+    fn quit() = "SDL_Quit"
+    fn error() -> std.ffi.CStr = "SDL_GetError"
+    fn window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> Option<Window> = "SDL_CreateWindow"
+    /// A resizable window for one of Vampire's own apps.
+    fn app_window(title: [u8], w: i32, h: i32) -> Option<Window> = "vp_app_window"
+    fn hint(name: std.ffi.CStr, value: [u8]) -> bool = "vp_hint"
+    /// Report held keys again and again, as apps want for typing.
+    fn repeats(on: bool) = "vp_repeats"
+    fn clip(r: Renderer, rect: ClipRect) -> bool = "SDL_SetRenderClipRect"
+    fn copy(text: [u8]) -> bool = "text_copy"
+    fn paste() -> std.ffi.CStr = "text_paste"
+    fn minimum(win: Window, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
+    fn destroy_window(win: Window) = "SDL_DestroyWindow"
+    fn renderer(win: Window, name: Option<std.ffi.CStr>) -> Option<Renderer> = "SDL_CreateRenderer"
+    fn destroy_renderer(r: Renderer) = "SDL_DestroyRenderer"
+    fn size(r: Renderer, mut w: i32, mut h: i32) -> bool = "SDL_GetRenderOutputSize"
+    fn color(r: Renderer, red: u8, green: u8, blue: u8, alpha: u8) -> bool = "SDL_SetRenderDrawColor"
+    /// 1 mixes colours by their alpha, 0 overwrites.
+    fn blend(r: Renderer, mode: u32) -> bool = "SDL_SetRenderDrawBlendMode"
+    fn fill(r: Renderer, rect: BoxF) -> bool = "SDL_RenderFillRect"
+    fn present(r: Renderer) -> bool = "vp_present"
+    fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
+
+    /// True when Vampire drives the display itself, not a window in another desktop.
+    fn standalone() -> bool = "vp_standalone"
+    /// The last frame painted has reached the screen.
+    fn shown() -> bool = "vp_shown"
+    /// The lock frame is on screen, so the system may sleep.
+    fn sleep_ready() = "vp_sleep_ready"
+    fn watch(fd: i32) -> bool = "vp_watch"
+    fn minutes() -> i32 = "vp_minutes"
+    fn ticks() -> u64 = "SDL_GetTicks"
+    fn launch(cmd: [u8]) -> bool = "vp_launch"
+    fn failed() -> bool = "vp_child_failed"
+
+    fn environment(assignment: [u8]) -> bool = "text_environment"
+    /// Text a key types, with the user's layout and dead keys. Feed it every key.
+    fn typed(code: u32, down: bool) -> std.ffi.CStr = "text_key"
+    fn caps() -> bool = "text_caps"
+    fn forget_keys() = "text_reset"
+
+    fn load_picture(path: [u8]) -> Option<Surface> = "picture_open"
+    fn free_picture(s: Surface) = "SDL_DestroySurface"
+    fn texture(r: Renderer, s: Surface) -> Option<Texture> = "SDL_CreateTextureFromSurface"
+    /// Something to draw into: 0x16161804 is XRGB8888, access 2 a render target.
+    fn sheet(r: Renderer, format: u32, access: i32, w: i32, h: i32) -> Option<Texture> = "SDL_CreateTexture"
+    /// Where drawing goes. .None is the window itself.
+    fn target(r: Renderer) -> Option<Texture> = "SDL_GetRenderTarget"
+    fn onto(r: Renderer, t: Option<Texture>) -> bool = "SDL_SetRenderTarget"
+    fn texture_size(t: Texture, mut w: f32, mut h: f32) -> bool = "SDL_GetTextureSize"
+    fn draw_texture(r: Renderer, t: Texture, from: BoxF, to: BoxF) -> bool = "SDL_RenderTexture"
+    fn free_texture(t: Texture) = "SDL_DestroyTexture"
+
+    fn fonts() -> bool = "TTF_Init"
+    fn quit_fonts() = "TTF_Quit"
+    fn font(family: [u8], size: f32, fallbacks: bool) -> Option<Font> = "font_open"
+    fn font_families() -> std.ffi.CStr = "font_families"
+    fn free_font_families() = "font_families_free"
+    fn measure(f: Font, s: [u8], max: i32, mut w: i32, mut len: u64) -> bool = "TTF_MeasureString"
+    fn close_font(f: Font) = "font_close"
+    fn engine(r: Renderer) -> Option<Engine> = "TTF_CreateRendererTextEngine"
+    fn destroy_engine(e: Engine) = "TTF_DestroyRendererTextEngine"
+    fn text(e: Engine, f: Font, s: [u8]) -> Option<Text> = "TTF_CreateText"
+    fn ink(t: Text, r: u8, g: u8, b: u8, a: u8) -> bool = "TTF_SetTextColor"
+    fn draw(t: Text, x: f32, y: f32) -> bool = "TTF_DrawRendererText"
+    fn free_text(t: Text) = "TTF_DestroyText"
+}
+
+struct Canvas { size: i32 = 14, r: Renderer, font: Font, big: Option<Font> = .None, engine: Engine, t: Theme, wallpaper: Option<Texture> = .None }
+
+fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } {
+    if w <= 0 || h <= 0 { return }
+    let _ = Host.color(c.r, (rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255)
+    let _ = Host.fill(c.r, BoxF { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() })
+}
+
+fn Canvas.box(c: Canvas, r: Rect, rgb: u32) needs { Host } { c.fill(r.x, r.y, r.w, r.h, rgb) }
+
+fn Canvas.label(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } {
+    if s.is_empty() { return }
+    let .Some(t) = Host.text(c.engine, c.font, s) else { return }
+    defer Host.free_text(t)
+    let _ = Host.ink(t, (rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255)
+    let _ = Host.draw(t, x.to_f32(), y.to_f32())
+}
+
+fn Canvas.width(c: Canvas, s: [u8]) -> i32 needs { Host } {
+    let used = 0i32
+    let fit = 0u64
+    if s.is_empty() || !Host.measure(c.font, s, 0, mut used, mut fit) { 0 } else { used }
+}
+
+fn Canvas.label_right(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { c.label(x - c.width(s), y, rgb, s) }
+
+fn Canvas.label_mid(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { c.label(x - c.width(s) / 2, y, rgb, s) }
+
+/// Keep the end in view, as a text field does while typing.
+fn Canvas.label_tail(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host } {
+    let over = c.width(s) - w
+    if over <= 0 {
+        c.label(x, y, rgb, s)
+        return
+    }
+    let used = 0i32
+    let fit = 0u64
+    let _ = Host.measure(c.font, s, over, mut used, mut fit)
+    c.label(x, y, rgb, s[following(s, fit)..].clone())
+}
+
+/// Shorten to fit w pixels.
+fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host } {
+    if w <= 0 { return }
+    let used = 0i32
+    let fit = 0u64
+    if s.is_empty() || !Host.measure(c.font, s, w, mut used, mut fit) || fit == s.len() {
+        c.label(x, y, rgb, s)
+        return
+    }
+    if w < c.px(24) || !Host.measure(c.font, s, w - c.px(12), mut used, mut fit) { return }
+    c.label(x, y, rgb, "${s[0..fit]}…")
+}
+
+extern service Wayland {
+    fn start(r: Renderer) -> Option<std.ffi.CStr> = "vp_start"
+    fn stop() = "vp_stop"
+    fn fd() -> i32 = "vp_fd"
+    fn event_loop() -> EventLoop = "vp_event_loop"
+    fn repeat(rate: i32, delay: i32) = "seat_repeat"
+    fn dispatch() -> i32 = "vp_dispatch"
+    fn change(mut opened: bool) -> u64 = "vp_change"
+    fn activation() -> u64 = "vp_activation"
+    fn fullscreen(id: u64) -> bool = "vp_fullscreen"
+    fn close(id: u64) = "vp_close"
+    fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, active: bool) -> Option<std.ffi.CStr> = "vp_draw"
+    fn draw_popups() = "vp_draw_popups"
+    fn popup_pointer(x: i32, y: i32) -> bool = "vp_popup_pointer"
+    fn dismiss_popups() -> bool = "vp_dismiss_popups"
+    fn focus(id: u64) = "vp_focus"
+    fn pointer(id: u64, x: i32, y: i32) = "vp_pointer"
+    fn button(code: u32, down: bool) = "seat_button"
+    fn forget_keys() = "seat_forget"
+    fn axis(dx: i32, dy: i32) = "seat_axis"
+    fn key(code: u32, down: bool) = "seat_key"
+    fn presented() = "vp_presented"
+    fn prepare() = "vp_prepare"
+    fn draw_layers(above: bool) = "vp_draw_layers"
+    fn layer_pointer(x: i32, y: i32, above: bool) -> bool = "vp_layer_pointer"
+    fn layer_focused() -> bool = "vp_layer_focused"
+    fn exclusive(mut top: i32, mut right: i32, mut bottom: i32, mut left: i32) = "vp_exclusive"
+    fn dmabuf() -> bool = "vp_dmabuf"
+    /// Something on screen, a video perhaps, asks for the screen to stay on.
+    fn inhibited() -> bool = "vp_inhibited"
+}
+
+/// The system bus. Replies carry the caller's id. See native/bus.c.
+extern service Bus {
+    fn start(events: EventLoop) -> bool = "bus_start"
+    fn stop() = "bus_stop"
+    fn call(id: u32, fields: [u8]) -> bool = "bus_call"
+    fn watch(id: u32, rule: std.ffi.CStr) -> bool = "bus_watch"
+    fn next(mut id: u32, mut ok: bool) -> bool = "bus_next"
+    fn text() -> std.ffi.CStr = "bus_text"
+    fn answer(accept: bool, value: std.ffi.CStr) = "bus_answer"
+}
+
+/// Helper processes that would otherwise block the desktop. See native/job.c.
+extern service Jobs {
+    fn start(id: u32, argv: [u8], input: [u8]) -> bool = "job_start"
+    fn id() -> u32 = "job_id"
+    fn status() -> i32 = "job_status"
+    fn output() -> std.ffi.CStr = "job_output"
+}
+
+/// Commands from `vampire ctl`. See native/ctl.c.
+extern service Ctl {
+    fn start(events: EventLoop) -> bool = "ctl_start"
+    fn stop() = "ctl_stop"
+    fn next() -> std.ffi.CStr = "ctl_next"
+    fn send(line: [u8]) -> i32 = "ctl_send"
+}
+
+/// Password checks. Only helper processes call these. See native/auth.c.
+extern service Auth {
+    fn check(password: [u8]) -> i32 = "auth_check"
+    fn greetd(json: [u8]) -> std.ffi.CStr = "auth_greetd"
+}
+
+/// Asynchronous libpulse client on a threaded mainloop. See native/sound.c.
+extern service Sound {
+    fn start() -> bool = "sound_start"
+    fn stop() = "sound_stop"
+    fn connect() -> bool = "sound_connect"
+    fn refresh() = "sound_refresh"
+    fn next(mut kind: u32, mut index: u32, mut raw: u32, mut extra: u32, mut muted: bool) -> bool = "sound_next"
+    fn name() -> std.ffi.CStr = "sound_name"
+    fn label() -> std.ffi.CStr = "sound_label"
+    fn set_volume(is_input: bool, name: [u8], channels: u32, raw: u32) = "sound_set_volume"
+    fn set_mute(is_input: bool, name: [u8], muted: bool) = "sound_set_mute"
+    fn set_default(is_input: bool, name: [u8]) = "sound_set_default"
+}

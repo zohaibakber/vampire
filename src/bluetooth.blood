@@ -1,0 +1,537 @@
+namespace vampire
+
+const BT_SIG_PROPS: u32 = 200
+const BT_SIG_ADDED: u32 = 201
+const BT_SIG_REMOVED: u32 = 202
+const BT_SIG_OWNER: u32 = 203
+const BT_READ: u32 = 210
+const BT_REG_AGENT: u32 = 211
+const BT_DEF_AGENT: u32 = 212
+const BT_DISCOVER_START: u32 = 213
+const BT_DISCOVER_STOP: u32 = 214
+const BT_POWER: u32 = 215
+const BT_PAIR: u32 = 216
+const BT_TRUST: u32 = 217
+const BT_CONNECT: u32 = 218
+const BT_DISCONNECT: u32 = 219
+const BT_REMOVE: u32 = 220
+
+const BT_SERVICE: str = "org.bluez"
+const BT_ROOT_PATH: str = "/"
+const BT_MGR_PATH: str = "/org/bluez"
+const BT_AGENT_PATH: str = "/org/vampire/agent"
+const BT_AGENT_MGR_IFACE: str = "org.bluez.AgentManager1"
+const BT_ADAPTER_IFACE: str = "org.bluez.Adapter1"
+const BT_DEVICE_IFACE: str = "org.bluez.Device1"
+const BT_BATTERY_IFACE: str = "org.bluez.Battery1"
+
+struct BtAdapter {
+    path: str = ""
+    powered: bool = false
+    discovering: bool = false
+}
+
+struct BtDevice {
+    path: str
+    adapter: str
+    /// What to call it: its name, else its alias, else its address.
+    name: str
+    /// False when there is only the address to call it by. Such strangers are not listed.
+    named: bool
+    paired: bool
+    connected: bool
+    rssi: i64
+    battery: i32 = -1
+}
+
+@derive(Copy, Eq, Show)
+enum BtStep { Pairing, Trusting, Connecting }
+
+struct BtFlow {
+    path: str
+    step: BtStep
+}
+
+/// The question on screen. BlueZ waits for an answer unless it only wants a code shown.
+struct BtAsk {
+    prompt: Prompt
+    answer: bool = true
+}
+
+struct Bluetooth {
+    started: bool = false
+    opened: bool = false
+    service_present: bool = false
+    blocked: bool = false
+    power_busy: bool = false
+    discover_requested: bool = false
+    read: BusRead = BusRead {}
+    adapters: Vec<BtAdapter> = []
+    devices: Vec<BtDevice> = []
+    /// The devices under the switch in row order, rebuilt when the state changes.
+    listed: Vec<BtDevice> = []
+    flow: Option<BtFlow> = .None
+    asked: Option<BtAsk> = .None
+    error_msg: str = ""
+}
+
+fn Bluetooth.start(mut x: Bluetooth) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_start(mut ops)
+    x.run(move ops)
+}
+
+fn Bluetooth.step_start(mut x: Bluetooth, mut ops: Vec<BusOp>) {
+    x.started = true
+    ops.push(.Watch { id: BT_SIG_PROPS, rule: c"type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'" })
+    ops.push(.Watch { id: BT_SIG_ADDED, rule: c"type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'" })
+    ops.push(.Watch { id: BT_SIG_REMOVED, rule: c"type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'" })
+    ops.push(.Watch { id: BT_SIG_OWNER, rule: c"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'" })
+    x.register_agent(mut ops)
+    x.request_read(mut ops)
+}
+
+/// The panel came up: scan for devices, or ask again who is there.
+fn Bluetooth.open(mut x: Bluetooth) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_open(mut ops)
+    x.run(move ops)
+}
+
+fn Bluetooth.step_open(mut x: Bluetooth, mut ops: Vec<BusOp>) {
+    x.opened = true
+    if x.service_present && x.is_powered() {
+        x.start_discovery(mut ops)
+    } else if x.started && !x.read.busy {
+        x.request_read(mut ops)
+    }
+}
+
+fn Bluetooth.close(mut x: Bluetooth) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_close(mut ops)
+    x.run(move ops)
+}
+
+fn Bluetooth.step_close(mut x: Bluetooth, mut ops: Vec<BusOp>) {
+    x.opened = false
+    x.stop_discovery(mut ops)
+}
+
+fn Bluetooth.event(mut x: Bluetooth, id: u32, ok: bool, text: str) -> bool needs { Bus } {
+    let ops: Vec<BusOp> = []
+    let changed = x.step_event(id, ok, text, mut ops)
+    x.run(move ops)
+    changed
+}
+
+fn Bluetooth.step_event(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
+    let changed = x.apply(id, ok, text, mut ops)
+    if changed { x.listed = x.listable() }
+    changed
+}
+
+priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
+    match id {
+        // The pairing agent's calls arrive under id 0.
+        0 => x.on_agent(text),
+        BT_READ => {
+            let changed = x.on_read_reply(ok, text, mut ops)
+            if x.read.finish() { x.request_read(mut ops) }
+            changed
+        },
+        BT_SIG_PROPS | BT_SIG_ADDED | BT_SIG_REMOVED => {
+            x.request_read(mut ops)
+            false
+        },
+        BT_SIG_OWNER => x.on_owner_changed(text, mut ops),
+        BT_REG_AGENT => {
+            if ok || bt_already_exists(text) {
+                ops.push(.Call { id: BT_DEF_AGENT, fields: bus_fields([BT_SERVICE, BT_MGR_PATH, BT_AGENT_MGR_IFACE, "RequestDefaultAgent", "o", BT_AGENT_PATH]) })
+            }
+            false
+        },
+        BT_DISCOVER_START => {
+            if !ok { x.discover_requested = false }
+            false
+        },
+        BT_DISCOVER_STOP => {
+            x.discover_requested = false
+            false
+        },
+        BT_POWER => {
+            x.power_busy = false
+            let reason = std.text.lower(text)
+            if ok {
+                x.blocked = false
+            } else if reason.contains("rfkill") || reason.contains("rf-kill") {
+                x.blocked = true
+                x.error_msg = "Bluetooth is blocked by a switch"
+            } else {
+                x.error_msg = bus_error(text, "Bluetooth error")
+            }
+            x.request_read(mut ops)
+            true
+        },
+        BT_PAIR | BT_TRUST | BT_CONNECT | BT_DISCONNECT | BT_REMOVE => {
+            x.on_call_reply(id, ok, text, mut ops)
+            x.request_read(mut ops)
+            true
+        },
+        _ => false,
+    }
+}
+
+fn Bluetooth.rows(x: Bluetooth) -> Vec<Row> {
+    let out = [x.radio_row()]
+    for d in x.listed {
+        let joining: Option<BtStep> = if x.flow is .Some(f) && f.path == d.path { .Some(f.step) } else { .None }
+        let detail = match joining {
+            .Some(.Pairing) => "Pairing…",
+            .Some(_) => "Connecting…",
+            .None => if d.connected { "Connected" } else if d.paired { "Paired" } else { "" },
+        }
+        out.push(Row { title: d.name.clone(), detail, on: d.connected, busy: joining is .Some(_), level: d.battery })
+    }
+    out
+}
+
+fn Bluetooth.choose(mut x: Bluetooth, row: u64) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_choose(row, mut ops)
+    x.run(move ops)
+}
+
+fn Bluetooth.step_choose(mut x: Bluetooth, row: u64, mut ops: Vec<BusOp>) {
+    x.error_msg = ""
+    if row == 0 {
+        x.toggle_power(mut ops)
+        return
+    }
+    let .Some(d) = x.listed.get_cloned(row - 1) else { return }
+    if x.flow is .Some(f) && f.path == d.path { return }
+    if d.connected {
+        ops.push(.Call { id: BT_DISCONNECT, fields: bus_fields([BT_SERVICE, d.path, BT_DEVICE_IFACE, "Disconnect", ""]) })
+    } else {
+        x.send_step(d.path, if d.paired { .Connecting } else { .Pairing }, mut ops)
+    }
+}
+
+fn Bluetooth.forget(mut x: Bluetooth, row: u64) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_forget(row, mut ops)
+    x.run(move ops)
+}
+
+fn Bluetooth.step_forget(mut x: Bluetooth, row: u64, mut ops: Vec<BusOp>) {
+    x.error_msg = ""
+    if row == 0 { return }
+    let .Some(d) = x.listed.get_cloned(row - 1) else { return }
+    ops.push(.Call { id: BT_REMOVE, fields: bus_fields([BT_SERVICE, d.adapter, BT_ADAPTER_IFACE, "RemoveDevice", "o", d.path]) })
+}
+
+fn Bluetooth.prompt(x: Bluetooth) -> Option<Prompt> {
+    let .Some(ask) = x.asked else { return .None }
+    .Some(ask.prompt.clone())
+}
+
+fn Bluetooth.respond(mut x: Bluetooth, accept: bool, value: str) needs { Bus } {
+    let ops: Vec<BusOp> = []
+    x.step_respond(accept, value, mut ops)
+    x.run(move ops)
+}
+
+fn Bluetooth.step_respond(mut x: Bluetooth, accept: bool, value: str, mut ops: Vec<BusOp>) {
+    let .Some(ask) = std.mem.take(mut x.asked) else { return }
+    if !ask.answer { return }
+    ops.push(.Answer { accept, value: value.clone() })
+    if !accept { x.error_msg = "" }
+}
+
+fn Bluetooth.summary(x: Bluetooth) -> str {
+    if !x.service_present || x.adapters.is_empty() { return "" }
+    if x.blocked { return "Blocked" }
+    if !x.is_powered() { return "Off" }
+    let connected = [d.name.clone() for d in x.devices if d.connected]
+    match connected.len() {
+        0 => "On",
+        1 => connected[0].clone(),
+        n => "$n devices",
+    }
+}
+
+/// What went wrong since last asked.
+fn Bluetooth.take_error(mut x: Bluetooth) -> str {
+    std.mem.take(mut x.error_msg)
+}
+
+priv fn Bluetooth.run(mut x: Bluetooth, move ops: Vec<BusOp>) needs { Bus } {
+    for op in move ops {
+        if bus_send(move op) is .Some(id) { x.unsent(id) }
+    }
+}
+
+/// The bus would not take the call, so no reply will come.
+priv fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
+    match id {
+        BT_READ => x.read = BusRead {},
+        BT_DISCOVER_START => x.discover_requested = false,
+        BT_POWER => {
+            x.power_busy = false
+            x.error_msg = "Could not change Bluetooth state"
+        },
+        BT_PAIR => {
+            x.flow = .None
+            x.error_msg = "Could not pair device"
+        },
+        BT_CONNECT => {
+            x.flow = .None
+            x.error_msg = "Could not connect device"
+        },
+        BT_DISCONNECT => x.error_msg = "Could not disconnect device",
+        BT_REMOVE => x.error_msg = "Could not remove device",
+        _ => {},
+    }
+}
+
+/// The answer to a call about one device.
+priv fn Bluetooth.on_call_reply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) {
+    match id {
+        BT_PAIR if ok || bt_already_exists(text) => x.advance(.Trusting, mut ops),
+        // Trust only spares questions later, so connect whether or not it worked.
+        BT_TRUST => x.advance(.Connecting, mut ops),
+        _ => {
+            if id == BT_PAIR || id == BT_CONNECT { x.flow = .None }
+            if id == BT_PAIR { x.asked = .None }
+            if !ok { x.error_msg = bus_error(text, "Bluetooth error") }
+        },
+    }
+}
+
+priv fn Bluetooth.register_agent(x: Bluetooth, mut ops: Vec<BusOp>) {
+    ops.push(.Call { id: BT_REG_AGENT, fields: bus_fields([BT_SERVICE, BT_MGR_PATH, BT_AGENT_MGR_IFACE, "RegisterAgent", "os", BT_AGENT_PATH, "KeyboardDisplay"]) })
+}
+
+priv fn Bluetooth.request_read(mut x: Bluetooth, mut ops: Vec<BusOp>) {
+    if x.read.start() {
+        ops.push(.Call { id: BT_READ, fields: bus_fields([BT_SERVICE, BT_ROOT_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", ""]) })
+    }
+}
+
+priv fn Bluetooth.toggle_power(mut x: Bluetooth, mut ops: Vec<BusOp>) {
+    let .Some(a) = x.primary_adapter() else { return }
+    if !x.service_present || x.power_busy { return }
+    x.power_busy = true
+    let next = if a.powered { "false" } else { "true" }
+    ops.push(.Call { id: BT_POWER, fields: bus_fields([BT_SERVICE, a.path, "org.freedesktop.DBus.Properties", "Set", "ssv", BT_ADAPTER_IFACE, "Powered", "b", next]) })
+}
+
+priv fn Bluetooth.start_discovery(mut x: Bluetooth, mut ops: Vec<BusOp>) {
+    let .Some(a) = x.primary_adapter() else { return }
+    if !a.powered || a.discovering || x.discover_requested { return }
+    x.discover_requested = true
+    ops.push(.Call { id: BT_DISCOVER_START, fields: bus_fields([BT_SERVICE, a.path, BT_ADAPTER_IFACE, "StartDiscovery", ""]) })
+}
+
+priv fn Bluetooth.stop_discovery(mut x: Bluetooth, mut ops: Vec<BusOp>) {
+    let .Some(a) = x.primary_adapter() else { return }
+    if !a.discovering && !x.discover_requested { return }
+    x.discover_requested = false
+    ops.push(.Call { id: BT_DISCOVER_STOP, fields: bus_fields([BT_SERVICE, a.path, BT_ADAPTER_IFACE, "StopDiscovery", ""]) })
+}
+
+/// Sends one step of joining a device: pairing leads to trusting, then to connecting.
+priv fn Bluetooth.send_step(mut x: Bluetooth, path: str, step: BtStep, mut ops: Vec<BusOp>) {
+    x.flow = .Some(BtFlow { path: path.clone(), step })
+    match step {
+        .Pairing => ops.push(.Call { id: BT_PAIR, fields: bus_fields([BT_SERVICE, path.clone(), BT_DEVICE_IFACE, "Pair", ""]) }),
+        .Trusting => ops.push(.Call { id: BT_TRUST, fields: bus_fields([BT_SERVICE, path.clone(), "org.freedesktop.DBus.Properties", "Set", "ssv", BT_DEVICE_IFACE, "Trusted", "b", "true"]) }),
+        .Connecting => ops.push(.Call { id: BT_CONNECT, fields: bus_fields([BT_SERVICE, path.clone(), BT_DEVICE_IFACE, "Connect", ""]) }),
+    }
+}
+
+/// Moves the device being joined on. Nothing happens if it was given up meanwhile.
+priv fn Bluetooth.advance(mut x: Bluetooth, step: BtStep, mut ops: Vec<BusOp>) {
+    let .Some(f) = x.flow else { return }
+    let path = f.path.clone()
+    x.send_step(path, step, mut ops)
+}
+
+priv fn Bluetooth.on_agent(mut x: Bluetooth, text: str) -> bool {
+    let member = bus_header(text, "member")
+    if member == "Cancel" || member == "Release" {
+        x.asked = .None
+        return true
+    }
+    // Every other call names the device first.
+    let .Some(path) = bus_string(text, 0) else { return false }
+    let name = x.device_name(path)
+    let ask = match member {
+        "RequestConfirmation" => {
+            let .Some(code) = bus_number(text, 1) else { return false }
+            BtAsk { prompt: Prompt { title: "Pair $name?", detail: "Confirm passkey ${bt_passkey(code)}" } }
+        },
+        "RequestAuthorization" | "AuthorizeService" => BtAsk { prompt: Prompt { title: "Pair $name?", detail: "Allow this device to connect?" } },
+        "RequestPasskey" => BtAsk { prompt: Prompt { title: "Passkey for $name", detail: "Enter the 6-digit passkey", entry: true } },
+        "RequestPinCode" => BtAsk { prompt: Prompt { title: "PIN for $name", detail: "Enter the PIN code", entry: true, secret: true } },
+        "DisplayPasskey" => {
+            let .Some(code) = bus_number(text, 1) else { return false }
+            BtAsk { prompt: Prompt { title: "Enter passkey on $name", detail: bt_passkey(code) }, answer: false }
+        },
+        "DisplayPinCode" => {
+            let .Some(pin) = bus_string(text, 1) else { return false }
+            BtAsk { prompt: Prompt { title: "Enter PIN on $name", detail: pin }, answer: false }
+        },
+        _ => return false,
+    }
+    x.asked = .Some(ask)
+    true
+}
+
+priv fn Bluetooth.on_owner_changed(mut x: Bluetooth, text: str, mut ops: Vec<BusOp>) -> bool {
+    let .Some(owner) = bus_new_owner(text, BT_SERVICE) else { return false }
+    // Everything learnt from the previous owner is void.
+    x.adapters.clear()
+    x.devices.clear()
+    x.flow = .None
+    x.asked = .None
+    x.blocked = false
+    x.discover_requested = false
+    x.service_present = !owner.is_empty()
+    if x.service_present {
+        x.register_agent(mut ops)
+        x.request_read(mut ops)
+    } else {
+        x.power_busy = false
+        x.read = BusRead {}
+    }
+    true
+}
+
+priv fn Bluetooth.on_read_reply(mut x: Bluetooth, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
+    if !ok {
+        x.service_present = false
+        x.adapters.clear()
+        x.devices.clear()
+        return true
+    }
+    if (try x.read_objects(text)).is_err() { return false }
+    x.service_present = true
+    if x.is_powered() {
+        x.blocked = false
+        if x.opened { x.start_discovery(mut ops) }
+    }
+    true
+}
+
+/// Takes adapters and devices from a GetManagedObjects reply.
+priv fn Bluetooth.read_objects(mut x: Bluetooth, reply: str) fails { std.json.Bad } {
+    let adapters: Vec<BtAdapter> = []
+    let devices: Vec<BtDevice> = []
+    let objects = std.json.Cursor.new(reply).field("body")?.index(0)?
+
+    while objects.next_field()? is .Some(obj) {
+        let path = obj.key_str()?
+        let ifaces = obj.value
+        // A device and its battery are two interfaces of one object.
+        let device: Option<BtDevice> = .None
+        let battery = -1i32
+        while ifaces.next_field()? is .Some(ifc) {
+            if ifc.key_eq(BT_ADAPTER_IFACE) {
+                let props = ifc.value
+                adapters.push(BtAdapter {
+                    path: path.clone(),
+                    powered: props.bool_or("Powered", false)?,
+                    discovering: props.bool_or("Discovering", false)?,
+                })
+            } else if ifc.key_eq(BT_DEVICE_IFACE) {
+                device = .Some(bt_read_device(path, ifc.value)?)
+            } else if ifc.key_eq(BT_BATTERY_IFACE) {
+                let props = ifc.value
+                if props.opt_i64("Percentage")? is .Some(pct) { battery = std.num.clamp(pct, 0, 100).to_i32() }
+            }
+        }
+        if std.mem.take(mut device) is .Some(d) {
+            d.battery = battery
+            devices.push(move d)
+        }
+    }
+
+    adapters.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    x.adapters = adapters
+    x.devices = devices
+}
+
+priv fn bt_read_device(path: str, props: std.json.Cursor) -> BtDevice fails { std.json.Bad } {
+    let address = props.str_or("Address", "")?
+    let name = props.str_or("Name", "")?
+    let alias = props.str_or("Alias", "")?
+    // A device that gives no name gets an alias made of its address, with dashes.
+    let named = !name.is_empty() || (!alias.is_empty() && std.text.lower(alias.replace("-", ":")) != std.text.lower(address))
+    BtDevice {
+        path: path.clone(),
+        adapter: props.str_or("Adapter", "")?,
+        name: if !name.is_empty() { name } else if !alias.is_empty() { alias } else if !address.is_empty() { address } else { "Unknown device" },
+        named,
+        paired: props.bool_or("Paired", false)?,
+        connected: props.bool_or("Connected", false)?,
+        rssi: props.i64_or("RSSI", -128)?,
+    }
+}
+
+/// The devices under the switch, in row order: connected, then paired, then strangers.
+priv fn Bluetooth.listable(x: Bluetooth) -> Vec<BtDevice> {
+    if !x.service_present || x.blocked || !x.is_powered() { return [] }
+    let out = [d.clone() for d in x.devices if d.named || d.paired || d.connected]
+    out.sort_by { a, b => bt_cmp(a, b) }
+    out
+}
+
+priv fn Bluetooth.radio_row(x: Bluetooth) -> Row {
+    let title = "Bluetooth"
+    if !x.service_present { return Row { title, detail: "Bluetooth unavailable" } }
+    let .Some(a) = x.primary_adapter() else { return Row { title, detail: "No adapter" } }
+    if x.blocked { return Row { title, detail: "Blocked by switch", busy: x.power_busy } }
+    let detail = if !a.powered { "Off" } else if a.discovering { "Scanning…" } else { "On" }
+    Row { title, detail, on: a.powered, busy: x.power_busy }
+}
+
+/// The first powered adapter, else the first.
+priv fn Bluetooth.primary_adapter(x: Bluetooth) -> Option<BtAdapter> {
+    for a in x.adapters {
+        if a.powered { return .Some(a.clone()) }
+    }
+    x.adapters.get_cloned(0)
+}
+
+priv fn Bluetooth.is_powered(x: Bluetooth) -> bool {
+    x.adapters.any({ a => a.powered })
+}
+
+priv fn Bluetooth.device_name(x: Bluetooth, path: str) -> str {
+    for d in x.devices {
+        if d.path == path { return d.name.clone() }
+    }
+    "device"
+}
+
+priv fn bt_rank(d: BtDevice) -> u8 {
+    if d.connected { 0 } else if d.paired { 1 } else { 2 }
+}
+
+/// Strangers go nearest first, your own devices by name.
+priv fn bt_cmp(a: BtDevice, b: BtDevice) -> Ordering {
+    if bt_rank(a) != bt_rank(b) { return bt_rank(a).cmp(bt_rank(b)) }
+    if bt_rank(a) == 2 && a.rssi != b.rssi { return b.rssi.cmp(a.rssi) }
+    std.text.cmp(std.text.lower(a.name), std.text.lower(b.name))
+}
+
+priv fn bt_passkey(passkey: u64) -> str {
+    let s = std.text.show(passkey)
+    "${std.text.repeat("0", 6 - std.num.min(s.len(), 6))}$s"
+}
+
+priv fn bt_already_exists(error: str) -> bool {
+    let e = std.text.lower(error)
+    e.contains("alreadyexists") || e.contains("already exists")
+}

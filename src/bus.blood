@@ -1,0 +1,96 @@
+namespace vampire
+
+// What the services say to the system bus and how they read what comes back. See native/bus.c.
+
+/// A method call as the adapter reads it: service, path, interface, member, signature,
+/// then the values, each ended by NUL.
+fn bus_fields(parts: [str]) -> std.bytes.Bytes {
+    // Roomy enough that growing never leaves a copy of a password behind.
+    let out = std.bytes.Bytes.with_capacity(1024)
+    for p in parts { bus_push(mut out, p) }
+    out
+}
+
+fn bus_push(mut fields: std.bytes.Bytes, part: str) {
+    fields.push_str(part)
+    fields.push_byte(0)
+}
+
+/// What a service wants done on the bus. Its steps only queue these, so tests can read them.
+enum BusOp {
+    Watch { id: u32, rule: std.ffi.CStr }
+    Call { id: u32, fields: std.bytes.Bytes }
+    /// The reply to the question BlueZ is waiting on.
+    Answer { accept: bool, value: str }
+}
+
+/// Sends one op. The id of a call the bus would not take, or .None.
+fn bus_send(move op: BusOp) -> Option<u32> needs { Bus } {
+    match move op {
+        .Watch { id, rule } => { let _ = Bus.watch(id, rule) },
+        .Answer { accept, value } => {
+            provide { std.mem.Arena } { Bus.answer(accept, std.ffi.CStr.from_str(value) ?? c"") }
+            std.text.zeroize(mut value)
+        },
+        .Call { id, fields } => {
+            let sent = Bus.call(id, fields)
+            // A call may carry a Wi-Fi password.
+            std.bytes.Bytes.zeroize(mut fields)
+            if !sent { return .Some(id) }
+        },
+    }
+    .None
+}
+
+/// One read of a service's objects at a time. Signals that arrive meanwhile earn one more.
+@derive(Copy)
+struct BusRead {
+    busy: bool = false
+    again: bool = false
+}
+
+/// True when the caller should send the read now.
+fn BusRead.start(mut r: BusRead) -> bool {
+    if r.busy {
+        r.again = true
+        return false
+    }
+    r.busy = true
+    true
+}
+
+/// The reply is in. True when another read is due.
+fn BusRead.finish(mut r: BusRead) -> bool {
+    r.busy = false
+    std.mem.take(mut r.again)
+}
+
+/// The text at position `n` of a reply or signal body.
+fn bus_string(message: str, n: u64) -> Option<str> {
+    try { .Some(std.json.Cursor.new(message).field("body")?.index(n)?.as_str()?) }
+    catch { std.json.Bad { .. } => .None }
+}
+
+/// The number at position `n` of a reply or signal body.
+fn bus_number(message: str, n: u64) -> Option<u64> {
+    try { .Some(std.json.Cursor.new(message).field("body")?.index(n)?.as_u64()?) }
+    catch { std.json.Bad { .. } => .None }
+}
+
+/// The object a signal came from, or the method called on us: "path" or "member".
+fn bus_header(message: str, key: str) -> str {
+    (try std.json.Cursor.new(message).str_or(key, "")).ok() ?? ""
+}
+
+/// The new owner in a NameOwnerChanged signal about `service`, empty when it went away.
+fn bus_new_owner(signal: str, service: str) -> Option<str> {
+    let .Some(name) = bus_string(signal, 0) else { return .None }
+    if name != service { return .None }
+    bus_string(signal, 2)
+}
+
+/// The bus's own words for a failed call, or `fallback` when it gave none.
+fn bus_error(text: str, fallback: str) -> str {
+    let s = text.trim()
+    if s.is_empty() { fallback.clone() } else { s.clone() }
+}

@@ -1,0 +1,117 @@
+namespace vampire
+
+priv fn parse_config(source: str, main: i32) -> Loaded fails { toml.Error } {
+    merge([Layer { path: "vampire.toml", doc: toml.parse(source)? }], main)
+}
+
+test "a config file overrides defaults and leaves the rest" {
+    let l = parse_config(r##"
+        [session]
+        autostart = ["waybar", "mako"]
+        [theme]
+        accent = "#00ff7f"
+        [layout]
+        workspaces = 6
+        [keys]
+        "Super+W" = "run firefox --new-window"
+        "Mod+Q" = "none"
+    "##, ALT)?
+    assert l.problems.is_empty()
+    assert l.config.theme == Theme { accent: 0x00FF7F }
+    assert l.config.workspaces == 6
+    assert l.config.gap == Config {}.gap
+    assert l.config.autostart == ["waybar", "mako"]
+    assert l.config.lookup(SUPER, 'w') == .Run { slot: 0 }
+    assert l.config.commands == ["firefox --new-window"]
+    assert l.config.lookup(ALT, 'q') == .Ignore
+    assert l.config.lookup(ALT, 13) == .Terminal
+}
+
+test "mistakes are reported one by one and cost only themselves" {
+    let l = parse_config(r##"
+        [theme]
+        accent = "red"
+        text = "#ffffff"
+        [layout]
+        gap = 900
+        colour = 1
+        [keys]
+        "Mod+Nope" = "close"
+        "Mod+T" = "explode"
+        "Mod+Y" = "terminal"
+    "##, ALT)?
+    assert l.problems.len() == 5
+    assert l.config.theme == Theme { text: 0xFFFFFF }
+    assert l.config.gap == 5
+    assert l.config.lookup(ALT, 'y') == .Terminal
+}
+
+test "a syntax error names its line" {
+    let failed = try {
+        let _ = parse_config("[theme]\naccent = ", ALT)?
+        0u64
+    } catch { toml.Error { line, .. } => line }
+    assert failed == 2
+}
+
+test "Mod follows the configured modifier, and hints show it" {
+    let l = parse_config("[keyboard]\nmod = \"Super\"", ALT)?
+    assert l.config.lookup(SUPER, 'j') == .Cycle
+    assert l.config.lookup(ALT, 'j') == .Ignore
+    assert l.config.chord(.Cycle) == "Super+J"
+    assert l.config.lookup(SUPER | SHIFT, '3') == .Select { desk: 2, send: true }
+}
+
+test "commands parse the same everywhere and bad ones do nothing" {
+    for bad in ["", "run", "workspace", "workspace 0", "workspace 11", "lock now", "Lock"] {
+        let c = Config {}
+        assert c.action(bad) == .None
+    }
+    let c = Config {}
+    assert c.action("send 2") == .Some(.Select { desk: 1, send: true })
+    assert c.action("run a") == c.action("run a")
+    assert c.commands.len() == 1
+}
+
+test "the shipped example is valid and matches the defaults" {
+    let text = provide { std.sys.SystemFs } { std.sys.Fs.read_text("packaging/vampire.toml")? }
+    let l = parse_config(text, SUPER)?
+    assert l.problems.is_empty()
+    assert l.config == Config.default(SUPER)
+}
+
+test "fewer workspaces never lose a window" {
+    let d = Desktop {}
+    d.select(3, false)
+    d.open(7)
+    d.configure(Config { workspaces: 2 })
+    assert d.desks.len() == 2
+    assert d.active == 1
+    assert d.desks[1].windows == [7]
+}
+
+test "a user's settings lie over the system's, one by one" {
+    let system = toml.parse("[lock]\nafter_minutes = 5\n[layout]\ngap = 9\n[session]\nautostart = [\"a\"]\n[keys]\n\"Mod+W\" = \"lock\"")?
+    let user = toml.parse("[keyboard]\nmod = \"Ctrl\"\n[layout]\ngap = \"wide\"\n[session]\nautostart = [\"b\"]")?
+    let l = merge([Layer { path: "sys", doc: system }, Layer { path: "own", doc: user }], ALT)
+    assert l.config.lock_after == 5
+    assert l.config.gap == 9
+    assert l.config.autostart == ["b"]
+    assert l.config.lookup(CTRL, 'w') == .Power { act: .Lock }
+    assert l.problems.len() == 1 && l.problems[0].starts_with("own: ")
+}
+
+test "plus and letters beyond ASCII can be bound" {
+    let l = parse_config("[keys]\n\"Mod+Plus\" = \"maximize\"\n\"Mod+ö\" = \"close\"", ALT)?
+    assert l.problems.is_empty()
+    assert l.config.lookup(ALT, '+') == .Zoom
+    assert l.config.lookup(ALT, 0xF6) == .Close
+}
+
+test "a bad autostart entry or empty key command keeps what was there" {
+    let system = toml.parse("[session]\nautostart = [\"a\"]")?
+    let user = toml.parse("[session]\nautostart = [\"b\", 3]\n[keys]\n\"Mod+W\" = \"\"")?
+    let l = merge([Layer { path: "system", doc: system }, Layer { path: "user", doc: user }], ALT)
+    assert l.config.autostart == ["a"]
+    assert l.problems.len() == 2
+}

@@ -1,0 +1,96 @@
+namespace vampire
+
+priv fn entry(body: str) -> str { "[Desktop Entry]\nType=Application\n$body\n" }
+
+priv fn exec_of(value: str) -> str {
+    let .Some(app) = parse_app(entry("Name=x\nExec=$value")) else { return "<none>" }
+    app.exec.clone()
+}
+
+test "only the Desktop Entry group and the unlocalized name are read" {
+    let text = "# comment\n[Other]\nNoDisplay=true\n[Desktop Entry]\nType=Application\nName[fr]=Chauve-souris\nName = Bat \nName[de]=Fledermaus\nExec=bat\nTerminal=true\n\n[Desktop Action new]\nName=New Window\nExec=bat --new\nHidden=true\n"
+    assert parse_app(text) == .Some(App { name: "Bat", exec: "bat", terminal: true })
+}
+
+test "entries that must not be listed are rejected" {
+    assert parse_app(entry("Name=a\nExec=a")) == .Some(App { name: "a", exec: "a", terminal: false })
+    assert parse_app("[Desktop Entry]\nType=Link\nName=a\nExec=a\n") == .None
+    assert parse_app("[Desktop Entry]\nName=a\nExec=a\n") == .None
+    assert parse_app(entry("Name=a\nExec=a\nNoDisplay=true")) == .None
+    assert parse_app(entry("Name=a\nExec=a\nHidden=true")) == .None
+    assert parse_app(entry("Exec=a")) == .None
+    assert parse_app(entry("Name=a")) == .None
+    assert parse_app(entry("Name=a\nExec=%U")) == .None
+    assert parse_app("") == .None
+}
+
+test "field codes are stripped and a doubled percent survives" {
+    assert exec_of("app %f %F %u %U %i %c %k") == "app"
+    assert exec_of("app --open=%u --rate 100%% %%f") == "app --open= --rate 100% %f"
+}
+
+test "string escapes are undone and shell quoting is left alone" {
+    assert exec_of(r#"sh -c "echo \\$HOME" 'a b'"#) == r#"sh -c "echo \$HOME" 'a b'"#
+    assert exec_of(r#"a\sb \"q\" c\\\\d"#) == r#"a b \"q\" c\\d"#
+}
+
+priv fn put(path: str, name: str, extra: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(entry("Name=$name\nExec=$name\n$extra")))?
+}
+
+priv fn names(apps: Vec<App>) -> str {
+    let out = ""
+    for app in apps {
+        out.push(app.name)
+        out.push(";")
+    }
+    out
+}
+
+test "earlier data directories win and hiding entries mask later ones" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Env.Test.set("XDG_DATA_DIRS", "/one::/missing:/two")
+        for dir in ["/home/u/.local/share/applications/sub", "/one/applications", "/two/applications"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        put("/home/u/.local/share/applications/a.desktop", "mine", "")?
+        put("/home/u/.local/share/applications/b.desktop", "gone", "Hidden=true")?
+        put("/home/u/.local/share/applications/sub/nested.desktop", "nested", "")?
+        put("/one/applications/a.desktop", "theirs", "")?
+        put("/one/applications/b.desktop", "back", "")?
+        put("/one/applications/c.desktop", "Zed", "")?
+        put("/one/applications/notes.txt", "text", "")?
+        std.sys.Fs.write("/one/applications/bad.desktop", [0xFFu8, 0xFEu8])?
+        put("/two/applications/c.desktop", "shadowed", "")?
+        put("/two/applications/d.desktop", "alpha", "")?
+        assert names(discover(app_folders())) == "alpha;mine;Zed;"
+    }
+}
+
+test "unset or empty data variables fall back to the defaults" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Env.Test.set("XDG_DATA_DIRS", "")
+        for dir in ["/data/applications", "/usr/local/share/applications", "/usr/share/applications"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        put("/data/applications/h.desktop", "home", "")?
+        put("/usr/local/share/applications/l.desktop", "local", "")?
+        put("/usr/share/applications/l.desktop", "shadowed", "")?
+        put("/usr/share/applications/u.desktop", "usr", "")?
+        assert names(discover(app_folders())) == "local;usr;"
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/data")
+        assert names(discover(app_folders())) == "home;local;usr;"
+    }
+}
+
+test "search ranks name prefixes, then word prefixes, then substrings" {
+    let apps: Vec<App> = []
+    for name in ["Profiler", "Document Files", "Files", "Text Editor", "FileZilla", "Image File Viewer"] {
+        apps.push(App { name: name.clone(), exec: "x", terminal: false })
+    }
+    assert search(apps, "fIlE") == [2, 4, 1, 5, 0]
+    assert search(apps, "") == [0, 1, 2, 3, 4, 5]
+    assert search(apps, "zzz").is_empty()
+}

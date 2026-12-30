@@ -24,7 +24,10 @@ const char *vp_text(void) { return text_buf; }
 void vp_text_input(SDL_Window *win, bool on, int x, int y, int w, int h, int cursor) {
     if (!win) return;
     if (on) {
-        SDL_SetTextInputArea(win, &(SDL_Rect){x, y, w, h}, cursor);
+        // Ours are pixels, SDL's are units of the window.
+        float unit = SDL_GetWindowPixelDensity(win);
+        if (unit <= 0) unit = 1;
+        SDL_SetTextInputArea(win, &(SDL_Rect){x / unit, y / unit, w / unit, h / unit}, cursor / unit);
         if (!SDL_TextInputActive(win)) SDL_StartTextInput(win);
     } else if (SDL_TextInputActive(win)) {
         SDL_StopTextInput(win);

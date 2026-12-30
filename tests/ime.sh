@@ -419,5 +419,17 @@ send "$im3_fd" "commit_str 日本語"
 send "$im3_fd" "commit $im3_done"
 await 'app2 got Japanese commit' has app2 'ti commit 日本語'
 
+# --- 11. Vampire's own apps at 1.5: composed text, and the popup right under the field ---
+kill "$app2_pid"
+app_scale 1.5
+WAYLAND_DISPLAY=$socket SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings >"$tmp/settings.log" 2>&1 &
+pids+=("$!")
+send "$im3_fd" "popup 120 80 ffff00ff"
+# The search field covers display (27, 105) to (247, 156), and its text starts at 44.
+await 'the search field' is_pixel 27 130 '#39333F'
+xtest click $((left + 137)) $((top + 130))
+await 'im3 activated for Settings' seen im3 'im activate' 3
+await 'the popup under the search field' is_pixel 60 170 '#FF00FF'
+
 kill -0 "$server"
 echo 'PASS: text-input-v3, input-method-v2, virtual-keyboard-v1, popup, lock, crashes and misuse.'

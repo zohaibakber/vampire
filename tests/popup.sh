@@ -98,6 +98,7 @@ await 'keyboard focus on the submenu' has app 'kbd sub'
 await 'submenu drawn above the menu' is_pixel 220 155 '#FFFF00'
 "$tmp/xtest" click 225 160
 await 'click inside the submenu' has app 'button sub 1 21 21'
+await 'its release' has app 'button sub 0 21 21'
 
 buttons=$(count app 'button .*')
 "$tmp/xtest" click 900 500

@@ -87,7 +87,7 @@ Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is 
 
 ### Input methods
 
-Install `fcitx5` and your language engine (such as `fcitx5-chinese-addons` or `fcitx5-mozc`). In a full session, Vampire starts `fcitx5` automatically and sets `XMODIFIERS=@im=fcitx` for X11 apps; native Wayland apps (GTK4, Qt 6, SDL, terminals, Files and Settings) use `text-input-v3` without `GTK_IM_MODULE` or `QT_IM_MODULE`. To use another input method such as IBus, or when running in a window, add it to `autostart` under `[session]` in `vampire.toml`.
+Install `fcitx5` and your language engine (such as `fcitx5-chinese-addons` or `fcitx5-mozc`), and a font for the language, such as `noto-fonts-cjk`. In a full session, Vampire starts `fcitx5` automatically and sets `XMODIFIERS=@im=fcitx` for X11 apps; native Wayland apps (GTK4, Qt 6, SDL, terminals, Files and Settings) use `text-input-v3` without `GTK_IM_MODULE` or `QT_IM_MODULE`. To use another input method such as IBus, or when running in a window, add it to `autostart` under `[session]` in `vampire.toml`.
 
 ## Current limits
 

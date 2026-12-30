@@ -108,8 +108,9 @@ fn parse_info(text: [u8], top: [u8]) -> (Vec<u8>, str) {
     if origin.is_empty() { return (origin, deleted) }
     for b in origin { if b == 0 { return ([], deleted) } }
     for part in parts_of(origin) {
-        if part.len() == 2 && part[0] == '.' && part[1] == '.' { return ([], deleted) }
+        if part[0] == '.' && (part.len() == 1 || (part.len() == 2 && part[1] == '.')) { return ([], deleted) }
     }
+    if origin[origin.len() - 1] == '/' { return ([], deleted) }
     let absolute = origin[0] == '/'
     // Only the home trash may name a place anywhere. A drive's trash speaks for that drive alone.
     if top.is_empty() { return (if absolute { origin } else { [] }, deleted) }
@@ -125,7 +126,7 @@ priv fn top_of(dir: [u8]) -> Vec<u8> needs { std.os.Libc } {
     while at.len() > 1 {
         let up = parent_path(at)
         let .Some(m) = look_path(up) else { break }
-        if m.dev != here.dev { break }
+        if !m.beside(here) { break }
         at = up
     }
     at
@@ -136,19 +137,21 @@ priv fn own_dir(path: [u8]) -> bool needs { Posix, std.os.Libc } {
     m.folder() && m.uid == Posix.getuid()
 }
 
-/// $topdir/.Trash/$uid when an administrator set that up, else $topdir/.Trash-$uid.
-priv fn drive_bin(top: [u8]) -> Vec<u8> needs { Posix, std.os.Libc } {
-    let uid = "${Posix.getuid()}"
+/// $topdir/.Trash/$uid, for when an administrator set $topdir/.Trash up. It must be a real folder, as a
+/// link could lead to anyone's files, with the sticky bit, or others could swap files in it.
+priv fn shared_bin(top: [u8]) -> Option<Vec<u8>> needs { Posix, std.os.Libc } {
     let shared = join_path(top, ".Trash")
-    if look_path(shared) is .Some(m) {
-        // It must be a real folder with the sticky bit, or others could swap files in it.
-        if m.folder() && m.mode & 0o1000 != 0 {
-            let mine = join_path(shared, uid)
-            best_effort(try make_one(mine))
-            if own_dir(mine) { return mine }
-        }
+    let .Some(m) = look_path(shared) else { return .None }
+    if !m.folder() || m.mode & 0o1000 == 0 { return .None }
+    .Some(join_path(shared, "${Posix.getuid()}"))
+}
+
+priv fn drive_bin(top: [u8]) -> Vec<u8> needs { Posix, std.os.Libc } {
+    if shared_bin(top) is .Some(mine) {
+        best_effort(try make_one(mine))
+        if own_dir(mine) { return mine }
     }
-    join_path(top, ".Trash-$uid")
+    join_path(top, ".Trash-${Posix.getuid()}")
 }
 
 priv fn make_one(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
@@ -163,7 +166,7 @@ fn bin_for(folder: [u8], data: [u8]) -> Bin needs { Posix, std.os.Libc } {
     best_effort(try make_dirs(data))
     let .Some(home) = look_path(data) else { return none }
     let .Some(here) = look_path(folder) else { return none }
-    let bin = if here.dev == home.dev {
+    let bin = if here.beside(home) {
         Bin { root: join_path(data, "Trash"), top: [] }
     } else {
         let top = top_of(folder)
@@ -197,7 +200,10 @@ fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { Posix, std.
             return
         },
     }
-    let bin = bin_for(folder, data)
+    // A link on the way here may lead to another drive, whose trash is found from the real place.
+    let real = real_path(src)
+    if real.is_empty() { real = folder.clone() }
+    let bin = bin_for(real, data)
     let no_trash = "there is no Trash on this drive. Press Shift+Delete to delete it for good"
     if bin.root.is_empty() {
         run.fail(w, item, no_trash)
@@ -221,11 +227,12 @@ fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { Posix, std.
     let recorded = if bin.top.is_empty() { item.to_vec() }
         else {
             let skip = if bin.top.len() == 1 { 1u64 } else { bin.top.len() + 1 }
-            if !within(item, bin.top) || item.len() <= skip {
+            let placed = join_path(real, name)
+            if !within(placed, bin.top) || placed.len() <= skip {
                 run.fail(w, item, no_trash)
                 return
             }
-            item[skip..item.len()].to_vec()
+            placed[skip..placed.len()].to_vec()
         }
     let text = info_text(recorded, info_date(local_time(now_seconds())))
     for n in 1..10000u64 {
@@ -321,7 +328,9 @@ fn trash_bins(data: [u8], mounts: Vec<Vec<u8>>) -> Vec<Bin> needs { Posix, std.o
     if own_dir(home) { out.push(Bin { root: home.clone(), top: [] }) }
     let uid = "${Posix.getuid()}"
     for top in mounts {
-        for root in [join_path(join_path(top, ".Trash"), uid), join_path(top, ".Trash-$uid")] {
+        let roots: Vec<Vec<u8>> = [join_path(top, ".Trash-$uid")]
+        if shared_bin(top) is .Some(mine) { roots.push(mine) }
+        for root in roots {
             if own_dir(root) && out.find_index({ b => same_bytes(b.root, root) }) is .None {
                 out.push(Bin { root: root.clone(), top: top.clone() })
             }
@@ -349,19 +358,10 @@ fn restore_item(mut run: Run, w: Wire, t: Trashed) needs { Posix, std.os.Libc, s
         return
     }
     let folder = parent_path(t.origin)
-    if t.top.is_empty() {
-        if (try make_dirs(folder)) is .Err(e) {
-            run.fail(w, t.origin, reason(e))
-            return
-        }
-    } else if !make_dirs_below(t.top, folder) {
-        run.fail(w, t.origin, "its old folder cannot be used")
-        return
-    }
-    let dst = match try std.os.DirFd.open_dir_bytes(folder) {
+    let dst = match if t.top.is_empty() { open_made(folder) } else { make_dirs_below(t.top, folder) } {
         .Ok(d) => d,
-        .Err(e) => {
-            run.fail(w, t.origin, reason(e))
+        .Err(why) => {
+            run.fail(w, t.origin, why)
             return
         },
     }
@@ -378,23 +378,35 @@ priv fn forget(t: Trashed) needs { std.os.Libc } {
     best_effort_str(remove(info, info_name(t.name), t.noted, true))
 }
 
-/// Makes `folder` inside the drive `top` without following any link, which could lead off it.
-priv fn make_dirs_below(top: [u8], folder: [u8]) -> bool needs { Posix, std.os.Libc } {
-    if !within(folder, top) { return false }
-    let .Ok(at) = try std.os.DirFd.open_dir_bytes(top) else { return false }
-    defer std.os.DirFd.close_quiet(move at)
+priv fn open_made(folder: [u8]) -> std.Result<std.os.DirFd, str> needs { Posix, std.os.Libc } {
+    if (try make_dirs(folder)) is .Err(e) { return .Err(reason(e)) }
+    match try std.os.DirFd.open_dir_bytes(folder) { .Ok(d) => .Ok(d), .Err(e) => .Err(reason(e)) }
+}
+
+/// Makes and opens `folder` inside the drive `top`. It follows no link and enters no other mount,
+/// either of which could lead off it.
+priv fn make_dirs_below(top: [u8], folder: [u8]) -> std.Result<std.os.DirFd, str> needs { Posix, std.os.Libc } {
+    let unusable = "its old folder cannot be used"
+    if !within(folder, top) { return .Err(unusable) }
+    let .Ok(at) = try std.os.DirFd.open_dir_bytes(top) else { return .Err(unusable) }
+    let drive = held(at)
     for part in parts_of(folder[top.len()..folder.len()]) {
         let made = (try at.mkdir_at_bytes(part, 0o777u32)) is .Ok(_)
-        let .Ok(next) = try open_under(at, part) else { return false }
+        let .Ok(next) = try open_under(at, part) else {
+            std.os.DirFd.close_quiet(move at)
+            return .Err(unusable)
+        }
         // What is about to be moved in must not rest on folders that only memory knows of.
-        if made && ((try flush(next)) is .Err(_) || (try flush(at)) is .Err(_)) {
+        let refused = !held(next).beside(drive) || (made && ((try flush(next)) is .Err(_) || (try flush(at)) is .Err(_)))
+        if refused {
             std.os.DirFd.close_quiet(move next)
-            return false
+            std.os.DirFd.close_quiet(move at)
+            return .Err(unusable)
         }
         std.os.DirFd.close_quiet(move at)
         at = next
     }
-    true
+    .Ok(at)
 }
 
 /// Deletes one item for good, if it is still the one the question was about.
@@ -417,7 +429,7 @@ fn purge_item(mut run: Run, w: Wire, t: Trashed) needs { Posix, std.os.Libc, std
         return
     }
     let .Some(m) = found else { return }
-    if !m.same(t.item) {
+    if !m.asked(t.item) {
         run.fail(w, path, ASKED_BEFORE)
         return
     }

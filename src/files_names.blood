@@ -229,6 +229,12 @@ fn Meta.rights(m: Meta, me: u32) -> u32 { if m.uid == me { m.mode & 0o7777 } els
 /// The same object, however much it has changed.
 fn Meta.same(m: Meta, o: Meta) -> bool { m.dev == o.dev && m.ino == o.ino && m.kind == o.kind }
 
+/// Seen through the same mount. Only then can a rename move something from one to the other.
+fn Meta.beside(m: Meta, o: Meta) -> bool { if m.mnt != 0 { m.mnt == o.mnt } else { m.dev == o.dev } }
+
+/// Still what a question was about. A folder may have gained or lost files, a file may not have changed.
+fn Meta.asked(m: Meta, o: Meta) -> bool { if m.folder() { m.same(o) } else { m.unchanged(o) } }
+
 /// The same object, and nobody has touched it since.
 fn Meta.unchanged(m: Meta, o: Meta) -> bool {
     m.same(o) && m.size == o.size && m.sec == o.sec && m.nsec == o.nsec && m.changed == o.changed
@@ -282,6 +288,15 @@ fn look_path(path: [u8]) -> Option<Meta> needs { std.os.Libc } {
 }
 
 fn raw(dir: std.os.DirFd) -> i32 { dir.borrow_dir().raw_fd() }
+
+/// Where an open folder really is, whatever links led there. Empty when the kernel does not say.
+fn real_path(dir: std.os.DirFd) -> Vec<u8> needs { Posix } {
+    let path = Vec.filled<u8>(4096, 0u8)
+    let room = path.len()
+    let .Ok(n) = try Posix.readlinkat(raw(dir), bytes_of("/proc/self/fd/${raw(dir)}\0"), mut path, room) else { return [] }
+    if n.to_u64() >= room { return [] }
+    path.view_of()[0..n.to_u64()].to_vec()
+}
 
 /// Every name in a directory that was just opened, except "." and "..".
 fn names_in(dir: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.FdAtSys } fails { std.os.Errno } {
@@ -660,13 +675,20 @@ priv fn folder_stamp(folders: Vec<Vec<u8>>) -> Vec<i64> needs { std.os.Libc } {
     out
 }
 
+/// True for a folder, and for a link that leads to one.
+priv fn opens(path: [u8]) -> bool needs { std.os.Libc } {
+    let .Ok(dir) = try std.os.DirFd.open_dir_bytes(path) else { return false }
+    std.os.DirFd.close_quiet(move dir)
+    true
+}
+
 priv fn read_spot(spot: Spot, data: [u8], table: [u8]) -> std.Result<Listing, str>
     needs { Posix, std.os.Libc, std.os.FdAtSys }
 {
     let began = std.perf.now_ns()
     let out = Listing { spot: spot.dup() }
     // A file opens its folder with the file selected.
-    if !spot.trash && look_path(spot.path) is .Some(m) && !m.folder() {
+    if !spot.trash && look_path(spot.path) is .Some(m) && !m.folder() && !opens(spot.path) {
         out.select = [leaf_name(spot.path)]
         out.spot.path = parent_path(spot.path)
     }

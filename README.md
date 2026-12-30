@@ -4,7 +4,7 @@ An opinionated desktop environment for Arch Linux, built from scratch in [Blood]
 
 **Status** · Prototype. Vampire has its own compositor, panel, launcher, file manager, settings app, screenshots, notifications, sound, network and Bluetooth controls, lock screen and login screen. Run it as a window inside your current desktop, or install it as a session.
 
-> **Early development.** Do not use Files on data you care about yet: known bugs in copying and moving can lose files. Fixes are in progress.
+> **Early development.** Vampire has only been tested in virtual machines and nested windows, not in daily use. Keep a backup of anything you open with Files.
 
 ## Try it in a window
 

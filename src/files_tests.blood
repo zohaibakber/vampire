@@ -511,3 +511,71 @@ test "a copy of someone else's program does not run as us" {
     assert Meta { uid: 0, mode: 0o104755 }.rights(1000) == 0o755
     assert Meta { uid: 1000, mode: 0o102775 }.rights(1000) == 0o2775
 }
+
+test "replacing all never replaces what the same move just brought" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["one", "two", "to"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "to/a"), "old")?
+        files_put(files_at(root, "one/a"), "first")?
+        files_put(files_at(root, "two/a"), "second")?
+        let items: Vec<Vec<u8>> = [files_at(root, "one/a"), files_at(root, "two/a")]
+        let said = files_job(.Move { items, into: files_at(root, "to") },
+            [Answer { choice: .Replace, all: true }, Answer { choice: .KeepBoth, all: false }])
+        assert said.len() == 2
+        assert files_text(files_at(root, "to/a")) == "first"
+        assert files_text(files_at(root, "to/a (2)")) == "second"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a file written to after the question is not deleted" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        files_put(files_at(root, "a"), "shown")?
+        let asked = files_sighted(files_at(root, "a"))
+        let here = std.os.DirFd.open_dir_bytes(root)?
+        defer std.os.DirFd.close_quiet(move here)
+        let fd = here.open_at_bytes(bytes_of("a"), std.os.O_WRONLY, 0u32)?
+        let since = bytes_of("written since")
+        assert (try fd.pwrite(since, 0)).is_ok()
+        std.os.close(move fd)?
+        let said = files_job(.Delete { items: [asked] }, [])
+        assert said.len() == 1 && said[0].contains("after you were asked")
+        assert files_text(files_at(root, "a")) == "written since"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a drive's trash is used only where it really is" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        let uid = "${Posix.getuid()}"
+        for d in ["data", "drive", "docs", "docs/$uid", "docs/$uid/files", "docs/$uid/info"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "docs/$uid/files/precious"), "mine")?
+        // A drive can hold a link in place of the shared trash.
+        files_link(files_at(root, "drive/.Trash"), "../docs")?
+        let drives: Vec<Vec<u8>> = [files_at(root, "drive")]
+        assert trash_bins(files_at(root, "data"), drives).is_empty()
+        // A real one counts only with the sticky bit.
+        std.sys.Fs.remove(files_at(root, "drive/.Trash").to_str()?)?
+        for d in [".Trash", ".Trash/$uid"] { files_folder(files_at(root, "drive/$d"))? }
+        assert trash_bins(files_at(root, "data"), drives).is_empty()
+        files_mode(files_at(root, "drive/.Trash"), 0o1777u32)?
+        assert trash_bins(files_at(root, "data"), drives).len() == 1
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a record that names the drive itself is not believed" {
+    let top = bytes_of("/drive")
+    for path in [".", "./a", "a/./b", "a/", "../a"] {
+        let (origin, _) = parse_info(bytes_of("[Trash Info]\nPath=$path\n"), top)
+        assert origin.is_empty()
+    }
+    let (origin, _) = parse_info(bytes_of("[Trash Info]\nPath=a/.b\n"), top)
+    assert same_bytes(origin, bytes_of("/drive/a/.b"))
+}

@@ -494,6 +494,18 @@ def drives():
     app.select('travel')
     app.job('Menu', 'Return')
     assert get(drive + '/travel/inner/f') == b'far' and os.listdir(drive + '/.Trash-1000/files') == []
+    # The same folder reached through a link still uses the trash at the top of its drive.
+    os.symlink(drive + '/travel', work + '/shortcut')
+    app.goto(work)
+    app.select('shortcut')
+    key('Return')
+    app.wait(r'at .*shortcut: \d+ entries')
+    app.goto(work + '/shortcut/inner')
+    app.select('f')
+    app.job('Delete')
+    assert os.listdir(drive + '/travel/inner') == [], os.listdir(drive + '/travel/inner')
+    record = get(drive + '/.Trash-1000/info/f.trashinfo').decode()
+    assert '\nPath=travel/inner/f\n' in record, record
     passed('moving between drives, and the trash of a drive')
 
     # ---- a full drive, a read-only drive and a locked folder ----

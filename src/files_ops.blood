@@ -59,7 +59,10 @@ fn move_name(from: std.os.DirFd, name: [u8], to: std.os.DirFd, as_name: [u8], ov
     if (try Posix.renameat2(raw(from), z(name), raw(to), z(as_name), NOREPLACE)) is .Err(e) {
         // Some file systems do not know the flag. Look first, then rename.
         if e.code != std.os.EINVAL && e.code != std.os.ENOSYS && e.code != std.os.ENOTSUP { fail e }
-        if there(to, as_name) is .Some(_) { fail std.os.Errno { code: std.os.EEXIST } }
+        match try look(to, as_name) {
+            .Ok(_) => fail std.os.Errno { code: std.os.EEXIST },
+            .Err(seen) => if seen.code != std.os.ENOENT { fail seen },
+        }
         from.rename_at_bytes(name, to, as_name)?
     }
 }
@@ -182,6 +185,9 @@ struct Run {
     seq: u64 = 0
     /// Folders this job made at the top, so a copy never walks into its own result.
     made: Vec<Meta> = []
+    /// The inodes of the files this job has put in place. An answer "for all" was about files that were
+    /// there before, so meeting one of these asks again: "A" and "a" are one name on some drives.
+    arrived: Set<u64> = Set.new()
     /// The name the last top item ended up with.
     placed: Vec<u8> = []
 }
@@ -193,9 +199,9 @@ fn Run.fail(mut run: Run, w: Wire, path: [u8], why: str) {
     if run.failures <= FAILURES_KEPT { w.say(.Failed { name: readable(path), why: why.clone() }) }
 }
 
-priv fn Run.decide(mut run: Run, w: Wire, path: [u8], merge: bool, replace: bool) -> Choice {
+priv fn Run.decide(mut run: Run, w: Wire, path: [u8], merge: bool, replace: bool, own: bool) -> Choice {
     let known = if merge { run.folders } else if replace { run.files } else { run.mixed }
-    if known is .Some(c) { return c }
+    if known is .Some(c) && !(own && c == .Replace) { return c }
     w.say(.Conflict { name: readable(path), merge, replace })
     let .Ok(a) = try w.answers.recv() else {
         run.stopped = true
@@ -314,7 +320,7 @@ priv fn delete_path(mut run: Run, w: Wire, s: Sighted) needs { Posix, std.os.Lib
     }
     // Already gone, so there is nothing to do.
     let .Some(m) = found else { return }
-    if !m.same(s.item) {
+    if !m.asked(s.item) {
         run.fail(w, s.path, ASKED_BEFORE)
         return
     }
@@ -463,7 +469,7 @@ priv fn aim(mut run: Run, w: Wire, dst: std.os.DirFd, as_name: [u8], from: Meta,
     if itself && run.moving { return .Done }
     let merge = here.folder() && from.folder()
     let replace = !here.folder() && !from.folder()
-    let choice: Choice = if itself { .KeepBoth } else { run.decide(w, join_path(parent_path(path), as_name), merge, replace) }
+    let choice: Choice = if itself { .KeepBoth } else { run.decide(w, join_path(parent_path(path), as_name), merge, replace, replace && run.arrived.contains(here.ino)) }
     match choice {
         .Replace => .Go { name: as_name.to_vec(), merge, over: if replace { .Some(here) } else { .None } },
         .KeepBoth => {
@@ -517,7 +523,10 @@ priv fn place(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.
             return false
         }
         match try move_name(src, name, dst, target, over is .Some(_)) {
-            .Ok(_) => return true,
+            .Ok(_) => {
+                if !from.folder() { let _ = run.arrived.insert(from.ino) }
+                return true
+            },
             .Err(e) => if e.code != std.os.EXDEV {
                 run.fail(w, path, reason(e))
                 return false
@@ -569,7 +578,10 @@ priv fn place_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: st
     } else {
         why = "devices and pipes cannot be copied"
     }
-    if why.is_empty() { return true }
+    if why.is_empty() {
+        let _ = run.arrived.insert(made.ino)
+        return true
+    }
     best_effort_str(remove(dst, stage, made, false))
     run.fail(w, path, why)
     false
@@ -616,6 +628,12 @@ priv fn place_folder(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: 
     }
     defer std.os.DirFd.close_quiet(move out)
     let made = held(out)
+    // A new folder is empty. Anything in it means another folder took its place, which Cancel would erase.
+    let fresh = match try names_in(out) { .Ok(names) => names.is_empty(), .Err(_) => false }
+    if staged && !fresh {
+        run.fail(w, path, CHANGED)
+        return false
+    }
     // A move must have the new folder on the drive before anything leaves the old one.
     if run.moving && !merge {
         let flushed = try {

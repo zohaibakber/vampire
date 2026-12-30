@@ -1,6 +1,7 @@
 // Fonts come from fontconfig, so any family the user has works and other scripts fall back.
 #include <SDL3_ttf/SDL_ttf.h>
 #include <fontconfig/fontconfig.h>
+#include "scene.h"
 
 #define NEXT "vampire.fallback" // font property: the fallback opened after this one
 
@@ -70,6 +71,7 @@ TTF_Font *font_open(const char *family, size_t len, float size, bool fallbacks) 
 void font_close(TTF_Font *font) {
     while (font) {
         TTF_Font *next = SDL_GetPointerProperty(TTF_GetFontProperties(font), NEXT, NULL);
+        scene_font_closing(font);
         TTF_CloseFont(font);
         font = next;
     }

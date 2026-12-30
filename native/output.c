@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "dmabuf.h"
 #include "output.h"
+#include "scene.h"
 #include "session.h"
 
 #define MODES 64
@@ -28,6 +29,8 @@ typedef struct {
     struct gbm_bo *bo;
     uint32_t fb;
     SDL_Texture *texture;
+    Area stale;      // where the frame has changed since this was shown
+    SDL_Rect cursor; // where the pointer is drawn in it
 } Buffer;
 
 typedef struct {
@@ -349,15 +352,9 @@ bool out_enable(int slot, int mode, int x, int y) {
     Screen *s = at(slot);
     if (!s || mode < 0 || mode >= s->count) return false;
     int w = s->modes[mode].hdisplay, h = s->modes[mode].vdisplay;
-    if (out.kind == WINDOW) {
-        s->on = true;
-        s->w = w;
-        s->h = h;
-        return true;
-    }
     bool same = s->on && s->w == w && s->h == h && !memcmp(&s->mode, &s->modes[mode], sizeof s->mode);
     int px = 0, py = 0;
-    if (same) SDL_GetWindowPosition(s->window, &px, &py);
+    if (same && s->window) SDL_GetWindowPosition(s->window, &px, &py);
     if (out.kind == TEST && !(same && px == x && py == y)) { // showing it again would take X's focus
         if (!s->window) {
             // The first test display is Vampire's own window.
@@ -390,6 +387,8 @@ bool out_enable(int slot, int mode, int x, int y) {
         release(s);
         return false;
     }
+    for (int i = 0; i < 2; i++) area_add(&s->buffers[i].stale, (SDL_Rect){0, 0, w, h});
+    scene_forget(slot);
     return s->on = true;
 }
 
@@ -404,7 +403,7 @@ void out_disable(int slot) {
 
 // ---- Painting and showing ----
 
-static void draw_cursor(SDL_Renderer *r, int height) {
+static SDL_Rect draw_cursor(SDL_Renderer *r, int height) {
     static const SDL_FPoint shape[] = {{0, 0}, {0, 17}, {4, 13}, {7, 20}, {10, 19}, {7, 12}, {12, 12}};
     static const int fill[] = {0, 1, 2, 0, 2, 5, 0, 5, 6, 2, 3, 4, 2, 4, 5};
     float scale = height > 1200 ? height / 1080.f : 1.f;
@@ -419,6 +418,7 @@ static void draw_cursor(SDL_Renderer *r, int height) {
     SDL_RenderGeometry(r, NULL, vertices, SDL_arraysize(vertices), fill, SDL_arraysize(fill));
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
     SDL_RenderLines(r, outline, SDL_arraysize(outline));
+    return (SDL_Rect){x - 1, y - 1, 12 * scale + 4, 20 * scale + 4};
 }
 
 // The frame and the cursor onto the next buffer, and that buffer onto the display. The
@@ -432,11 +432,17 @@ static void compose(Screen *s) {
     Buffer *b = &s->buffers[s->back];
     SDL_Renderer *r = out.renderer;
     SDL_SetRenderTarget(r, b->texture);
-    SDL_RenderTexture(r, s->frame, NULL, NULL);
-    if (slot == out.cursor_slot) {
-        if (out.cursor == CURSOR_CLIENT) vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
-        else if (out.cursor == CURSOR_ARROW) draw_cursor(r, s->h);
+    area_add(&b->stale, b->cursor);
+    for (int i = 0; i < b->stale.count; i++) {
+        SDL_FRect part;
+        SDL_RectToFRect(&b->stale.rects[i], &part);
+        SDL_RenderTexture(r, s->frame, &part, &part);
     }
+    b->stale.count = 0;
+    b->cursor = (SDL_Rect){0};
+    if (slot == out.cursor_slot && out.cursor == CURSOR_CLIENT) b->cursor = vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
+    if (slot == out.cursor_slot && out.cursor == CURSOR_ARROW) b->cursor = draw_cursor(r, s->h);
+    SDL_GetRectIntersection(&b->cursor, &(SDL_Rect){0, 0, s->w, s->h}, &b->cursor);
     SDL_FlushRenderer(r);
     // Not every driver makes the display wait for the drawing.
     if (finish) finish();
@@ -449,6 +455,7 @@ static void compose(Screen *s) {
             return;
         }
         s->modeset = false;
+        s->landed = out_now();
     } else {
         struct drm_mode_crtc_page_flip flip = {.crtc_id = s->crtc, .fb_id = b->fb,
                                                .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = slot};
@@ -466,16 +473,18 @@ bool out_begin(int slot) {
     Screen *s = at(slot);
     if (!s || !s->on) return false;
     out.painting = slot;
-    s->landed = out_now(); // until a flip says otherwise
-    return SDL_SetRenderTarget(out.renderer, out.kind == WINDOW ? NULL : s->frame);
+    if (out.kind != KMS) s->landed = out_now();
+    if (!SDL_SetRenderTarget(out.renderer, s->frame)) return false;
+    scene_begin(out.renderer, slot, s->w, s->h);
+    return true;
 }
 
 int out_painting(void) { return out.painting; }
 
-// Show a test display in its window.
+// Show a display that is a window.
 static bool show_window(Screen *s) {
     SDL_Renderer *r = out.renderer;
-    if (s->window == out.window) {
+    if (out.kind == WINDOW || s->window == out.window) {
         SDL_SetRenderTarget(r, NULL);
         SDL_RenderTexture(r, s->frame, NULL, NULL);
         return SDL_RenderPresent(r);
@@ -492,13 +501,21 @@ static bool show_window(Screen *s) {
 bool out_end(int slot) {
     Screen *s = at(slot);
     if (!s || !s->on) return true;
-    s->stale = false;
-    s->painted = true;
     if (out.kind != KMS && out.cursor == CURSOR_CLIENT && slot == out.cursor_slot)
         vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
-    if (out.kind == WINDOW) return s->painted = SDL_RenderPresent(out.renderer);
-    if (out.kind == TEST) show_window(s);
-    else compose(s);
+    const Area *changed = scene_end();
+    for (int i = 0; i < changed->count; i++)
+        for (int k = 0; k < 2; k++) area_add(&s->buffers[k].stale, changed->rects[i]);
+    // Showing the same again is only for whoever waits for the next refresh.
+    bool news = changed->count || !s->painted;
+    s->stale = false;
+    s->painted = true;
+    if (out.kind == KMS) {
+        if (news || s->modeset || out.cursor_dirty[slot] || present_waiting(slot)) compose(s);
+        else SDL_SetRenderTarget(out.renderer, NULL);
+    } else if (!news) SDL_SetRenderTarget(out.renderer, NULL);
+    else if (!show_window(s) && out.kind == WINDOW) return s->painted = false;
+    if (!s->flipping) vp_landed(slot, (Landing){.at = out_now()});
     return true; // a failed flip must not end the session
 }
 

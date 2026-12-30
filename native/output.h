@@ -13,7 +13,7 @@ int out_painting(void);
 int out_window_slot(SDL_WindowID window);
 // Off KMS the host draws the arrow. Everything else is drawn here.
 typedef enum { CURSOR_ARROW, CURSOR_HIDDEN, CURSOR_CLIENT } CursorLook;
-void vp_draw_cursor(int slot, int x, int y);
+SDL_Rect vp_draw_cursor(int slot, int x, int y); // where that was
 void vp_cursor_moved(int old, int slot);
 // The pointer looks like this now. Again with CURSOR_CLIENT when its image has changed.
 void out_cursor_look(CursorLook look);

@@ -80,10 +80,10 @@ extern service Host {
     fn renderer(win: Window, name: Option<std.ffi.CStr>) -> Option<Renderer> = "SDL_CreateRenderer"
     fn destroy_renderer(r: Renderer) = "SDL_DestroyRenderer"
     fn size(r: Renderer, mut w: i32, mut h: i32) -> bool = "SDL_GetRenderOutputSize"
-    fn color(r: Renderer, red: u8, green: u8, blue: u8, alpha: u8) -> bool = "SDL_SetRenderDrawColor"
     /// 1 mixes colours by their alpha, 0 overwrites.
-    fn blend(r: Renderer, mode: u32) -> bool = "SDL_SetRenderDrawBlendMode"
-    fn fill(r: Renderer, rect: BoxF) -> bool = "SDL_RenderFillRect"
+    /// argb is opaque with 0xFF at the top. Text always is.
+    fn fill(r: Renderer, x: i32, y: i32, w: i32, h: i32, argb: u32) = "scene_fill"
+    fn label(e: Engine, f: Font, s: [u8], x: i32, y: i32, rgb: u32) = "scene_text"
     fn present(r: Renderer) -> bool = "SDL_RenderPresent"
     fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
     fn has_touch() -> bool = "vp_has_touch"
@@ -114,8 +114,8 @@ extern service Host {
     fn target(r: Renderer) -> Option<Texture> = "SDL_GetRenderTarget"
     fn onto(r: Renderer, t: Option<Texture>) -> bool = "SDL_SetRenderTarget"
     fn texture_size(t: Texture, mut w: f32, mut h: f32) -> bool = "SDL_GetTextureSize"
-    fn draw_texture(r: Renderer, t: Texture, from: BoxF, to: BoxF) -> bool = "SDL_RenderTexture"
-    fn free_texture(t: Texture) = "SDL_DestroyTexture"
+    fn draw_texture(r: Renderer, t: Texture, from: BoxF, to: BoxF) -> bool = "scene_picture"
+    fn free_texture(t: Texture) = "scene_free_texture"
 
     fn fonts() -> bool = "TTF_Init"
     fn quit_fonts() = "TTF_Quit"
@@ -125,30 +125,18 @@ extern service Host {
     fn measure(f: Font, s: [u8], max: i32, mut w: i32, mut len: u64) -> bool = "TTF_MeasureString"
     fn close_font(f: Font) = "font_close"
     fn engine(r: Renderer) -> Option<Engine> = "TTF_CreateRendererTextEngine"
-    fn destroy_engine(e: Engine) = "TTF_DestroyRendererTextEngine"
-    fn text(e: Engine, f: Font, s: [u8]) -> Option<Text> = "TTF_CreateText"
-    fn ink(t: Text, r: u8, g: u8, b: u8, a: u8) -> bool = "TTF_SetTextColor"
-    fn draw(t: Text, x: f32, y: f32) -> bool = "TTF_DrawRendererText"
-    fn free_text(t: Text) = "TTF_DestroyText"
+    fn destroy_engine(e: Engine) = "scene_destroy_engine"
 }
 
 struct Canvas { size: i32 = 14, r: Renderer, font: Font, big: Option<Font> = .None, engine: Engine, t: Theme, wallpaper: Option<Texture> = .None }
 
 fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } {
-    if w <= 0 || h <= 0 { return }
-    let _ = Host.color(c.r, (rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255)
-    let _ = Host.fill(c.r, BoxF { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() })
+    Host.fill(c.r, x, y, w, h, 0xFF000000 | rgb)
 }
 
 fn Canvas.box(c: Canvas, r: Rect, rgb: u32) needs { Host } { c.fill(r.x, r.y, r.w, r.h, rgb) }
 
-fn Canvas.label(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } {
-    if s.is_empty() { return }
-    let .Some(t) = Host.text(c.engine, c.font, s) else { return }
-    defer Host.free_text(t)
-    let _ = Host.ink(t, (rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255)
-    let _ = Host.draw(t, x.to_f32(), y.to_f32())
-}
+fn Canvas.label(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { Host.label(c.engine, c.font, s, x, y, rgb) }
 
 fn Canvas.width(c: Canvas, s: [u8]) -> i32 needs { Host } {
     let used = 0i32

@@ -119,13 +119,11 @@ fn Desktop.framed(mut d: Desktop, kind: i32, e: Event) -> Action {
 fn Desktop.paint_framing(d: Desktop, c: Canvas, w: i32, h: i32) needs { Host, Shots } {
     Shots.draw(c.r)
     let r = d.framing.area() ?? d.frame_at(d.framing.x, d.framing.y)
-    let _ = Host.blend(c.r, 1)
-    let _ = Host.color(c.r, 0, 0, 0, 130)
-    c.shade(0, 0, w, r.y)
-    c.shade(0, r.y + r.h, w, h - r.y - r.h)
-    c.shade(0, r.y, r.x, r.h)
-    c.shade(r.x + r.w, r.y, w - r.x - r.w, r.h)
-    let _ = Host.blend(c.r, 0)
+    let shade = 0x82000000u32
+    Host.fill(c.r, 0, 0, w, r.y, shade)
+    Host.fill(c.r, 0, r.y + r.h, w, h - r.y - r.h, shade)
+    Host.fill(c.r, 0, r.y, r.x, r.h, shade)
+    Host.fill(c.r, r.x + r.w, r.y, w - r.x - r.w, r.h, shade)
     c.fill(r.x, r.y, r.w, 1, c.t.accent)
     c.fill(r.x, r.y + r.h - 1, r.w, 1, c.t.accent)
     c.fill(r.x, r.y, 1, r.h, c.t.accent)
@@ -140,10 +138,4 @@ fn Desktop.paint_framing(d: Desktop, c: Canvas, w: i32, h: i32) needs { Host, Sh
     let room = std.num.min(c.width(hint) + d.px(40), w)
     c.fill((w - room) / 2, h - d.px(88), room, d.px(36), c.t.background)
     c.label_in((w - room) / 2 + d.px(20), h - d.px(80), room - d.px(40), c.t.text, hint)
-}
-
-/// Fills with the colour already set, for see-through shading.
-priv fn Canvas.shade(c: Canvas, x: i32, y: i32, w: i32, h: i32) needs { Host } {
-    if w <= 0 || h <= 0 { return }
-    let _ = Host.fill(c.r, BoxF { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() })
 }

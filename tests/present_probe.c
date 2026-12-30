@@ -1,5 +1,5 @@
 // An app that draws whenever it is told to, and reports when each frame was shown.
-// present [FRAMES [WORK_MS]]: prints every frame, then the median and worst delay from commit to screen.
+// present [FRAMES [WORK_MS [PATCH]]]: changes PATCH by PATCH pixels a frame, or all of them. Prints every frame, then the median and worst delay from commit to screen.
 #define _GNU_SOURCE
 #include <assert.h>
 #include <stdbool.h>
@@ -19,7 +19,8 @@ static struct xdg_wm_base *wm;
 static struct wp_presentation *presentation;
 static struct wl_surface *surface;
 static struct wl_buffer *buffer;
-static int wanted = 60, work, count, thrown, outputs;
+static uint32_t *pixels;
+static int wanted = 60, work, patch, width = 640, height = 480, count, thrown, outputs;
 static clockid_t clock_id = -1;
 static bool ended;
 static struct { uint64_t committed, shown; } frames[10000];
@@ -56,8 +57,11 @@ static const struct wl_callback_listener frame_listener = {frame};
 
 static void send(bool callback) {
     if (count >= wanted) return;
+    int w = patch ? patch : width, h = patch ? patch : height;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) pixels[y * width + x] = (uint32_t)count * 0x010305;
     wl_surface_attach(surface, buffer, 0, 0);
-    wl_surface_damage_buffer(surface, 0, 0, 64, 64);
+    wl_surface_damage_buffer(surface, 0, 0, w, h);
     if (callback) wl_callback_add_listener(wl_surface_frame(surface), &frame_listener, NULL);
     wp_presentation_feedback_add_listener(wp_presentation_feedback(presentation, surface), &feedback_listener,
                                           (void *)(intptr_t)count);
@@ -71,10 +75,22 @@ static void draw(void) {
 
 static void configure(void *d, struct xdg_surface *x, uint32_t serial) {
     xdg_surface_ack_configure(x, serial);
-    if (!count) draw();
+    if (count) return;
+    size_t size = (size_t)width * height * 4;
+    int fd = memfd_create("present", MFD_CLOEXEC);
+    assert(ftruncate(fd, size) == 0);
+    pixels = mmap(NULL, size, PROT_WRITE, MAP_SHARED, fd, 0);
+    assert(pixels != MAP_FAILED);
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
+    buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+    draw();
 }
 static const struct xdg_surface_listener xdg_listener = {configure};
-static void size(void *d, struct xdg_toplevel *t, int w, int h, struct wl_array *s) {}
+static void size(void *d, struct xdg_toplevel *t, int w, int h, struct wl_array *s) {
+    if (count || w <= 0) return;
+    width = w;
+    height = h;
+}
 static void nothing(void *d, struct xdg_toplevel *t) { exit(1); }
 static const struct xdg_toplevel_listener top_listener = {.configure = size, .close = nothing};
 static void clock_is(void *d, struct wp_presentation *p, uint32_t id) { clock_id = id; }
@@ -98,6 +114,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc > 1) wanted = atoi(argv[1]);
     if (argc > 2) work = atoi(argv[2]);
+    if (argc > 3) patch = atoi(argv[3]);
     assert(wanted > 2 && wanted <= 10000);
     struct wl_display *display = wl_display_connect(NULL);
     assert(display);
@@ -105,11 +122,6 @@ int main(int argc, char **argv) {
     wl_display_roundtrip(display);
     wl_display_roundtrip(display);
     assert(presentation && clock_id == CLOCK_MONOTONIC);
-    int fd = memfd_create("present", MFD_CLOEXEC);
-    assert(ftruncate(fd, 64 * 64 * 4) == 0);
-    memset(mmap(NULL, 64 * 64 * 4, PROT_WRITE, MAP_SHARED, fd, 0), 0xc0, 64 * 64 * 4);
-    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, 64 * 64 * 4);
-    buffer = wl_shm_pool_create_buffer(pool, 0, 64, 64, 64 * 4, WL_SHM_FORMAT_XRGB8888);
     surface = wl_compositor_create_surface(compositor);
     struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(wm, surface);
     xdg_surface_add_listener(xdg, &xdg_listener, NULL);

@@ -8,6 +8,7 @@
 #include "dnd.h"
 #include "events.h"
 #include "output.h"
+#include "scene.h"
 #include "session.h"
 #include "xwayland.h"
 extern char **environ;
@@ -181,6 +182,7 @@ int vp_wait(int timeout, Event *out) {
         case EVENT_FLIP: out_tick(); return 0; // its display can take the next frame
         case EVENT_JOB_DONE: job_take(e.user.data1); break;
         case EVENT_SHOT_SAVED: shot_take(e.user.data1); break;
+        case EVENT_EXPOSED: scene_forget(-1); break;
         }
         return e.user.code;
     case SDL_EVENT_DROP_BEGIN:
@@ -191,7 +193,9 @@ int vp_wait(int timeout, Event *out) {
         return 0;
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return EVENT_QUIT;
-    case SDL_EVENT_WINDOW_EXPOSED: return EVENT_EXPOSED;
+    case SDL_EVENT_WINDOW_EXPOSED:
+        scene_forget(-1);
+        return EVENT_EXPOSED;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
         SDL_Window *window = SDL_GetWindowFromEvent(&e);

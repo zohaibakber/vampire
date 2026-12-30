@@ -45,6 +45,8 @@ check: prepare
 
 # Each runs on its own private display, socket and bus, so they run side by side.
 SMOKE := input popup present layer bus greeter job sound shot notify settings files files_drag xwayland dnd displays scale ime
+# Every frame is also drawn whole and compared.
+export VAMPIRE_CHECK_FRAMES := 1
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build
 	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)

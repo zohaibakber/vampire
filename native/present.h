@@ -11,6 +11,9 @@ void present_discard(struct wl_list *feedback);
 // Drawn for this display. Both lists are emptied and kept until the frame lands.
 void present_drawn(int slot, struct wl_list *frames, struct wl_list *feedback);
 
+// Someone waits to hear that this display showed a frame.
+bool present_waiting(int slot);
+
 typedef struct {
     uint64_t at, period; // nanoseconds, CLOCK_MONOTONIC
     uint32_t sequence;

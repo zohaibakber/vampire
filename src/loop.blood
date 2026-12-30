@@ -330,6 +330,7 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     l.d.screens[at].dirty = false
     // Too small to use, but never too small to cover.
     if !(l.d.screens[at].usable() || l.d.overlay.secure() || l.d.greeter) { return true }
+    l.look.fit(w, h)
     if !Outputs.begin(slot) { return true }
     let r = l.look.canvas.r
     if l.serve {
@@ -341,14 +342,13 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     let free = l.d.overlay == .None || !here
     let focused = l.d.desks[l.d.screens[at].desk].focused() ?? 0
     l.d.screens[at].fullscreen = l.serve && free && !l.d.overlay.secure() && Wayland.fullscreen(focused)
-    l.look.fit(w, h)
     if l.d.cfg.bar { l.d.measure_bar(l.look.canvas, at) }
     l.services.notices.size = l.d.cfg.font_size
     paint(l.look.canvas, l.d, at, l.serve)
     if here && l.d.overlay == .None { l.services.notices.paint(l.look.canvas, l.d.work()) }
     if here && l.d.shoot is .Some(shot) { l.d.take_shot(r, shot) }
-    if !Outputs.end(slot) { return false }
     if l.serve { Wayland.presented(slot) }
+    if !Outputs.end(slot) { return false }
     // Framing began or ended with this frame, so paint another.
     if framing != (l.d.overlay == .Shoot) { l.d.redraw_focused() }
     true

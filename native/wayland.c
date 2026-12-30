@@ -16,6 +16,7 @@
 #include "layer.h"
 #include "output.h"
 #include "present.h"
+#include "scene.h"
 #include "screen.h"
 #include "scale.h"
 #include "generated/input-method-v2.h"
@@ -71,6 +72,8 @@ typedef struct {
     SDL_Rect geometry, next_geometry;
     Positioner rule;
     SDL_Texture *texture;
+    uint64_t version, since; // of its content: now, and when it was last drawn
+    SDL_Rect changed;        // between those two, in pixels of the buffer
     uint64_t id;
     char *title;
     uint64_t xserial;
@@ -220,7 +223,9 @@ static void resize_surface(Surface *s) {
 static void render(const Surface *s, SDL_FRect region, SDL_FRect dst) {
     float x = s->source.w / s->w, y = s->source.h / s->h;
     SDL_FRect src = {s->source.x + region.x * x, s->source.y + region.y * y, region.w * x, region.h * y};
-    SDL_RenderTexture(renderer, s->texture, &src, &dst);
+    Image image = {s->texture, src, dst, s->id, s->version, s->since};
+    SDL_RectToFRect(&s->changed, &image.changed);
+    scene_image(renderer, &image);
 }
 
 // The part of the surface that is the window, without client-side shadows.
@@ -649,6 +654,7 @@ static void show(Surface *s) {
         return;
     }
     bool fresh = !s->texture;
+    SDL_Rect news = c->damage;
     DmaBuf *dma = dmabuf_from(c->buffer);
     if (dma) {
         if (!dmabuf_texture(dma)) { // a failed import: keep what is on screen
@@ -666,6 +672,12 @@ static void show(Surface *s) {
         if (!upload(s)) return;
     }
     drop_buffer(c);
+    // Without a word on what is new, everything is.
+    c->damage = (SDL_Rect){0};
+    if (SDL_RectEmpty(&news)) news = (SDL_Rect){0, 0, s->texture->w, s->texture->h};
+    if (SDL_RectEmpty(&s->changed)) s->changed = news;
+    else SDL_GetRectUnion(&s->changed, &news, &s->changed);
+    s->version++;
     apply_size(s);
     if (s->xrole && s->xid && !s->menu) s->visible = true;
     if (s->layer) {
@@ -1166,12 +1178,14 @@ void vp_cursor_moved(int old, int slot) {
     dirty |= 1u << slot;
 }
 
-void vp_draw_cursor(int slot, int x, int y) {
+SDL_Rect vp_draw_cursor(int slot, int x, int y) {
     Surface *s = cursor;
+    SDL_Rect at = {x + pixels(s, s->offset_x), y + pixels(s, s->offset_y), s->w, s->h};
     put(s, slot);
     render(s, (SDL_FRect){0, 0, s->w, s->h},
-           (SDL_FRect){x + pixels(s, s->offset_x), y + pixels(s, s->offset_y), s->w, s->h});
+           (SDL_FRect){at.x, at.y, at.w, at.h});
     present_drawn(slot, &s->frames, &s->feedback);
+    return at;
 }
 
 static bool claim_drag_icon(Resource *icon, bool commit) {
@@ -1348,12 +1362,12 @@ const char *vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
         s->host_x = x;
         s->host_y = y;
         SDL_Rect g = geometry(s);
-        SDL_SetRenderClipRect(renderer, &(SDL_Rect){x, y, w, h});
+        scene_clip(&(SDL_Rect){x, y, w, h});
         draw_subsurfaces(s, x - g.x, y - g.y, true, 0);
         if (s->texture) render(s, (SDL_FRect){g.x, g.y, g.w, g.h},
                                (SDL_FRect){x, y, tile_extent(s, g.w, w), tile_extent(s, g.h, h)});
         draw_subsurfaces(s, x - g.x, y - g.y, false, 0);
-        SDL_SetRenderClipRect(renderer, NULL);
+        scene_clip(NULL);
         return s->title;
     }
     return NULL;
@@ -1763,15 +1777,19 @@ void vp_presented(int screen) {
         // Withhold frame callbacks while a workspace is hidden.
         if (s->drawn) present_drawn(screen, &s->frames, &s->feedback);
         else if (s->visible && s->active) configure(s, s->width, s->height, false);
+        if (s->drawn) {
+            s->since = s->version;
+            s->changed = (SDL_Rect){0};
+        }
         s->shown = s->drawn;
         s->drawn = false;
     }
-    if (!out_flipping(screen)) vp_landed(screen, (Landing){.at = out_now()});
-    wl_display_flush_clients(display);
 }
 
 void vp_landed(int slot, Landing landing) {
-    if (display) present_landed(slot, landing);
+    if (!display) return;
+    present_landed(slot, landing);
+    wl_display_flush_clients(display);
 }
 
 // Nothing may take input any more: the screen is locking.

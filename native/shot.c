@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include "clipboard.h"
 #include "events.h"
+#include "output.h"
+#include "scene.h"
 
 typedef struct {
     SDL_Surface *frame;
@@ -34,6 +36,8 @@ void shot_thaw(void) {
 // Call after drawing a frame and before presenting it.
 bool shot_freeze(SDL_Renderer *r) {
     shot_thaw();
+    scene_end();
+    scene_forget(out_painting()); // the pointer of a window is drawn after this, past the list
     frozen = SDL_RenderReadPixels(r, NULL);
     shown = frozen ? SDL_CreateTextureFromSurface(r, frozen) : NULL;
     if (!shown) { shot_thaw(); return false; }
@@ -41,7 +45,12 @@ bool shot_freeze(SDL_Renderer *r) {
     return true;
 }
 
-void shot_draw(SDL_Renderer *r) { if (shown) SDL_RenderTexture(r, shown, NULL, NULL); }
+void shot_draw(SDL_Renderer *r) {
+    static uint64_t version;
+    if (!shown) return;
+    SDL_FRect all = {0, 0, shown->w, shown->h};
+    scene_image(r, &(Image){.texture = shown, .from = all, .to = all, .id = 1ull << 62, .version = ++version});
+}
 
 // Writes under a hidden name first, so whatever watches the folder only ever sees whole pictures.
 static bool store(const char *path, const void *data, size_t size) {

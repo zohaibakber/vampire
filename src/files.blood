@@ -324,8 +324,8 @@ priv fn Files.usual_nap(f: Files, tally: Tally) -> i32 needs { Host } {
     if f.pending is .Some(_) || f.places_due || f.naming != 0 || (!f.checking.is_empty() && age < LATE_MS) {
         return if age < LATE_MS { 8 } else if age < 2000 { 50 } else { 250 }
     }
-    if !f.peek.busy.is_empty() {
-        let reading = Host.ticks() - f.peek.asked
+    let reading = Host.ticks() - f.peek.asked
+    if !f.peek.busy.is_empty() && reading < STUCK_MS {
         return if reading < LATE_MS { 8 } else if reading < 2000 { 50 } else { 250 }
     }
     if f.finished < f.sent || f.counting(tally) { 100 }

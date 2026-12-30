@@ -361,7 +361,9 @@ priv fn SettingsApp.draw_banner(mut app: SettingsApp, mut u: Ui, x: i32, top: i3
     0
 }
 
-fn settings_app(args: Vec<str>) -> u8 needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+fn settings_app(args: Vec<str>) -> u8
+    needs { Host, Ctl, Pictures, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+{
     let start_page = Page.Appearance
     if args.len() > 2 { std.sys.Stdio.eprintln("usage: vampire settings [PAGE]"); return 1 }
     if args.len() == 2 {
@@ -378,8 +380,51 @@ fn settings_app(args: Vec<str>) -> u8 needs { Host, Ctl, std.sys.Fs, std.sys.Env
     }
     app.reload()
 
+    // Pictures are read beside the window, which a large photo or a slow drive would hold up.
+    let wants = std.sync.Channel<Want>.new(0)
+    let seen = std.sync.Channel<Seen>.new(0)
+    scope {
+        let one = fork { peek(wants, seen, "") }
+        let other = fork { peek(wants, seen, "") }
+        app.serve(mut u, wants, seen)
+        std.sync.Channel.close(wants)
+        // As in Files: a reader at work needs SDL, and one stuck on a dead drive never ends.
+        if app.loading() {
+            Host.destroy_window(u.win)
+            std.os.exit(0)
+        }
+        std.tasks.Task.join_ok(move one)
+        std.tasks.Task.join_ok(move other)
+    }
+    std.sync.Channel.release(move wants)
+    std.sync.Channel.release(move seen)
+    for thumb in app.thumbs { if thumb.tex is .Some(tex) { Host.free_texture(tex) } }
+    Host.free_font_families()
+    u.close()
+    0
+}
+
+priv fn SettingsApp.loading(app: SettingsApp) -> bool { app.thumbs.find_index({ t => t.step == .Asked }) is .Some(_) }
+
+/// Takes in the wallpapers that have been read.
+priv fn SettingsApp.collect(mut app: SettingsApp, u: Ui, seen: std.sync.Channel<Seen>) needs { Host } {
+    loop {
+        let .Ok(found) = seen.try_recv() else { return }
+        for i in 0..app.thumbs.len() {
+            if !same_bytes(app.thumbs[i].path, found.want.path) { continue }
+            app.thumbs[i].step = .Read
+            if found.sight is .Picture { surface } { app.thumbs[i].tex = Host.texture(u.s.canvas.r, surface) }
+        }
+        if found.sight is .Picture { surface } { Host.free_picture(surface) }
+    }
+}
+
+priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Channel<Want>, seen: std.sync.Channel<Seen>)
+    needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
+{
     while u.next() {
         u.wake = -1
+        app.collect(u, seen)
         if app.revert.active && revert_expired(app.revert, Host.ticks()) { app.revert_displays(mut u) }
         if u.kind == FOCUSED && file_stamp_of(app.user_path) != app.user_stamp { app.reload(); u.restyle() }
         if app.page == .Displays { app.poll_displays(mut u) }
@@ -407,7 +452,7 @@ fn settings_app(args: Vec<str>) -> u8 needs { Host, Ctl, std.sys.Fs, std.sys.Env
         if !app.search.is_empty() { app.draw_search(mut u, mut col) }
         else {
             match app.page {
-                .Appearance => app.draw_appearance(mut u, mut col),
+                .Appearance => app.draw_appearance(mut u, mut col, wants),
                 .Displays => app.draw_displays(mut u, mut col),
                 .Windows => app.draw_catalog_page(mut u, mut col, .Windows),
                 .Panel => app.draw_catalog_page(mut u, mut col, .Panel),
@@ -434,11 +479,8 @@ fn settings_app(args: Vec<str>) -> u8 needs { Host, Ctl, std.sys.Fs, std.sys.Env
         app.draw_display_revert(mut u)
         app.save_due(mut u)
         if app.revert.active { u.wake = if u.wake < 0 { 200 } else { std.num.min(u.wake, 200) } }
+        if app.loading() { u.wake = if u.wake < 0 { 16 } else { std.num.min(u.wake, 16) } }
         u.end()
     }
     if app.revert.active { app.revert_displays(mut u) }
-    for thumb in app.thumbs { if thumb.tex is .Some(tex) { Host.free_texture(tex) } }
-    Host.free_font_families()
-    u.close()
-    0
 }

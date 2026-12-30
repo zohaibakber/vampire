@@ -95,7 +95,7 @@ fn cached_thumb(cache: [u8], path: [u8], time: i64, sizes: [str]) -> Option<Vec<
     let uri = thumb_uri(path)
     let name = bytes_of("${md5_hex(uri)}.png")
     for size in sizes {
-        let .Ok(read) = read_regular(join_path(join_path(cache, size), name), { _ => THUMB_MOST }) else { continue }
+        let .Ok(read) = read_regular(join_path(join_path(cache, size), name), THUMB_MOST) else { continue }
         if made_of(read.0, uri, time) { return .Some(read.0.clone()) }
     }
     .None

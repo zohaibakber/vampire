@@ -22,8 +22,8 @@ struct Busy { key: Vec<u8>, preview: bool, since: u64 }
 
 /// What the preview shows, once read.
 priv struct Shown {
-    path: Vec<u8>
-    key: Vec<u8>
+    want: Want
+    /// Of a picture, .Nothing: the texture is what is left of it.
     sight: Sight
     pixels: Option<(u32, u32)>
     texture: Option<Texture> = .None
@@ -37,15 +37,13 @@ struct Peek {
     rows: Map<Vec<u8>, Small> = Map.new<Vec<u8>, Small>()
     /// Rows on screen without a picture yet, collected afresh by each pass.
     wanted: Vec<Want> = []
-    /// What the preview is of, while it is open.
-    preview: Option<Want> = .None
     shown: Option<Shown> = .None
     busy: Vec<Busy> = []
     pass: u64 = 0
     /// When the readers were last given something.
     asked: u64 = 0
-    /// What the preview was last asked to show, and since when.
-    looking: Vec<u8> = []
+    /// What the preview is of while it is open, and since when.
+    looking: Option<Want> = .None
     since: u64 = 0
     /// The window has been drawn again to say that it is slow.
     said: bool = false
@@ -109,16 +107,15 @@ fn wrap(lines: Vec<str>, cols: u64) -> Vec<str> {
 fn Peek.begin(mut p: Peek, previewing: bool) needs { Host } {
     p.pass += 1
     p.wanted.clear()
-    p.preview = .None
     if !previewing {
-        p.looking.clear()
+        p.looking = .None
         p.drop_shown()
     }
 }
 
 fn Peek.send(mut p: Peek, wants: std.sync.Channel<Want>) needs { Host } {
     let preview: Option<Want> = .None
-    if p.preview is .Some(want) && !p.shown_is(want.key()) { preview = .Some(want.dup()) }
+    if p.looking is .Some(want) && !p.settled(want) { preview = .Some(want.dup()) }
     let now = Host.ticks()
     for want in move to_read(preview, p.wanted, p.busy, now) {
         p.busy.push(Busy { key: want.key(), preview: want.preview, since: now })
@@ -150,6 +147,11 @@ fn Peek.take(mut p: Peek, r: Renderer, move seen: Seen) -> str needs { Host } {
     let Seen { want, sight, pixels } = move seen
     let key = want.key()
     p.busy.retain({ b => !same_bytes(b.key, key) })
+    // The preview has moved on.
+    if want.preview && !(p.looking is .Some(now) && now.same_file(want)) {
+        if sight is .Picture { surface } { Host.free_picture(surface) }
+        return ""
+    }
     let texture: Option<Texture> = .None
     if sight is .Picture { surface } {
         texture = Host.texture(r, surface)
@@ -159,11 +161,6 @@ fn Peek.take(mut p: Peek, r: Renderer, move seen: Seen) -> str needs { Host } {
     if !want.preview {
         if p.keep(move key, texture) is .Some(old) { Host.free_texture(old) }
         return "thumbnail ${if texture is .Some(_) { "of" } else { "none for" }} $name"
-    }
-    // The preview has moved on.
-    if !same_bytes(key, p.looking) {
-        if texture is .Some(t) { Host.free_texture(t) }
-        return ""
     }
     let what = match sight {
         .Picture { .. } => match pixels {
@@ -175,17 +172,22 @@ fn Peek.take(mut p: Peek, r: Renderer, move seen: Seen) -> str needs { Host } {
         .Nothing { why } => "nothing: $why",
     }
     // A picture read again for a window of another size stays where it was.
-    let at = if p.shown is .Some(old) && same_bytes(old.path, want.path) { old.at } else { 0 }
+    let at = if p.shown is .Some(old) && same_bytes(old.want.path, want.path) { old.at } else { 0 }
     p.drop_shown()
-    p.shown = .Some(Shown { path: want.path.clone(), key: move key, sight: move sight, pixels, texture, at })
+    let sight = if sight is .Picture { .. } { Sight.Nothing { why: if texture is .None { "Too large to show." } else { "" } } } else { move sight }
+    p.shown = .Some(Shown { want: move want, sight: move sight, pixels, texture, at })
     "preview $name: $what"
 }
 
-priv fn Peek.shown_is(p: Peek, key: [u8]) -> bool { p.shown is .Some(s) && same_bytes(s.key, key) }
+/// Whether what is shown answers `want`. Only a picture is read again for another size of window.
+priv fn Peek.settled(p: Peek, want: Want) -> bool {
+    p.shown is .Some(s) && s.want.same_file(want) && (s.texture is .None || (s.want.w == want.w && s.want.h == want.h))
+}
 
 /// True once, when a preview has been waited for long enough to say so.
 fn Peek.late(mut p: Peek) -> bool needs { Host } {
-    if p.said || p.looking.is_empty() || p.shown_is(p.looking) || Host.ticks() - p.since < LATE_MS { return false }
+    let .Some(want) = p.looking else { return false }
+    if p.said || p.settled(want) || Host.ticks() - p.since < LATE_MS { return false }
     p.said = true
     true
 }
@@ -263,10 +265,11 @@ priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown) needs {
         if more { s.rows.push("…") }
         s.cols = cols
     }
+    let page = std.num.max(LINE_HIGH, body.h - LINE_HIGH)
     if u.kind == KEY_DOWN && u.mods == 0 {
         match u.key {
-            KEY_PAGE_UP => s.at -= body.h - LINE_HIGH,
-            KEY_PAGE_DOWN => s.at += body.h - LINE_HIGH,
+            KEY_PAGE_UP => s.at -= page,
+            KEY_PAGE_DOWN => s.at += page,
             KEY_HOME => s.at = 0,
             KEY_END => s.at = std.i32.MAX,
             _ => {},
@@ -276,7 +279,7 @@ priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown) needs {
     u.scroll(PREVIEW_SCROLL, body, s.rows.len().to_i32() * LINE_HIGH + 12, mut s.at)
     u.clip(Rect { w: body.w - 10, ..body })
     let first = (s.at / LINE_HIGH).to_u64()
-    for k in first..std.num.min(s.rows.len(), first + (body.h / LINE_HIGH).to_u64() + 2) {
+    for k in first..std.num.min(s.rows.len(), first + (std.num.max(0, body.h) / LINE_HIGH).to_u64() + 2) {
         if s.rows[k].is_empty() { continue }
         let line = u.screen(Rect { x: body.x + 10, y: body.y + 6 + k.to_i32() * LINE_HIGH - s.at, w: body.w - 20, h: LINE_HIGH })
         Host.label(u.s.canvas.engine, mono.1, s.rows[k], line.x, line.y, t.text)
@@ -288,14 +291,15 @@ priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown) needs {
 priv fn Peek.draw_body(mut p: Peek, mut u: Ui, body: Rect, path: [u8], kind: Kind, link: bool) needs { Host } {
     let t = u.theme()
     let kept = std.mem.take(mut p.shown)
-    if !(kept is .Some(s) && same_bytes(s.path, path)) {
+    if !(kept is .Some(s) && same_bytes(s.want.path, path)) {
         p.shown = move kept
         if Host.ticks() - p.since >= LATE_MS { centred(u, body, t.muted, "Reading…") }
         return
     }
     let .Some(s) = move kept else { return }
-    match s.sight {
-        .Picture { .. } => if s.texture is .Some(picture) { draw_fitted(u, picture, body) },
+    if s.texture is .Some(picture) { draw_fitted(u, picture, body) }
+    else { match s.sight {
+        .Picture { .. } => {},
         .Text { .. } => p.draw_text(mut u, body, mut s),
         .Folder { items, hidden, more } => {
             let count = if items == 1 { "1 item" } else { "$items items" }
@@ -303,7 +307,7 @@ priv fn Peek.draw_body(mut p: Peek, mut u: Ui, body: Rect, path: [u8], kind: Kin
             icon_and_words(u, body, kind, link, held, if hidden > 0 { "and $hidden hidden" } else { "" })
         },
         .Nothing { why } => icon_and_words(u, body, kind, link, why, ""),
-    }
+    } }
     p.shown = .Some(move s)
 }
 
@@ -312,7 +316,7 @@ priv fn Files.details(f: Files, i: u64) -> str needs { Posix } {
     let kind: Kind = f.entries[i].kind
     let out = if f.entries[i].link { "Link to a ${std.text.lower(kind_word(kind))}" } else { kind_word(kind) }
     let pictured = false
-    if f.peek.shown is .Some(s) && same_bytes(s.path, f.path_of(i)) && s.pixels is .Some(size) {
+    if f.peek.shown is .Some(s) && same_bytes(s.want.path, f.path_of(i)) && s.pixels is .Some(size) {
         out.push("  ·  ${size.0} × ${size.1} pixels")
         pictured = true
     }
@@ -377,13 +381,11 @@ fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { H
         path: path.clone(), size: f.entries[i].size, time: f.entries[i].time, w: room.w, h: room.h
         folder: f.entries[i].kind == .Folder, preview: true
     }
-    let key = want.key()
-    if !same_bytes(key, f.peek.looking) {
-        f.peek.looking = move key
+    if !(f.peek.looking is .Some(before) && before.same_file(want)) {
         f.peek.since = Host.ticks()
         f.peek.said = false
     }
-    f.peek.preview = .Some(move want)
+    f.peek.looking = .Some(move want)
     f.peek.draw_body(mut u, body, path, f.entries[i].kind, f.entries[i].link)
     u.text(Rect { x: panel.x + 16, y: panel.y + panel.h - 32, w: panel.w - 32, h: 24 }, t.muted, f.details(i))
     true

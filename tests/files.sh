@@ -820,6 +820,17 @@ JPEG = base64.b64decode(
     'AAAJB//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AM/skULAAAAAAAAAAATxVNLEAAAAAAAAAAB//9k=')
 # 64x48, all green.
 WEBP = base64.b64decode('UklGRiQAAABXRUJQVlA4TBcAAAAvP8ALAAdQ5FIUpf8BICH8Xy9G9D/1AwA=')
+# 16x16, all green, in the four inks of print.
+INKS = base64.b64decode(
+    '/9j/7gAOQWRvYmUAZAAAAAAC/9sAQwANCQoLCggNCwoLDg4NDxMgFRMSEhMnHB4XIC4pMTAuKS0sMzpKPjM2RjcsLUBXQUZMTlJTUjI+WmFa'
+    'UGBKUVJP/9sAQwEODg4TERMmFRUmTzUtNU9PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09P/8AAFAgA'
+    'EAAQBAEiAAIRAQMRAQQiAP/EABYAAQEBAAAAAAAAAAAAAAAAAAAFBv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAA'
+    'AAAG/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAA4EAQACEQMRBAAAPwCSASHDWAP/2Q==')
+# 16x16, moving, blue in its first frame.
+MOVING = base64.b64decode(
+    'UklGRroAAABXRUJQVlA4WAoAAAASAAAADwAADwAAQU5JTQYAAAD/////AABBTk1GKgAAAAAAAAAAAA8AAA8AAGQAAAJWUDhMEQAAAC8PwAMA'
+    'B1CUUpS7/4GI6H8AAEFOTUYqAAAAAAAAAAAADwAABwAAZAAAAlZQOEwRAAAALw/AARAH0L4GNbGqgYjofwAAQU5NRioAAAAAAAAAAAAPAAAH'
+    'AABkAAAAVlA4TBEAAAAvD8ABAAdQlFKUu/+BiOh/AAA=')
 
 def turned(jpeg, turn):
     """The same photo from a camera held another way."""
@@ -859,6 +870,9 @@ def previews():
     os.symlink('/dev/zero', pics + '/zero.png')
     put(pics + '/zz-photo.jpg', turned(JPEG, 6))
     put(pics + '/zz-web.webp', WEBP)
+    put(pics + '/zzz-inks.jpg', INKS)
+    put(pics + '/zzz-moving.webp', MOVING)
+    put(pics + '/zzz-words', b'BMW maintenance log, 2026: oil and filters\n' * 200)
     thumbnail(pics + '/shared.jpg', GREEN)
     thumbnail(pics + '/stale.jpg', GREEN, age=60)
     # Waits until somebody opens the pipe to read it, which nobody should.
@@ -929,8 +943,21 @@ def previews():
     app.shot('preview-photo')
     step('Down', r'zz-web\.webp: picture 64x48')
     shows(MIDDLE, GREEN)
-    key('Down')
-    step('Up', r'zz-photo\.jpg: .*')
+    step('Down', r'zzz-inks\.jpg: picture 16x16')
+    shows(MIDDLE, GREEN)
+    step('Down', r'zzz-moving\.webp: picture 16x16')
+    shows(MIDDLE, BLUE)
+    step('Down', r'zzz-words: text of 200 lines')
+    # Another size of window wraps the text anew without reading it again, down to no room at all.
+    read = app.lines().count('preview zzz-words')
+    for width, height in [(700, 400), (480, 120), (app.w, app.h)]:
+        x.XResizeWindow(display, c_ulong(app.window), width, height)
+        x.XSync(display, 0)
+        time.sleep(0.2)
+        assert app.proc.poll() is None, f'Files died at {width}x{height}: {app.lines()[-300:]}'
+        key('Page_Down')
+    assert app.lines().count('preview zzz-words') == read
+    step('Up', r'zzz-moving\.webp: .*')
     assert writer.poll() is None, 'the pipe was opened'
     assert peak_mb() < 700, f'{peak_mb()} MB'
     key('Escape')

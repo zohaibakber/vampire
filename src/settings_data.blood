@@ -441,7 +441,10 @@ fn parse_drm_uevent(text: str) -> str {
     else if !driver.is_empty() { driver } else { pci }
 }
 
-struct Thumb { path: str, name: str, tex: Option<Texture> = .None, tried: bool = false }
+@derive(Copy, Eq)
+enum ThumbStep { Unseen, Asked, Read }
+
+struct Thumb { path: str, name: str, tex: Option<Texture> = .None, step: ThumbStep = .Unseen }
 
 priv const PICTURE_ENDS: [str; 5] = [".jpg", ".jpeg", ".png", ".webp", ".bmp"]
 

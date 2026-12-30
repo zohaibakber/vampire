@@ -299,7 +299,7 @@ priv fn SettingsApp.draw_colors(mut app: SettingsApp, mut u: Ui, mut c: Column) 
     c.gap(10)
 }
 
-priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs } {
+priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>) needs { Host } {
     let at = TomlKey { section: "theme", key: "wallpaper" }
     app.setting_row(mut u, mut c, "Wallpaper", at, 1220)
     if c.row(42) is .Some(r) {
@@ -323,22 +323,14 @@ priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Colum
     let cols = std.num.max(2, std.num.min(4, c.w / 140))
     let tw = (c.w - 10 * (cols - 1)) / cols
     let rows = (app.thumbs.len().to_i32() + cols - 1) / cols
-    let loaded_one = false
-    let more = false
     for row in 0..rows {
         let .Some(band) = c.row(106) else { continue }
         for col in 0..cols {
             let i = (row * cols + col).to_u64()
             if i >= app.thumbs.len() { break }
-            if !app.thumbs[i].tried {
-                if !loaded_one {
-                    app.thumbs[i].tried = true
-                    loaded_one = true
-                    if open_picture(app.thumbs[i].path, 512, 512) is .Some(surf) {
-                        app.thumbs[i].tex = Host.texture(u.s.canvas.r, surf)
-                        Host.free_picture(surf)
-                    }
-                } else { more = true }
+            if app.thumbs[i].step == .Unseen {
+                app.thumbs[i].step = .Asked
+                let _ = wants.try_send(Want { path: bytes_of(app.thumbs[i].path), size: 0, time: 0, w: 512, h: 512 })
             }
             let r = Rect { x: band.x + col * (tw + 10), y: band.y, w: tw, h: 96 }
             let sel = app.cfg.wallpaper == app.thumbs[i].path
@@ -357,16 +349,15 @@ priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Colum
                 }
             } else {
                 u.text(Rect { x: img.x + 8, y: img.y + img.h / 2 - 12, w: img.w - 16, h: 24 }, u.theme().muted,
-                    if app.thumbs[i].tried { "Unavailable" } else { "Loading…" })
+                    if app.thumbs[i].step == .Read { "Unavailable" } else { "Loading…" })
             }
             u.text(Rect { x: r.x + 6, y: r.y + r.h - 22, w: r.w - 12, h: 20 }, if sel { u.theme().accent } else { u.theme().text }, app.thumbs[i].name)
             if sel { u.outline(r, u.theme().accent) }
         }
     }
-    if more { u.wake = 16 }
 }
 
-fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs } {
+fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>) needs { Host } {
     if app.fonts.is_empty() { app.fonts = parse_font_families(Host.font_families().to_str() ?? "") }
     app.draw_presets(mut u, mut c)
     app.draw_colors(mut u, mut c)
@@ -385,7 +376,7 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) n
     for i in 0..app.catalog.len() {
         if app.catalog[i].page == .Appearance && app.catalog[i].kind is .Slider { .. } { app.draw_catalog_entry(mut u, mut c, i) }
     }
-    app.draw_wallpaper(mut u, mut c)
+    app.draw_wallpaper(mut u, mut c, wants)
 }
 
 priv fn SettingsApp.draw_xkb_row(

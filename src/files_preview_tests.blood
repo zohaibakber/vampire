@@ -59,6 +59,7 @@ test "a picture's size is read from its first bytes" {
     assert measure(bytes_of("GIF89a, which nothing here reads, padded out")) is .None
     assert measure(png_claiming(1, 1)[0..20]) is .None
     assert measure(bytes_of("BM")) is .None
+    assert measure(bytes_of("BMW maintenance log, oil change")) is .None
 }
 
 /// The start of a JPEG of 4000 by 3000, taken with the camera held as `turn` says.
@@ -104,6 +105,15 @@ test "each kind of WebP says its size" {
     for b in [0x9du8, 1, 0x2a, 0x80, 0x07, 0x38, 0x04] { lossy.push(b) }
     assert measure(lossy) is .Some(c) && c.w == 1920 && c.h == 1080
     assert measure(head[0..29]) is .None
+    assert measure(bytes_of("RIFF....WEBPVP8 and then words, no picture")) is .None
+    // The way up comes last: here on its side, after another part of an odd length.
+    for i in 0..5u64 { head[16 + i] = [10u8, 0, 0, 0, 8][i] }
+    for b in [0x4du8, 0x4f, 0x4f, 0x4e, 1, 0, 0, 0, 7, 0] { head.push(b) }
+    head.push_bytes(bytes_of("EXIF"))
+    for b in [26u8, 0, 0, 0] { head.push(b) }
+    head.push_bytes(jpeg_claiming(6, true)[12..38])
+    assert measure(head) is .Some(d) && d.w == 1080 && d.h == 1920 && d.turn == 6
+    for n in 30..head.len() { let _ = measure(head[0..n]) }
 }
 
 test "pictures too large to decode are refused before decoding" {
@@ -192,13 +202,13 @@ test "only ordinary files are opened, and only as far as asked" {
         let root = bytes_of(files_temp()?)
         let file = join_path(root, "file")
         files_put(file, "0123456789")?
-        let .Ok(read) = read_regular(file, { _ => 4u64 }) else { assert false; return }
+        let .Ok(read) = read_regular(file, 4u64) else { assert false; return }
         assert same_bytes(read.0, "0123") && read.1.size == 10
-        assert read_regular(file, { size => size + 100 }) is .Ok(whole) && same_bytes(whole.0, "0123456789")
+        assert read_regular(file, 100) is .Ok(whole) && same_bytes(whole.0, "0123456789")
         files_link(join_path(root, "zero"), "/dev/zero")?
-        assert read_regular(join_path(root, "zero"), { _ => 100u64 }) is .Err(_)
-        assert read_regular(root, { _ => 100u64 }) is .Err(_)
-        assert read_regular(join_path(root, "gone"), { _ => 100u64 }) is .Err(_)
+        assert read_regular(join_path(root, "zero"), 100u64) is .Err(_)
+        assert read_regular(root, 100u64) is .Err(_)
+        assert read_regular(join_path(root, "gone"), 100u64) is .Err(_)
     }
 }
 

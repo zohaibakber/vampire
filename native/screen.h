@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <wayland-server.h>
 
+void screen_rescale(void);
 bool screen_init(struct wl_display *display);
 // Call after wl_display_destroy_clients() and before wl_display_destroy().
 void screen_finish(void);

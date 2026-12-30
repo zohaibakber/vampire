@@ -15,6 +15,7 @@ priv const MENU_ROWS: u64 = 12
 const LINE: i32 = 36
 
 struct Ui {
+    win: Window
     s: Look
     paths: Vec<str>
     w: i32 = 0
@@ -80,7 +81,11 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.
     if !Host.init(0x20) || !Host.fonts() { return .None }
     Host.repeats(true)
     let .Some(win) = Host.app_window("$title\0", w, h) else { return .None }
-    let _ = Host.minimum(win, 480, 320)
+    // A tile may have fewer logical units than our usual minimum. Let SDL
+    // accept its configure instead of stretching a larger buffer to fit.
+    if !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").starts_with("vampire-") {
+        let _ = Host.minimum(win, 480, 320)
+    }
     let .Some(r) = Host.renderer(win, .None) else { return .None }
     let normal = density_size(Host.display_scale(win))
     if !loaded.explicit_size { cfg.font_size = normal }
@@ -88,7 +93,7 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.
     let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return .None }
     let canvas = Canvas { size: cfg.font_size, r, font, engine, t: cfg.theme }
     let s = Look { normal, canvas, stamp: config_stamp(paths), family: cfg.font.clone(), size: cfg.font_size, wallpaper: cfg.wallpaper.clone() }
-    .Some(Ui { s, paths, clip: Rect { x: 0, y: 0, w, h } })
+    .Some(Ui { win, s, paths, clip: Rect { x: 0, y: 0, w, h } })
 }
 
 /// Waits for something to happen and starts a pass. False when the window was closed.
@@ -164,7 +169,7 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
             u.held = false
             Host.forget_keys()
         },
-        FOCUSED => u.restyle(),
+        FOCUSED | DISPLAYS => u.restyle(),
         LEFT => {
             u.x = -1
             u.y = -1
@@ -180,7 +185,9 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
 fn Ui.restyle(mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
     u.paths = config_paths()
     let stamp = config_stamp(u.paths)
-    if stamp == u.s.stamp { return }
+    let normal = density_size(Host.display_scale(u.win))
+    if stamp == u.s.stamp && normal == u.s.normal { return }
+    u.s.normal = normal
     u.s.stamp = stamp
     let (loaded, failed) = load_config(u.paths, SUPER)
     if failed { return }

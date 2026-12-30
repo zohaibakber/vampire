@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <wayland-server.h>
 
+bool x_client(struct wl_client *c);
+void x_density(void);
 void x_start(struct wl_display *display);
 void x_stop(void);
 const char *x_display(void);

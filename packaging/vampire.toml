@@ -16,6 +16,7 @@ muted = "#b3a5af"
 accent = "#ff617b"        # selections are this colour, laid over the background
 font = "sans-serif"       # any installed family
 font_size = 14            # scales text and the whole desktop together. Omit for display density (14 to 32).
+# app_scale = 1.25        # 1 to 4. Omit to follow font_size / 14, at least 1.
 wallpaper = "night"       # "night", "none", or the full path of a PNG
 
 [layout]

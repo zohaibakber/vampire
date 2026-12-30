@@ -575,7 +575,7 @@ void clipboard_drag_set_action(uint32_t action) {
     if (drag.active && drag.offer) apply_action(drag.offer, action);
 }
 
-void clipboard_drag_motion(Resource *surface, int sx, int sy, int lx, int ly) {
+void clipboard_drag_motion(Resource *surface, int sx, int sy, wl_fixed_t lx, wl_fixed_t ly) {
     if (!drag.active) return;
     drag.x = sx;
     drag.y = sy;
@@ -587,7 +587,7 @@ void clipboard_drag_motion(Resource *surface, int sx, int sy, int lx, int ly) {
         if (surface && drag.device && (lx != drag.lx || ly != drag.ly)) {
             drag.lx = lx;
             drag.ly = ly;
-            wl_data_device_send_motion(drag.device, seat_now(), wl_fixed_from_int(lx), wl_fixed_from_int(ly));
+            wl_data_device_send_motion(drag.device, seat_now(), lx, ly);
         }
         return;
     }
@@ -623,7 +623,7 @@ void clipboard_drag_motion(Resource *surface, int sx, int sy, int lx, int ly) {
     drag.focus_destroy.notify = drag_focus_gone;
     wl_resource_add_destroy_listener(surface, &drag.focus_destroy);
     wl_data_device_send_enter(dev, seat_next_serial(), surface,
-                              wl_fixed_from_int(lx), wl_fixed_from_int(ly), offer_res);
+                              lx, ly, offer_res);
     if (o && wl_resource_get_version(offer_res) < WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
         o->actions = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
         o->preferred = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;

@@ -21,8 +21,10 @@ void seat_forget(void);
 // Keys per second and milliseconds before the first repeat.
 void seat_repeat(int rate, int delay);
 
-// Pointer focus and position in surface-local pixels. NULL clears focus.
-void seat_pointer(struct wl_resource *surface, int x, int y);
+// Client cursor, cleared when the pointer leaves its surface.
+void vp_cursor(struct wl_resource *pointer, struct wl_resource *surface, int x, int y);
+// Pointer focus and position in surface-local wl_fixed_t units. NULL clears focus.
+void seat_pointer(struct wl_resource *surface, wl_fixed_t x, wl_fixed_t y);
 // Linux evdev code, e.g. BTN_LEFT.
 void seat_button(uint32_t evdev, bool down);
 // Update held button state during a drag without emitting wl_pointer.button.
@@ -35,8 +37,8 @@ void seat_axis(int dx, int dy);
 
 // Advertise wl_seat touch capability only while a touch device exists. True if changed.
 bool seat_has_touch(bool present);
-void seat_touch_down(int32_t id, struct wl_resource *surface, int x, int y);
-void seat_touch_motion(int32_t id, int x, int y);
+void seat_touch_down(int32_t id, struct wl_resource *surface, wl_fixed_t x, wl_fixed_t y);
+void seat_touch_motion(int32_t id, wl_fixed_t x, wl_fixed_t y);
 void seat_touch_up(int32_t id);
 void seat_touch_cancel(void);
 struct wl_resource *seat_touch_surface(int32_t id);

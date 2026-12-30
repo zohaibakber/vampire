@@ -1,4 +1,5 @@
 // Included by xwayland.c. Only connection setup waits for X replies.
+#include "scale.h"
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
 #include <xcb/composite.h>
@@ -37,6 +38,15 @@ static void send_now(void) {
     xcb_flush(conn);
     uint64_t one = 1;
     if (write(prod, &one, sizeof one) < 0) {} // full means already pending
+}
+
+void x_density(void) {
+    if (!conn) return;
+    char text[32];
+    int n = snprintf(text, sizeof text, "Xft.dpi:\t%d\n", physical(96, output_scale));
+    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, root, XCB_ATOM_RESOURCE_MANAGER,
+                        XCB_ATOM_STRING, 8, n, text);
+    send_now();
 }
 
 static Window *find_window(uint32_t id) {
@@ -356,6 +366,7 @@ static bool xwm_start(int fd) {
     xcb_change_property(conn, 0, manager, A(_NET_WM_NAME), A(UTF8_STRING), 8, 7, "Vampire");
     xcb_set_selection_owner(conn, manager, A(_NET_WM_CM_S0), 0);
     selection_start();
+    if (output_scale != ONE) x_density();
     xcb_change_window_attributes(
         conn, root, XCB_CW_EVENT_MASK,
         (uint32_t[]){XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY});

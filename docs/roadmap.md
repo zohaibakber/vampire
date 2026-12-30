@@ -26,5 +26,6 @@ Each milestone ends with a demonstration. Keep one Blood package until you have 
 - [x] **Finish the shell** · Volume, brightness, battery, notifications, media keys and screenshots. The idle lock waits for video playback.
 - [x] **Files and Settings** · Learn immediate-mode drawing and background work. Both are separate processes, so a slow disk or a crash never touches the desktop.
 - [x] **Use several displays** · Drive each one at its own rate, with its own workspace. Plug one in or out while a window, a drag or the lock screen is up.
-- [ ] **Support more hardware** · Several graphics cards, and fractional scaling for apps.
+- [x] **Scale apps** · Change the shared scale while apps are open. Check a one-pixel pattern, pointer positions and integer-only clients.
+- [ ] **Support more hardware** · Several graphics cards.
 - [ ] **Release** · Run the [first release walkthrough](../README.md#first-release) from a fresh account on real machines with Intel, AMD and NVIDIA graphics.

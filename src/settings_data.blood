@@ -66,6 +66,7 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Appearance, title: "Muted text colour", keywords: "secondary color", section: "theme", key: "muted", kind: .Custom },
         SettingDef { page: .Appearance, title: "Font family", keywords: "typeface", section: "theme", key: "font", kind: .Custom },
         SettingDef { page: .Appearance, title: "Font size", keywords: "scale text", section: "theme", key: "font_size", kind: .Slider { lo: 8, hi: 32, step: 1, unit: " px" } },
+        SettingDef { page: .Appearance, title: "App scale", keywords: "density fractional zoom", section: "theme", key: "app_scale", kind: .Slider { lo: 100, hi: 400, step: 5, unit: "%" } },
         SettingDef { page: .Appearance, title: "Wallpaper", keywords: "background image picture night", section: "theme", key: "wallpaper", kind: .Custom },
         SettingDef { page: .Windows, title: "Workspaces", keywords: "desktops virtual count", section: "layout", key: "workspaces", kind: .Slider { lo: 1, hi: 10, step: 1, unit: "" } },
         SettingDef { page: .Windows, title: "Window gap", keywords: "padding margin spacing", section: "layout", key: "gap", kind: .Slider { lo: 0, hi: 64, step: 1, unit: " px" } },
@@ -106,6 +107,7 @@ fn search_settings(catalog: Vec<SettingDef>, query: str) -> Vec<u64> {
 
 fn config_int(cfg: Config, section: str, key: str) -> i32 {
     match "$section.$key" {
+        "theme.app_scale" => (cfg.scale() * 100 + 60) / 120,
         "theme.font_size" => cfg.font_size, "layout.workspaces" => cfg.workspaces.to_i32(),
         "layout.gap" => cfg.gap, "layout.split_percent" => cfg.split,
         "keyboard.repeat_rate" => cfg.repeat_rate, "keyboard.repeat_delay" => cfg.repeat_delay,

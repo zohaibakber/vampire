@@ -52,7 +52,7 @@ static struct {
     SDL_Renderer *renderer;
     Screen screens[SCREENS];
     int painting, cursor_slot, cursor_x, cursor_y;
-    bool cursor_dirty[SCREENS];
+    bool cursor_dirty[SCREENS], client_cursor;
     // KMS
     int fd;
     struct gbm_device *gbm;
@@ -424,7 +424,8 @@ static void compose(Screen *s) {
     SDL_Renderer *r = out.renderer;
     SDL_SetRenderTarget(r, b->texture);
     SDL_RenderTexture(r, s->frame, NULL, NULL);
-    if (slot == out.cursor_slot) draw_cursor(r, s->h);
+    if (slot == out.cursor_slot && !(out.client_cursor && vp_draw_cursor(slot, out.cursor_x, out.cursor_y)))
+        draw_cursor(r, s->h);
     SDL_FlushRenderer(r);
     // Not every driver makes the display wait for the drawing.
     if (finish) finish();
@@ -481,6 +482,8 @@ bool out_end(int slot) {
     if (!s || !s->on) return true;
     s->stale = false;
     s->painted = true;
+    if (out.kind != KMS && out.client_cursor && slot == out.cursor_slot)
+        vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
     if (out.kind == WINDOW) return s->painted = SDL_RenderPresent(out.renderer);
     if (out.kind == TEST) show_window(s);
     else compose(s);
@@ -515,11 +518,21 @@ void out_flips(unsigned slots) {
     }
 }
 
+void out_client_cursor(bool active) {
+    if (out.client_cursor == active) return;
+    out.client_cursor = active;
+    if (out.kind != KMS) {
+        if (active) SDL_HideCursor();
+        else SDL_ShowCursor();
+    }
+}
+
 // The pointer is on this display, at this place on it.
 void out_cursor(int slot, int x, int y) {
     if (slot < 0 || slot >= SCREENS || (slot == out.cursor_slot && x == out.cursor_x && y == out.cursor_y)) return;
     if (out.cursor_slot >= 0) out.cursor_dirty[out.cursor_slot] = true;
     out.cursor_dirty[slot] = true;
+    if (out.client_cursor && out.kind != KMS) vp_cursor_moved(out.cursor_slot, slot);
     out.cursor_slot = slot;
     out.cursor_x = x;
     out.cursor_y = y;

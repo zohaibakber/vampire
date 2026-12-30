@@ -168,6 +168,7 @@ priv fn Loop.locate(mut l: Loop, mut event: Event) needs { Outputs } {
         // A window's own coordinates may lie outside it while a button is held.
         l.at_x = l.d.screens[i].x + event.x
         l.at_y = l.d.screens[i].y + event.y
+        if l.d.cfg.scale() != 120 { Outputs.cursor(event.on, event.x, event.y) }
     }
     // A drag stays with the display it started on, a choice being made with the focused one.
     let screen = if l.pointer.grab is .Some(t) { t.screen }
@@ -679,6 +680,7 @@ priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, std.sys.Fs, std
             cfg.font = l.look.family.clone()
             cfg.font_size = l.look.size
         }
+        if l.serve { Wayland.scale(cfg.scale()) }
         Wayland.repeat(cfg.repeat_rate, cfg.repeat_delay)
         if cfg.layout != l.d.cfg.layout || cfg.variant != l.d.cfg.variant || cfg.options != l.d.cfg.options {
             problems.push("a new keyboard layout, variant or options apply after you log in again")

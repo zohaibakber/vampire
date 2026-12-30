@@ -75,6 +75,12 @@ mode = "2560x1440@144"
 off = true            # ignored while it is the only display
 ```
 
+### App scale
+
+In **Settings → Appearance**, set **App scale** for all displays, or reset it to Auto. In `[theme]`, write `app_scale = 1.25` for 125%. Values from 1 to 4 apply live, rounded to the nearest 1/120. Auto follows the shell’s font size divided by 14, with a minimum of 1. The font size comes from the primary display unless you set `font_size` yourself.
+
+Wayland apps can draw at the exact fractional scale. Integer-only apps draw at the next whole scale and Vampire reduces their buffers to fit. X11 apps keep physical pixel coordinates and get the corresponding `Xft.dpi`. Some read it only at startup.
+
 ### Launcher
 
 Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is installed, and its own launcher otherwise. The package adds Vampire's commands to Switchblade. Set `launcher` under `[apps]` to `"builtin"` or to another command to change it.
@@ -84,7 +90,7 @@ Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is 
 - Input methods are unsupported. Nothing can be dragged to or from X11 apps, or out of Files.
 - Displays share one text size, taken from the primary display. They cannot mirror or overlap, and there is one graphics card.
 - A touchscreen acts on the laptop's own display, or on the primary one.
-- `theme.font_size` scales Vampire's shell and apps, and defaults to the density of the display. Other apps still draw at scale 1.
+- Rotated and flipped Wayland buffers are unsupported.
 - X11 apps need `xorg-xwayland`. Copying to and from them handles plain text up to 8 MiB.
 - Enterprise Wi-Fi (802.1X), hidden networks and VPNs need another tool, such as `nmcli`.
 - The login screen supports accounts that need only a password.

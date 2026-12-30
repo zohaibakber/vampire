@@ -179,6 +179,7 @@ extern service Outputs {
 }
 
 extern service Wayland {
+    fn scale(factor: i32) = "vp_scale"
     fn start(r: Renderer) -> Option<std.ffi.CStr> = "vp_start"
     fn stop() = "vp_stop"
     fn fd() -> i32 = "vp_fd"

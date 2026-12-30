@@ -40,7 +40,10 @@ priv fn SettingsApp.draw_slider(
     let val = if app.slider_id == id { app.slider_val } else { current }
     let val_w = 72
     let changed = u.slider(id, Rect { w: std.num.max(80, r.w - val_w - 8), ..r }, mut val, lo, hi, step)
-    let readout = if at.section == "lock" && val == 0 { "Off" } else { "$val$unit" }
+    let scale = at.key == "app_scale"
+    let value = if scale { "${val / 100}.${val / 10 % 10}${val % 10}" } else { "$val" }
+    let readout = if scale && app.cfg.app_scale == 0 && app.slider_id != id && !changed { "Auto" }
+        else if at.section == "lock" && val == 0 { "Off" } else { "$val$unit" }
     u.text_right(Rect { x: r.x + r.w - val_w, w: val_w, ..r }, u.theme().muted, readout)
     if changed {
         if u.drag == id && u.held {
@@ -48,12 +51,12 @@ priv fn SettingsApp.draw_slider(
             app.slider_val = val
         } else {
             app.slider_id = 0
-            app.change(at, "$val")
+            app.change(at, value)
         }
     }
     if app.slider_id == id && !u.held {
         app.slider_id = 0
-        app.change(at, "$val")
+        app.change(at, value)
     }
 }
 
@@ -380,7 +383,7 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) n
         }
     }
     for i in 0..app.catalog.len() {
-        if app.catalog[i].section == "theme" && app.catalog[i].key == "font_size" { app.draw_catalog_entry(mut u, mut c, i) }
+        if app.catalog[i].page == .Appearance && app.catalog[i].kind is .Slider { .. } { app.draw_catalog_entry(mut u, mut c, i) }
     }
     app.draw_wallpaper(mut u, mut c)
 }

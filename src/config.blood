@@ -84,6 +84,7 @@ struct Config {
     theme: Theme = Theme {}
     font: str = "sans-serif"
     font_size: i32 = 14
+    app_scale: i32 = 0 // in 120ths, zero follows font_size
     workspaces: u64 = 4
     gap: i32 = 5
     /// Width of the first window, in percent.
@@ -316,6 +317,22 @@ struct Loaded {
     problems: Vec<str> = []
 }
 
+fn Config.scale(cfg: Config) -> i32 {
+    if cfg.app_scale > 0 { return cfg.app_scale }
+    std.num.max(120, (cfg.font_size * 120 + 7) / 14)
+}
+
+priv fn app_scale(mut l: Loaded, v: toml.Value) -> i32 {
+    let factor = match v {
+        .Int { v: n } => n.to_f64(),
+        .Float { v: n } => n,
+        _ => 0.0,
+    }
+    if factor >= 1.0 && factor <= 4.0 { return (factor * 120.0 + 0.5).to_i32() }
+    l.problems.push("theme.app_scale must be a number from 1 to 4")
+    0
+}
+
 priv fn whole(mut l: Loaded, v: toml.Value, name: str, low: i64, high: i64, fallback: i32) -> i32 {
     if v is .Int { v: n } { if n >= low && n <= high { return n.to_i32() } }
     l.problems.push("$name must be a whole number from $low to $high")
@@ -402,6 +419,7 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
                     l.config.font_size = whole(mut l, v, name, 8, 32, d.font_size)
                     l.explicit_size = true
                 },
+                "theme.app_scale" => l.config.app_scale = app_scale(mut l, v),
                 "theme.wallpaper" => l.config.wallpaper = quoted(mut l, v, name, d.wallpaper),
                 "layout.workspaces" => l.config.workspaces = whole(mut l, v, name, 1, MAX_DESKS.to_i64(), d.workspaces.to_i32()).to_u64(),
                 "layout.gap" => l.config.gap = whole(mut l, v, name, 0, 64, d.gap),

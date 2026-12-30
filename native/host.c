@@ -20,7 +20,7 @@ void vp_repeats(bool on) { repeats = on; }
 
 // title and value end in NUL.
 SDL_Window *vp_app_window(const char *title, size_t len, int w, int h) {
-    return len && !title[len - 1] ? SDL_CreateWindow(title, w, h, SDL_WINDOW_RESIZABLE) : NULL;
+    return len && !title[len - 1] ? SDL_CreateWindow(title, w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) : NULL;
 }
 
 bool vp_hint(const char *name, const char *value, size_t len) {
@@ -148,6 +148,13 @@ int vp_wait(int timeout, Event *out) {
         SDL_SignalSemaphore(parked);
     }
     if (!wait_event(&e, timeout)) return 0;
+    static bool dense;
+    // High-density SDL windows receive logical positions but draw in renderer pixels.
+    if (dense && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                  e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
+        SDL_Window *window = SDL_GetWindowFromEvent(&e);
+        if (window) SDL_ConvertEventToRenderCoordinates(SDL_GetRenderer(window), &e);
+    }
     switch (e.type) {
     case SDL_EVENT_USER:
         if (e.user.code == 12) job_take(e.user.data1);
@@ -159,6 +166,13 @@ int vp_wait(int timeout, Event *out) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return 1;
     case SDL_EVENT_WINDOW_EXPOSED: return 2;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
+        SDL_Window *window = SDL_GetWindowFromEvent(&e);
+        bool was = dense;
+        dense = window && SDL_GetWindowPixelDensity(window) != 1.f;
+        return was || dense ? 16 : 0;
+    }
     case SDL_EVENT_WINDOW_RESIZED: return 16; // a window is a display, so its mode changed
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:

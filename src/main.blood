@@ -109,7 +109,7 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
 {
     Wayland.prepare()
     let video = 0x20u32
-    let resizable = 0x20u64
+    let resizable = 0x2020u64 // resizable, high pixel density
     if !Host.init(video) { return host_error() }
     defer Host.quit()
     let .Some(win) = Host.window(c"Vampire", 1040, 660, resizable) else { return host_error() }
@@ -159,6 +159,7 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
         return 1
     }
     defer Wayland.stop()
+    Wayland.scale(d.cfg.scale())
     if !Host.watch(Wayland.fd()) { return host_error() }
     if !Bus.start(Wayland.event_loop()) { d.notice = "The system bus is not available. Network, Bluetooth and power need it." }
     defer Bus.stop()

@@ -1,6 +1,7 @@
 // wl_output and xdg_output: what clients are told about each display. A display that goes
 // away keeps its object, inert, for a while: a client may still be about to bind it.
 #include "screen.h"
+#include "scale.h"
 #include <stdlib.h>
 #include <string.h>
 #include "output.h"
@@ -32,22 +33,26 @@ static void unlink_resource(Resource *r) { wl_list_remove(wl_resource_get_link(r
 static const struct wl_output_interface output_impl = {destroy_request};
 static const struct zxdg_output_v1_interface logical_impl = {destroy_request};
 
-static void describe(Resource *r, const Head *h) {
+static void describe(Resource *r, const Head *h, bool first) {
+    int scale = client_scale(r);
     int version = wl_resource_get_version(r);
-    wl_output_send_geometry(r, h->box.x, h->box.y, h->mm_w, h->mm_h, WL_OUTPUT_SUBPIXEL_UNKNOWN,
+    wl_output_send_geometry(r, logical(h->box.x, scale), logical(h->box.y, scale), h->mm_w, h->mm_h, WL_OUTPUT_SUBPIXEL_UNKNOWN,
                             "Vampire", h->about, WL_OUTPUT_TRANSFORM_NORMAL);
     wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, h->box.w, h->box.h, h->mhz);
-    if (version >= 2) wl_output_send_scale(r, 1);
+    if (version >= 2) wl_output_send_scale(r, integer_scale(scale));
     if (version >= 4) {
-        wl_output_send_name(r, h->name);
+        if (first) wl_output_send_name(r, h->name);
         wl_output_send_description(r, h->about);
     }
     if (version >= 2) wl_output_send_done(r);
 }
 
 static void describe_logical(Resource *r, const Head *h) {
-    zxdg_output_v1_send_logical_position(r, h->box.x, h->box.y);
-    zxdg_output_v1_send_logical_size(r, h->box.w, h->box.h);
+    int scale = client_scale(r);
+    int x = logical(h->box.x, scale), y = logical(h->box.y, scale);
+    zxdg_output_v1_send_logical_position(r, x, y);
+    zxdg_output_v1_send_logical_size(r, logical(h->box.x + h->box.w, scale) - x,
+                                    logical(h->box.y + h->box.h, scale) - y);
     if (wl_resource_get_version(r) < 3) zxdg_output_v1_send_done(r);
 }
 
@@ -61,7 +66,7 @@ static void bind_output(Client *c, void *data, uint32_t version, uint32_t id) {
     wl_resource_set_implementation(r, &output_impl, slot < 0 ? NULL : h, unlink_resource);
     if (slot < 0) { wl_list_init(wl_resource_get_link(r)); return; }
     wl_list_insert(&h->outputs, wl_resource_get_link(r));
-    describe(r, h);
+    describe(r, h, true);
     if (bound) bound(slot, r);
 }
 
@@ -154,7 +159,17 @@ void screen_set(int slot, SDL_Rect box, int mhz, int mm_w, int mm_h,
     }
     Resource *r;
     wl_resource_for_each(r, &h->logical) describe_logical(r, h);
-    wl_resource_for_each(r, &h->outputs) describe(r, h);
+    wl_resource_for_each(r, &h->outputs) describe(r, h, false);
+}
+
+void screen_rescale(void) {
+    for (int i = 0; i < SCREENS; i++) {
+        Head *h = heads[i];
+        if (!h) continue;
+        Resource *r;
+        wl_resource_for_each(r, &h->logical) describe_logical(r, h);
+        wl_resource_for_each(r, &h->outputs) describe(r, h, false);
+    }
 }
 
 SDL_Rect screen_box(int slot) {

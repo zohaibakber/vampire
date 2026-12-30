@@ -59,6 +59,7 @@ static bool owns(Resource *r, Resource *surface) {
 static void focus_gone(struct wl_listener *listener, void *data) {
     Focus *f = wl_container_of(listener, f, destroy);
     wl_list_remove(&f->destroy.link);
+    if (f == &seat.pointer) vp_cursor(NULL, NULL, 0, 0);
     f->surface = NULL;
 }
 
@@ -94,8 +95,8 @@ static void pointer_frame(Resource *p) {
 }
 
 static void pointer_enter(Resource *p, uint32_t serial) {
-    wl_pointer_send_enter(p, serial, seat.pointer.surface,
-                          wl_fixed_from_int(seat.x), wl_fixed_from_int(seat.y));
+    wl_resource_set_user_data(p, (void *)(uintptr_t)serial);
+    wl_pointer_send_enter(p, serial, seat.pointer.surface, seat.x, seat.y);
     pointer_frame(p);
 }
 
@@ -144,7 +145,7 @@ void seat_forget(void) {
     memset(seat.down, 0, sizeof seat.down);
 }
 
-void seat_pointer(Resource *surface, int x, int y) {
+void seat_pointer(Resource *surface, wl_fixed_t x, wl_fixed_t y) {
     if (!seat.global) return;
     bool moved = x != seat.x || y != seat.y;
     seat.x = x;
@@ -155,7 +156,7 @@ void seat_pointer(Resource *surface, int x, int y) {
         uint32_t time = now();
         wl_resource_for_each(p, &seat.pointers) {
             if (!owns(p, surface)) continue;
-            wl_pointer_send_motion(p, time, wl_fixed_from_int(x), wl_fixed_from_int(y));
+            wl_pointer_send_motion(p, time, x, y);
             pointer_frame(p);
         }
         return;
@@ -168,6 +169,7 @@ void seat_pointer(Resource *surface, int x, int y) {
             pointer_frame(p);
         }
     }
+    vp_cursor(NULL, NULL, 0, 0);
     set_focus(&seat.pointer, surface);
     if (surface) {
         uint32_t serial = next_serial();
@@ -236,7 +238,7 @@ bool seat_has_touch(bool present) {
     return true;
 }
 
-void seat_touch_down(int32_t id, Resource *surface, int x, int y) {
+void seat_touch_down(int32_t id, Resource *surface, wl_fixed_t x, wl_fixed_t y) {
     if (!seat.global || !surface || id < 0 || id >= SEAT_TOUCH_LIMIT) return;
     TouchPoint *tp = &seat.touch_points[id];
     if (tp->active) return;
@@ -251,12 +253,12 @@ void seat_touch_down(int32_t id, Resource *surface, int x, int y) {
     Resource *t;
     wl_resource_for_each(t, &seat.touches) {
         if (!owns(t, surface)) continue;
-        wl_touch_send_down(t, serial, time, surface, id, wl_fixed_from_int(x), wl_fixed_from_int(y));
+        wl_touch_send_down(t, serial, time, surface, id, x, y);
         wl_touch_send_frame(t);
     }
 }
 
-void seat_touch_motion(int32_t id, int x, int y) {
+void seat_touch_motion(int32_t id, wl_fixed_t x, wl_fixed_t y) {
     if (!seat.global || id < 0 || id >= SEAT_TOUCH_LIMIT) return;
     TouchPoint *tp = &seat.touch_points[id];
     if (!tp->active || !tp->surface) return;
@@ -264,7 +266,7 @@ void seat_touch_motion(int32_t id, int x, int y) {
     Resource *t;
     wl_resource_for_each(t, &seat.touches) {
         if (!owns(t, tp->surface)) continue;
-        wl_touch_send_motion(t, time, id, wl_fixed_from_int(x), wl_fixed_from_int(y));
+        wl_touch_send_motion(t, time, id, x, y);
         wl_touch_send_frame(t);
     }
 }
@@ -369,9 +371,11 @@ static bool send_keymap(Resource *k) {
 static void release(struct wl_client *client, Resource *r) { wl_resource_destroy(r); }
 static void unlink_resource(Resource *r) { wl_list_remove(wl_resource_get_link(r)); }
 
-// The host draws the cursor, so client cursor surfaces are ignored.
 static void set_cursor(struct wl_client *client, Resource *r, uint32_t serial,
-                       Resource *surface, int32_t x, int32_t y) {}
+                       Resource *surface, int32_t x, int32_t y) {
+    if (owns(r, seat.pointer.surface) && (uintptr_t)wl_resource_get_user_data(r) == serial)
+        vp_cursor(r, surface, x, y);
+}
 
 static const struct wl_pointer_interface pointer_impl = {set_cursor, release};
 static const struct wl_keyboard_interface keyboard_impl = {release};

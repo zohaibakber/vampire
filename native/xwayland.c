@@ -36,6 +36,8 @@ static void release_fd(int *fd) {
     *fd = -1;
 }
 
+bool x_client(struct wl_client *c) { return c == client; }
+
 #include "xwm.c"
 
 static void destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }

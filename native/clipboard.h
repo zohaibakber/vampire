@@ -31,6 +31,6 @@ bool clipboard_drag_has_icon(void);
 struct wl_resource *clipboard_drag_icon(int *x, int *y);
 bool clipboard_drag_offer_info(bool only_pending, uint32_t *src, uint32_t *dst, uint32_t *pref);
 void clipboard_drag_set_action(uint32_t action);
-void clipboard_drag_motion(struct wl_resource *surface, int sx, int sy, int lx, int ly);
+void clipboard_drag_motion(struct wl_resource *surface, int sx, int sy, wl_fixed_t lx, wl_fixed_t ly);
 void clipboard_drag_drop(void);
 void clipboard_drag_cancel(void);

@@ -58,3 +58,20 @@ test "scaled controls fit their panels and their centres select the drawn action
         assert d.calc.entry == "7"
     }
 }
+
+test "app scale follows the shell unless overridden and rounds to 120ths" {
+    assert Config {}.scale() == 120
+    assert Config { font_size: 8 }.scale() == 120
+    assert Config { font_size: 18 }.scale() == 154
+    let cases: [(str, i32); 5] = [("1", 120), ("1.25", 150), ("1.337", 160), ("1.338", 161), ("4.0", 480)]
+    for (value, scale) in cases {
+        let doc = toml.parse("[theme]\nfont_size = 21\napp_scale = $value\n")?
+        let loaded = merge([Layer { path: "test", doc }], ALT)
+        assert loaded.problems.is_empty() && loaded.config.scale() == scale
+    }
+    for value in ["0.99", "4.01", "false", "nan"] {
+        let doc = toml.parse("[theme]\napp_scale = $value\n")?
+        let loaded = merge([Layer { path: "test", doc }], ALT)
+        assert loaded.problems.len() == 1 && loaded.config.scale() == 120
+    }
+}

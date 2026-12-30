@@ -331,8 +331,8 @@ static struct wl_surface *window(struct xdg_surface **xdg) {
     toplevel = xdg_surface_get_toplevel(*xdg);
     wl_surface_commit(s);
     wl_callback_destroy(wl_surface_frame(s));
-    CHECK(wl_display_roundtrip(display) >= 0);
-    usleep(100000); // the configure goes out with the next frame
+    configures = 0;
+    while (!configures) CHECK(wl_display_dispatch(display) >= 0);
     CHECK(wl_display_roundtrip(display) >= 0);
     return s;
 }
@@ -340,6 +340,20 @@ static struct wl_surface *window(struct xdg_surface **xdg) {
 static int bad(void) {
     struct wl_surface *s;
     struct xdg_surface *xs;
+    s = window(&xs);
+    wl_surface_set_buffer_scale(s, 0);
+    expect("zero buffer scale", true);
+
+    s = window(&xs);
+    wl_surface_set_buffer_scale(s, 2);
+    wl_surface_attach(s, solid(7, 8, 0), 0, 0);
+    wl_surface_commit(s);
+    expect("buffer not divisible by scale", true);
+
+    s = window(&xs);
+    wl_surface_set_buffer_transform(s, WL_OUTPUT_TRANSFORM_90);
+    expect("unsupported transform", true);
+
     // Rows shorter than four bytes a pixel: the last ones would be read past the pool.
     s = window(&xs);
     int pool_fd = memfd_create("short", MFD_CLOEXEC);

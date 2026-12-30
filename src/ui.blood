@@ -71,6 +71,8 @@ fn Ui.width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.width(s) * 14 + u
 /// Opens the window. Call `close` when `next` returns false.
 fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.sys.Fs, std.sys.Env } {
     let _ = Host.hint(c"SDL_APP_ID", "$id\0")
+    // SDL drops a click that comes right after the focus, which loses real ones when the app is busy.
+    let _ = Host.hint(c"SDL_MOUSE_FOCUS_CLICKTHROUGH", "1\0")
     let paths = config_paths()
     let (loaded, _) = load_config(paths, SUPER)
     let cfg = loaded.config.clone()

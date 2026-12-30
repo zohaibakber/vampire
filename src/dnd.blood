@@ -1,0 +1,185 @@
+namespace vampire
+
+const DND_NONE: u32 = 0
+const DND_COPY: u32 = 1
+const DND_MOVE: u32 = 2
+const DND_ASK: u32 = 4
+
+const MAX_TOUCH: u64 = 16
+const TOUCH_SCALE: i64 = 1000000
+
+/// Modifier keys pick the compositor's preferred drag action: Shift=move, Ctrl=copy, both=ask.
+fn dnd_preference(mods: i32) -> u32 {
+    let shift = mods & SHIFT != 0
+    let ctrl = mods & CTRL != 0
+    if shift && ctrl { DND_ASK } else if shift { DND_MOVE } else if ctrl { DND_COPY } else { DND_NONE }
+}
+
+/// Negotiate the drag-and-drop action from source, offer, preference and modifiers.
+fn dnd_choose(source: u32, offer: u32, preferred: u32, mods: i32) -> u32 {
+    let avail = source & offer
+    if avail == 0 { return DND_NONE }
+    let comp = dnd_preference(mods)
+    if comp != DND_NONE && (avail & comp) != 0 { return comp }
+    if preferred != DND_NONE && (avail & preferred) != 0 { return preferred }
+    if (avail & DND_COPY) != 0 { return DND_COPY }
+    if (avail & DND_MOVE) != 0 { return DND_MOVE }
+    if (avail & DND_ASK) != 0 { return DND_ASK }
+    DND_NONE
+}
+
+/// Scale a normalized touch coordinate (0..TOUCH_SCALE) to window pixels.
+fn touch_coord(raw: i32, span: i32) -> i32 {
+    if span <= 0 { return 0 }
+    let clamped = std.num.max(0, std.num.min(raw, TOUCH_SCALE.to_i32())).to_i64()
+    std.num.min(span - 1, ((clamped * span.to_i64() + TOUCH_SCALE / 2) / TOUCH_SCALE).to_i32())
+}
+
+/// Route drag motion to the topmost Wayland surface under (x, y).
+fn route_drag(d: Desktop, area: Rect, x: i32, y: i32) needs { Wayland } {
+    if d.overlay != .None {
+        Wayland.drag_none(x, y)
+        return
+    }
+    if Wayland.drag_layer(x, y, true) || Wayland.drag_popup(x, y) { return }
+    if target(d, area, x, y) is .Some(hit) {
+        if hit.id < SYSTEM && Wayland.drag_tile(hit.id, x, y) { return }
+        Wayland.drag_none(x, y)
+        return
+    }
+    if Wayland.drag_layer(x, y, false) { return }
+    Wayland.drag_none(x, y)
+}
+
+@derive(Copy, Eq, Show)
+enum TouchRole { Free, Shell, Slider, Client }
+
+@derive(Copy)
+struct TouchSlot {
+    role: TouchRole = .Free
+    x: i32 = 0
+    y: i32 = 0
+}
+
+struct Touch {
+    slots: [TouchSlot; 16] = [TouchSlot {}; 16]
+}
+
+fn touch_valid(id: i32) -> bool { id >= 0 && id.to_u64() < MAX_TOUCH }
+
+fn Touch.pos(t: Touch, id: i32) -> (i32, i32) {
+    if !touch_valid(id) { return (0, 0) }
+    let slot = t.slots[id.to_u64()]
+    (slot.x, slot.y)
+}
+
+fn Touch.clear(mut t: Touch) {
+    for i in 0..MAX_TOUCH { t.slots[i] = TouchSlot {} }
+}
+
+/// Decide what a touch down on Vampire's own bars, panels, close buttons or tiles does.
+fn touch_shell_down(mut d: Desktop, area: Rect, x: i32, y: i32) -> (TouchRole, Action) {
+    if d.overlay != .None {
+        let action = overlay_click(d, area, x, y, 272)
+        return (if action is .SetVolume { .. } { TouchRole.Slider } else { TouchRole.Shell }, action)
+    }
+    if !d.fullscreen && d.cfg.bar && y >= 0 && y < d.px(44) {
+        let action = d.bar_click(x, y)
+        if action != .Ignore { return (.Shell, action) }
+        let desk = click(d, area, x, y)
+        if desk is .Select { .. } { return (.Shell, desk) }
+    }
+    let action = if d.fullscreen { Action.Ignore } else { click(d, area, x, y) }
+    if action is .Focus { index, close } {
+        if close { return (.Shell, action) }
+        d.desks[d.active].focus = index
+        let .Some(hit) = target(d, area, x, y) else { return (.Shell, .Redraw) }
+        if hit.id == CALC {
+            d.calc.click(hit.rect, x, y)
+            return (.Shell, .Redraw)
+        }
+        if hit.id == SYSTEM { return (.Shell, .Redraw) }
+        return (.Client, .Redraw)
+    }
+    if d.fullscreen && d.focused() != 0 && d.focused() < SYSTEM { return (.Client, .Ignore) }
+    (.Free, action)
+}
+
+fn Touch.down(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
+    if !touch_valid(id) { return .Ignore }
+    let idx = id.to_u64()
+    t.slots[idx] = TouchSlot { role: .Free, x, y }
+    if d.overlay == .Shoot {
+        t.slots[idx].role = .Shell
+        return d.framed(BUTTON_DOWN, Event { code: 272, x, y })
+    }
+    if serve && d.overlay == .None {
+        if Wayland.touch_layer_down(id, x, y, true) || Wayland.touch_popup_down(id, x, y) {
+            t.slots[idx].role = .Client
+            return .Redraw
+        }
+        if Wayland.dismiss_popups() {
+            t.slots[idx].role = .Shell
+            return .Redraw
+        }
+    }
+    let (role, action) = touch_shell_down(mut d, area, x, y)
+    if role == .Client {
+        if serve {
+            let .Some(hit) = target(d, area, x, y) else {
+                t.slots[idx].role = .Shell
+                return .Redraw
+            }
+            Wayland.focus(hit.id)
+            t.slots[idx].role = if Wayland.touch_tile_down(id, hit.id, x, y) { .Client } else { .Shell }
+            return .Redraw
+        }
+        t.slots[idx].role = .Shell
+        return .Redraw
+    }
+    if role != .Free {
+        t.slots[idx].role = role
+        return action
+    }
+    if serve && d.overlay == .None && Wayland.touch_layer_down(id, x, y, false) {
+        t.slots[idx].role = .Client
+        return .Redraw
+    }
+    t.slots[idx].role = .Shell
+    action
+}
+
+fn Touch.motion(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
+    if !touch_valid(id) { return .Ignore }
+    let idx = id.to_u64()
+    t.slots[idx].x = x
+    t.slots[idx].y = y
+    if d.overlay == .Shoot && t.slots[idx].role == .Shell {
+        return d.framed(MOTION, Event { code: 272, x, y })
+    }
+    match t.slots[idx].role {
+        .Slider if d.overlay == .Sound => .SetVolume { percent: slider_percent(d.sound_slider(panel(d, area)), x) },
+        .Client if serve => {
+            Wayland.touch_motion(id, x, y)
+            .Ignore
+        },
+        _ => .Ignore,
+    }
+}
+
+fn Touch.up(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
+    if !touch_valid(id) { return .Ignore }
+    let idx = id.to_u64()
+    let role = t.slots[idx].role
+    t.slots[idx] = TouchSlot {}
+    if d.overlay == .Shoot && role == .Shell {
+        return d.framed(BUTTON_UP, Event { code: 272, x, y })
+    }
+    if role == .Client && serve { Wayland.touch_up(id) }
+    .Ignore
+}
+
+fn Touch.cancel(mut t: Touch, serve: bool) needs { Wayland } {
+    t.clear()
+    if serve { Wayland.touch_cancel() }
+}

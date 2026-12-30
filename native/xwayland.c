@@ -12,6 +12,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/pidfd.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 #include "generated/xwayland-shell.h"
 #include "generated/xwayland-shell.c"
@@ -20,8 +21,8 @@ static struct wl_display *server;
 static struct wl_event_loop *loop;
 static struct wl_client *client;
 static struct wl_listener gone;
-static struct wl_event_source *watch[2], *ready, *death, *io;
-static int sockets[2] = {-1, -1}, wm = -1, status_fd = -1, pidfd = -1;
+static struct wl_event_source *watch[2], *ready, *death, *io, *nudge;
+static int sockets[2] = {-1, -1}, wm = -1, status_fd = -1, pidfd = -1, prod = -1;
 static pid_t pid;
 static char name[16], path[64], lock[64];
 static int failures;
@@ -76,6 +77,8 @@ static void reset(void) {
     remove_watch(&ready);
     remove_watch(&death);
     remove_watch(&io);
+    remove_watch(&nudge);
+    release_fd(&prod);
     release_fd(&status_fd);
     release_fd(&wm);
     release_fd(&pidfd);
@@ -119,12 +122,13 @@ static int launch(int fd, uint32_t mask, void *data) {
         snprintf(arg[i], 32, "%d", pass[i]);
     char assignment[64];
     snprintf(assignment, sizeof assignment, "WAYLAND_SOCKET=%s", arg[0]);
+    // It stays 10 s after its last app. Quitting at once could catch an app that is just connecting.
     pid = fork();
     if (!pid) {
         for (int i = 0; i < 5; i++)
             fcntl(pass[i], F_SETFD, 0);
         execl("/usr/bin/env", "env", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", assignment,
-              "/usr/bin/Xwayland", name, "-rootless", "-terminate", "-nolisten", "tcp", "-wm", arg[1],
+              "/usr/bin/Xwayland", name, "-rootless", "-terminate", "10", "-nolisten", "tcp", "-wm", arg[1],
               "-displayfd", arg[2], "-listenfd", arg[3], "-listenfd", arg[4], NULL);
         _exit(127);
     }

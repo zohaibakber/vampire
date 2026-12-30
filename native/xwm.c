@@ -32,6 +32,13 @@ static struct {
 } waiting[LIMIT_X];
 static uint32_t props[PROPS];
 
+// For requests made outside receive, which must then have a look at what sending brought in.
+static void send_now(void) {
+    xcb_flush(conn);
+    uint64_t one = 1;
+    if (write(prod, &one, sizeof one) < 0) {} // full means already pending
+}
+
 static Window *find_window(uint32_t id) {
     if (id)
         for (Window *w = windows; w < windows + LIMIT_X; w++)
@@ -89,7 +96,7 @@ void x_close(uint32_t id) {
         protocol(w, A(WM_DELETE_WINDOW));
     else
         xcb_kill_client(conn, id);
-    xcb_flush(conn);
+    send_now();
 }
 void x_focus(uint32_t id) {
     if (!conn || focused == id) return;
@@ -99,7 +106,7 @@ void x_focus(uint32_t id) {
     xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT, w && w->input ? id : XCB_NONE,
                         XCB_CURRENT_TIME);
     if (w && w->take) protocol(w, A(WM_TAKE_FOCUS));
-    xcb_flush(conn);
+    send_now();
 }
 static void notify_size(Window *w) {
     xcb_configure_notify_event_t e = {.response_type = XCB_CONFIGURE_NOTIFY,
@@ -122,7 +129,7 @@ void x_configure(uint32_t id, int x, int y, int width, int height) {
     w->h = height;
     xcb_configure_window(conn, id, 31, (uint32_t[]){x, y, width, height, 0});
     notify_size(w);
-    xcb_flush(conn);
+    send_now();
 }
 static void fetch(Window *w, int i) {
     if (w->pending[i])
@@ -135,13 +142,16 @@ static bool contains(uint32_t *v, int n, uint32_t a) {
         if (v[i] == a) return true;
     return false;
 }
-static void properties(void) {
+// True when an answer had come in.
+static bool properties(void) {
+    bool any = false;
     for (Window *w = windows; w < windows + LIMIT_X; w++)
         if (w->id)
             for (int i = 0; i < PROPS; i++) {
                 void *reply = NULL;
                 if (!w->pending[i] || !xcb_poll_for_reply(conn, w->pending[i], &reply, NULL)) continue;
                 w->pending[i] = 0;
+                any = true;
                 if (w->again[i]) {
                     w->again[i] = false;
                     fetch(w, i);
@@ -172,6 +182,7 @@ static void properties(void) {
                 free(r);
                 publish(w);
             }
+    return any;
 }
 #include "xselection.c"
 
@@ -286,21 +297,24 @@ static void event(xcb_generic_event_t *e) {
     }
     }
 }
+// Sending can also read: xcb then holds what arrived, and the socket looks quiet. So look again
+// until there was nothing to do and nothing to send.
 static int receive(int fd, uint32_t mask, void *data) {
-    xcb_generic_event_t *e;
-    while ((e = xcb_poll_for_event(conn))) {
-        event(e);
-        free(e);
+    uint64_t count;
+    while (read(prod, &count, sizeof count) > 0) {}
+    for (bool busy = true; busy;) {
+        busy = false;
+        xcb_generic_event_t *e;
+        while ((e = xcb_poll_for_event(conn))) {
+            event(e);
+            free(e);
+            busy = true;
+        }
+        if (properties()) busy = true;
+        if (selection_reply()) busy = true;
+        xcb_flush(conn);
     }
-    properties();
-    selection_reply();
-    while ((e = xcb_poll_for_queued_event(conn))) {
-        event(e);
-        free(e);
-    }
-    xcb_flush(conn);
     if (xcb_connection_has_error(conn)) kill(pid, SIGKILL);
-
     return 0;
 }
 static void xwm_stop(void) {
@@ -314,6 +328,7 @@ static void xwm_stop(void) {
 }
 static bool xwm_start(int fd) {
     wm = -1;
+    prod = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     conn = xcb_connect_to_fd(fd, NULL);
     if (xcb_connection_has_error(conn)) return false;
     root = xcb_setup_roots_iterator(xcb_get_setup(conn)).data->root;
@@ -339,14 +354,16 @@ static bool xwm_start(int fd) {
     property(root, A(_NET_SUPPORTING_WM_CHECK), XCB_ATOM_WINDOW, 1, &manager);
     property(manager, A(_NET_SUPPORTING_WM_CHECK), XCB_ATOM_WINDOW, 1, &manager);
     xcb_change_property(conn, 0, manager, A(_NET_WM_NAME), A(UTF8_STRING), 8, 7, "Vampire");
-    xcb_set_selection_owner(conn, manager, A(WM_S0), 0);
     xcb_set_selection_owner(conn, manager, A(_NET_WM_CM_S0), 0);
     selection_start();
     xcb_change_window_attributes(
         conn, root, XCB_CW_EVENT_MASK,
         (uint32_t[]){XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY});
     xcb_composite_redirect_subwindows(conn, root, XCB_COMPOSITE_REDIRECT_MANUAL);
+    // Last, because this is what makes Xwayland let apps in. One let in earlier could map a window unseen.
+    xcb_set_selection_owner(conn, manager, A(WM_S0), 0);
+    nudge = wl_event_loop_add_fd(loop, prod, WL_EVENT_READABLE, receive, NULL);
     io = wl_event_loop_add_fd(loop, xcb_get_file_descriptor(conn), WL_EVENT_READABLE, receive, NULL);
     receive(0, 0, NULL);
-    return io != NULL;
+    return io && nudge;
 }

@@ -16,3 +16,5 @@ bool vp_present(SDL_Renderer *r);
 bool vp_shown(void);
 // The lock frame is on screen, so the system may sleep.
 void vp_sleep_ready(void);
+// True when libinput currently sees at least one direct touch device.
+bool vp_session_has_touch(void);

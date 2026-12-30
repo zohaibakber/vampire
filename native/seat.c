@@ -3,6 +3,7 @@
 #include "clipboard.h"
 
 #include <SDL3/SDL.h>
+#include <linux/input-event-codes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -19,15 +20,26 @@ typedef struct {
     struct wl_listener destroy;
 } Focus;
 
+typedef struct {
+    bool active;
+    int32_t id;
+    uint32_t serial;
+    Resource *surface;
+    struct wl_listener destroy;
+} TouchPoint;
+
 static struct {
     struct wl_display *display;
     struct wl_global *global;
-    struct wl_list keyboards, pointers;
+    struct wl_list seats, keyboards, pointers, touches;
     struct xkb_context *context;
     struct xkb_keymap *keymap;
     struct xkb_state *state;
     char *keymap_text;
-    Focus keyboard, pointer;
+    Focus keyboard, pointer, press_surface;
+    uint32_t press_serial, press_button, buttons;
+    TouchPoint touch_points[SEAT_TOUCH_LIMIT];
+    bool has_touch;
     int x, y;
     bool down[KEY_LIMIT];
     void (*press)(Resource *surface);
@@ -35,6 +47,9 @@ static struct {
 
 static uint32_t now(void) { return (uint32_t)SDL_GetTicks(); }
 static uint32_t next_serial(void) { return wl_display_next_serial(seat.display); }
+
+uint32_t seat_now(void) { return now(); }
+uint32_t seat_next_serial(void) { return seat.display ? next_serial() : 0; }
 
 static bool owns(Resource *r, Resource *surface) {
     return surface && wl_resource_get_client(r) == wl_resource_get_client(surface);
@@ -165,8 +180,19 @@ void seat_on_press(void (*fn)(Resource *surface)) { seat.press = fn; }
 
 void seat_button(uint32_t evdev, bool down) {
     if (down && seat.press) seat.press(seat.pointer.surface);
-    if (!seat.global || !seat.pointer.surface) return;
+    if (!seat.global) return;
+    if (evdev >= BTN_LEFT && evdev < BTN_LEFT + 8) {
+        uint32_t bit = 1u << (evdev - BTN_LEFT);
+        if (down) seat.buttons |= bit;
+        else seat.buttons &= ~bit;
+    }
+    if (!seat.pointer.surface) return;
     uint32_t serial = next_serial(), time = now();
+    if (down) {
+        seat.press_serial = serial;
+        seat.press_button = evdev;
+        set_focus(&seat.press_surface, seat.pointer.surface);
+    }
     Resource *p;
     wl_resource_for_each(p, &seat.pointers) {
         if (!owns(p, seat.pointer.surface)) continue;
@@ -174,6 +200,138 @@ void seat_button(uint32_t evdev, bool down) {
             down ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
         pointer_frame(p);
     }
+}
+
+void seat_button_up_silent(uint32_t evdev) {
+    if (evdev >= BTN_LEFT && evdev < BTN_LEFT + 8)
+        seat.buttons &= ~(1u << (evdev - BTN_LEFT));
+}
+
+void seat_clear_buttons(void) { seat.buttons = 0; }
+
+void seat_end_pointer_grab(void) { seat_pointer(NULL, 0, 0); }
+
+static void touch_surface_gone(struct wl_listener *listener, void *data) {
+    TouchPoint *tp = wl_container_of(listener, tp, destroy);
+    wl_list_remove(&tp->destroy.link);
+    tp->surface = NULL;
+    tp->active = false;
+}
+
+static void clear_touch_point(TouchPoint *tp) {
+    if (tp->surface) wl_list_remove(&tp->destroy.link);
+    tp->surface = NULL;
+    tp->active = false;
+    tp->serial = 0;
+}
+
+bool seat_has_touch(bool present) {
+    if (!seat.global || seat.has_touch == present) return false;
+    seat.has_touch = present;
+    if (!present) seat_touch_cancel();
+    uint32_t caps = WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD |
+                    (present ? WL_SEAT_CAPABILITY_TOUCH : 0);
+    Resource *s;
+    wl_resource_for_each(s, &seat.seats) wl_seat_send_capabilities(s, caps);
+    return true;
+}
+
+void seat_touch_down(int32_t id, Resource *surface, int x, int y) {
+    if (!seat.global || !surface || id < 0 || id >= SEAT_TOUCH_LIMIT) return;
+    TouchPoint *tp = &seat.touch_points[id];
+    if (tp->active) return;
+    if (seat.press) seat.press(surface);
+    uint32_t serial = next_serial(), time = now();
+    tp->active = true;
+    tp->id = id;
+    tp->serial = serial;
+    tp->surface = surface;
+    tp->destroy.notify = touch_surface_gone;
+    wl_resource_add_destroy_listener(surface, &tp->destroy);
+    Resource *t;
+    wl_resource_for_each(t, &seat.touches) {
+        if (!owns(t, surface)) continue;
+        wl_touch_send_down(t, serial, time, surface, id, wl_fixed_from_int(x), wl_fixed_from_int(y));
+        wl_touch_send_frame(t);
+    }
+}
+
+void seat_touch_motion(int32_t id, int x, int y) {
+    if (!seat.global || id < 0 || id >= SEAT_TOUCH_LIMIT) return;
+    TouchPoint *tp = &seat.touch_points[id];
+    if (!tp->active || !tp->surface) return;
+    uint32_t time = now();
+    Resource *t;
+    wl_resource_for_each(t, &seat.touches) {
+        if (!owns(t, tp->surface)) continue;
+        wl_touch_send_motion(t, time, id, wl_fixed_from_int(x), wl_fixed_from_int(y));
+        wl_touch_send_frame(t);
+    }
+}
+
+void seat_touch_up(int32_t id) {
+    if (!seat.global || id < 0 || id >= SEAT_TOUCH_LIMIT) return;
+    TouchPoint *tp = &seat.touch_points[id];
+    if (!tp->active) return;
+    Resource *surface = tp->surface;
+    clear_touch_point(tp);
+    if (!surface) return;
+    uint32_t serial = next_serial(), time = now();
+    Resource *t;
+    wl_resource_for_each(t, &seat.touches) {
+        if (!owns(t, surface)) continue;
+        wl_touch_send_up(t, serial, time, id);
+        wl_touch_send_frame(t);
+    }
+}
+
+void seat_touch_cancel(void) {
+    if (!seat.global) return;
+    struct wl_client *seen[SEAT_TOUCH_LIMIT];
+    int n = 0;
+    for (int i = 0; i < SEAT_TOUCH_LIMIT; i++) {
+        TouchPoint *tp = &seat.touch_points[i];
+        if (!tp->active) continue;
+        struct wl_client *c = tp->surface ? wl_resource_get_client(tp->surface) : NULL;
+        clear_touch_point(tp);
+        if (!c) continue;
+        bool dup = false;
+        for (int j = 0; j < n; j++) if (seen[j] == c) dup = true;
+        if (!dup && n < SEAT_TOUCH_LIMIT) seen[n++] = c;
+    }
+    for (int j = 0; j < n; j++) {
+        Resource *t;
+        wl_resource_for_each(t, &seat.touches)
+            if (wl_resource_get_client(t) == seen[j]) wl_touch_send_cancel(t);
+    }
+}
+
+Resource *seat_touch_surface(int32_t id) {
+    if (id < 0 || id >= SEAT_TOUCH_LIMIT || !seat.touch_points[id].active) return NULL;
+    return seat.touch_points[id].surface;
+}
+
+bool seat_validate_drag(struct wl_client *client, Resource *origin, uint32_t serial,
+                        bool *is_touch, int32_t *touch_id, uint32_t *button) {
+    if (!seat.global || !origin || wl_resource_get_client(origin) != client) return false;
+    if (seat.buttons && serial == seat.press_serial && seat.press_surface.surface &&
+        wl_resource_get_client(seat.press_surface.surface) == client) {
+        *is_touch = false;
+        *touch_id = -1;
+        *button = seat.press_button;
+        return true;
+    }
+    for (int i = 0; i < SEAT_TOUCH_LIMIT; i++) {
+        TouchPoint *tp = &seat.touch_points[i];
+        if (tp->active && tp->serial == serial && tp->surface &&
+            wl_resource_get_client(tp->surface) == client) {
+            *is_touch = true;
+            *touch_id = tp->id;
+            *button = 0;
+            return true;
+        }
+    }
+    return false;
 }
 
 static void send_axis(Resource *p, uint32_t time, uint32_t axis, int notches) {
@@ -256,9 +414,9 @@ static void get_keyboard(struct wl_client *client, Resource *r, uint32_t id) {
     if (owns(k, seat.keyboard.surface)) keyboard_enter(k, next_serial());
 }
 
-// Touch is not advertised; the object stays silent.
 static void get_touch(struct wl_client *client, Resource *r, uint32_t id) {
-    child(client, r, &wl_touch_interface, &touch_impl, id, NULL);
+    Resource *t = child(client, r, &wl_touch_interface, &touch_impl, id, unlink_resource);
+    if (t) wl_list_insert(&seat.touches, wl_resource_get_link(t));
 }
 
 static const struct wl_seat_interface seat_impl = {get_pointer, get_keyboard, get_touch, release};
@@ -266,15 +424,19 @@ static const struct wl_seat_interface seat_impl = {get_pointer, get_keyboard, ge
 static void bind_seat(struct wl_client *client, void *data, uint32_t version, uint32_t id) {
     Resource *r = wl_resource_create(client, &wl_seat_interface, version, id);
     if (!r) { wl_client_post_no_memory(client); return; }
-    wl_resource_set_implementation(r, &seat_impl, NULL, NULL);
-    wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+    wl_resource_set_implementation(r, &seat_impl, NULL, unlink_resource);
+    wl_list_insert(&seat.seats, wl_resource_get_link(r));
+    wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD |
+                              (seat.has_touch ? WL_SEAT_CAPABILITY_TOUCH : 0));
     if (version >= WL_SEAT_NAME_SINCE_VERSION) wl_seat_send_name(r, "seat0");
 }
 
 bool seat_init(struct wl_display *display) {
     seat.display = display;
+    wl_list_init(&seat.seats);
     wl_list_init(&seat.keyboards);
     wl_list_init(&seat.pointers);
+    wl_list_init(&seat.touches);
     // NULL names take the layout from XKB_DEFAULT_* and the system defaults.
     seat.context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (seat.context)
@@ -292,6 +454,8 @@ bool seat_init(struct wl_display *display) {
 void seat_finish(void) {
     set_focus(&seat.keyboard, NULL);
     set_focus(&seat.pointer, NULL);
+    set_focus(&seat.press_surface, NULL);
+    for (int i = 0; i < SEAT_TOUCH_LIMIT; i++) clear_touch_point(&seat.touch_points[i]);
     if (seat.global) wl_global_destroy(seat.global);
     free(seat.keymap_text);
     xkb_state_unref(seat.state);

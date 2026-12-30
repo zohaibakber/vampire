@@ -25,5 +25,5 @@ Each milestone ends with a demonstration. Keep one Blood package until you have 
 - [x] **Log in, lock and sleep** · Learn state transitions and failure handling. A helper process checks passwords, so a broken PAM module cannot take the desktop down. The lock is on screen before the computer sleeps. The [power exercise](sleep.md) covers the rules.
 - [x] **Finish the shell** · Volume, brightness, battery, notifications, media keys and screenshots. The idle lock waits for video playback.
 - [x] **Files and Settings** · Learn immediate-mode drawing and background work. Both are separate processes, so a slow disk or a crash never touches the desktop.
-- [ ] **Support more hardware** · Several displays, fractional scaling for apps, and touch.
+- [ ] **Support more hardware** · Several displays, and fractional scaling for apps.
 - [ ] **Release** · Run the [first release walkthrough](../README.md#first-release) from a fresh account on real machines with Intel, AMD and NVIDIA graphics.

@@ -155,6 +155,7 @@ fn paint(c: Canvas, d: Desktop, w: i32, h: i32, serve: bool) needs { Host, Wayla
     if serve && d.fullscreen {
         let _ = Wayland.draw(d.focused(), 0, 0, w, h, true)
         Wayland.draw_popups()
+        Wayland.draw_drag_icon()
         return
     }
     let ws = d.desks[d.active]
@@ -208,6 +209,7 @@ fn paint(c: Canvas, d: Desktop, w: i32, h: i32, serve: bool) needs { Host, Wayla
     }
     // The sound panel shows the same thing.
     if d.gauges.osd.kind != .None && d.overlay != .Sound { paint_osd(c, d.gauges.osd, w, h) }
+    if serve { Wayland.draw_drag_icon() }
 }
 
 /// A live sizing pattern for local tiles. Spacing makes resize and clipping easy to see.

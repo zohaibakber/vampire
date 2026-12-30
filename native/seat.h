@@ -1,8 +1,10 @@
-// wl_seat v5: one keyboard and one pointer. Call everything on the Wayland host thread.
+// wl_seat v5: one keyboard, one pointer and optional touch. Call everything on the Wayland host thread.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 #include <wayland-server.h>
+
+#define SEAT_TOUCH_LIMIT 16
 
 bool seat_init(struct wl_display *display);
 // Call after wl_display_destroy_clients() and before wl_display_destroy().
@@ -23,7 +25,25 @@ void seat_repeat(int rate, int delay);
 void seat_pointer(struct wl_resource *surface, int x, int y);
 // Linux evdev code, e.g. BTN_LEFT.
 void seat_button(uint32_t evdev, bool down);
-// Told the surface under the pointer (NULL for none) on every press.
+// Update held button state during a drag without emitting wl_pointer.button.
+void seat_button_up_silent(uint32_t evdev);
+void seat_clear_buttons(void);
+// Told the surface under the pointer or touch (NULL for none) on every press.
 void seat_on_press(void (*fn)(struct wl_resource *surface));
 // Wheel notches. Positive is right (dx) and down (dy), so negate SDL's wheel y.
 void seat_axis(int dx, int dy);
+
+// Advertise wl_seat touch capability only while a touch device exists. True if changed.
+bool seat_has_touch(bool present);
+void seat_touch_down(int32_t id, struct wl_resource *surface, int x, int y);
+void seat_touch_motion(int32_t id, int x, int y);
+void seat_touch_up(int32_t id);
+void seat_touch_cancel(void);
+struct wl_resource *seat_touch_surface(int32_t id);
+
+// Validate an implicit grab serial (pointer press or active touch) for start_drag.
+bool seat_validate_drag(struct wl_client *client, struct wl_resource *origin, uint32_t serial,
+                        bool *is_touch, int32_t *touch_id, uint32_t *button);
+void seat_end_pointer_grab(void);
+uint32_t seat_next_serial(void);
+uint32_t seat_now(void);

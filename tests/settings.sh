@@ -97,10 +97,21 @@ x.XGetPixel.restype = c_ulong
 d = c_void_p(x.XOpenDisplay(None))
 assert d
 
-def find_win(name, min_w=480, timeout=10.0):
+def find_win(name):
+    """SDL replaces its first window while it picks a renderer, so wait for one that stays."""
+    found = look_for(name)
+    while True:
+        time.sleep(0.3)
+        again = look_for(name)
+        if again == found:
+            return found
+        found = again
+
+def look_for(name, min_w=480, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        out = subprocess.check_output("xwininfo -root -tree", shell=True).decode()
+        # It fails when a window goes away while it is listing them.
+        out = subprocess.run(['xwininfo', '-root', '-tree'], capture_output=True).stdout.decode()
         for m in re.finditer(r'(0x[0-9a-fA-F]+)\s+"%s":[^\n]*?(\d+)x(\d+)\+' % re.escape(name), out):
             wid = int(m.group(1), 16)
             w = int(m.group(2))
@@ -283,7 +294,7 @@ open(cfg_path, 'a').write('\n[session]\nautostart = ["true one", "true two"]\n')
 x.XSetInputFocus(d, vamp_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
 x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
 click(80, 236)  # Apps
-time.sleep(0.2)
+until('both startup commands', lambda: read_pixel(set_win, 820, 427) == 0x231F29)
 click(850, 389)  # Remove, beside the first
 saved('autostart = ["true two"]')
 click(80, 100)

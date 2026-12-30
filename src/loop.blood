@@ -17,6 +17,11 @@ const SLEEPING: i32 = 13
 const WOKE: i32 = 14
 const LOCK_ASKED: i32 = 15
 const SHOT_SAVED: i32 = 20
+const TOUCH_DOWN: i32 = 21
+const TOUCH_UP: i32 = 22
+const TOUCH_MOTION: i32 = 23
+const TOUCH_CANCEL: i32 = 24
+const TOUCH_CHANGED: i32 = 25
 
 /// Clients that redraw nonstop are held to about 60 frames a second.
 priv const FRAME_MS: u64 = 16
@@ -29,6 +34,9 @@ struct Loop {
     serve: bool
     services: Services = Services {}
     pointer: Pointer = Pointer {}
+    touch: Touch = Touch {}
+    mods: i32 = 0
+    was_dragging: bool = false
     focused: bool = true
     /// The system waits for the lock screen to show before it sleeps.
     sleeping: bool = false
@@ -47,6 +55,7 @@ fn Loop.run(mut l: Loop) -> u8
 {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
+    if l.serve { Wayland.touch_present(Host.has_touch()) }
     if l.serve && !l.d.greeter { l.services.start() }
     defer l.services.stop()
     loop {
@@ -81,21 +90,55 @@ fn Loop.run(mut l: Loop) -> u8
 /// Windows that came and went. False when the server is gone.
 priv fn Loop.clients(mut l: Loop) -> bool needs { Wayland } {
     let changed = Wayland.dispatch()
-    if changed <= 0 { return changed == 0 }
-    loop {
-        let opened = false
-        let id = Wayland.change(mut opened)
-        if id == 0 { break }
-        if opened { l.d.open(id) } else { l.d.close(id) }
-    }
-    let requested = Wayland.activation()
-    if requested != 0 && l.d.overlay == .None {
-        if l.d.desks[l.d.active].windows.find_index({ id => id == requested }) is .Some(i) {
-            l.d.desks[l.d.active].focus = i
+    if changed < 0 { return false }
+    if changed > 0 {
+        loop {
+            let opened = false
+            let id = Wayland.change(mut opened)
+            if id == 0 { break }
+            if opened { l.d.open(id) } else { l.d.close(id) }
         }
+        let requested = Wayland.activation()
+        if requested != 0 && l.d.overlay == .None {
+            if l.d.desks[l.d.active].windows.find_index({ id => id == requested }) is .Some(i) {
+                l.d.desks[l.d.active].focus = i
+            }
+        }
+        l.dirty = true
     }
-    l.dirty = true
+    l.sync_drag()
     true
+}
+
+priv fn Loop.negotiate_drag(mut l: Loop, only_pending: bool) needs { Wayland } {
+    let src = 0u32
+    let dst = 0u32
+    let pref = 0u32
+    if Wayland.drag_offer_info(only_pending, mut src, mut dst, mut pref) {
+        Wayland.drag_set_action(dnd_choose(src, dst, pref, l.mods))
+    }
+}
+
+priv fn Loop.sync_drag(mut l: Loop) needs { Wayland } {
+    let active = Wayland.dragging()
+    if active {
+        if !l.was_dragging || Wayland.drag_needs_enter() {
+            l.was_dragging = true
+            l.pointer.grab = .None
+            let (x, y) = if Wayland.drag_is_touch() { l.touch.pos(Wayland.drag_touch_id()) }
+                else { (l.pointer.x, l.pointer.y) }
+            route_drag(l.d, l.d.area(l.d.w, l.d.h), x, y)
+            l.dirty = true
+        }
+        l.negotiate_drag(true)
+    } else if l.was_dragging {
+        l.was_dragging = false
+        l.pointer.buttons = 0
+        l.pointer.grab = .None
+        l.touch.clear()
+        l.pointer.route(l.d, l.d.area(l.d.w, l.d.h))
+        l.dirty = true
+    }
 }
 
 /// Answers and signals from the system bus. They come in bursts, so the desktop is brought up to date once.
@@ -134,6 +177,7 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
         l.dirty = true
     }
     if !l.serve || l.d.greeter { return }
+    Wayland.touch_present(Host.has_touch())
     if config_stamp(config_paths()) != l.look.stamp {
         l.reload()
         l.dirty = true
@@ -168,7 +212,7 @@ priv fn Loop.frame(mut l: Loop) -> bool needs { Host, Wayland, Shots, std.sys.Fs
         if !Host.present(r) { return false }
         if l.serve {
             Wayland.focus(if l.focused && l.d.overlay == .None { l.d.focused() } else { 0 })
-            l.pointer.route(l.d, l.d.area(l.d.w, l.d.h))
+            if !Wayland.dragging() { l.pointer.route(l.d, l.d.area(l.d.w, l.d.h)) }
             Wayland.presented()
         }
     }
@@ -187,14 +231,22 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     needs { Host, Wayland, Bus, Jobs, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs }
 {
     // Too small to use, but never too small to lock.
-    if kind > EXPOSED && kind < JOB_DONE && !l.d.usable() { return .Ignore }
-    if kind >= KEY_DOWN && kind <= WHEEL { l.input_at = Host.ticks() }
+    let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
+    if ((kind > EXPOSED && kind < JOB_DONE) || touching) && !l.d.usable() { return .Ignore }
+    if (kind >= KEY_DOWN && kind <= WHEEL) || touching { l.input_at = Host.ticks() }
     let typed = if (kind == KEY_DOWN || kind == KEY_UP) && event.code > 0 {
         Host.typed(event.code.to_u32(), kind == KEY_DOWN).to_str() ?? ""
     } else { "" }
     if event.mods & (CTRL | ALT | SUPER) != 0 { typed = "" } // a chord is not text
+    if kind == KEY_DOWN || kind == KEY_UP { l.mods = event.mods }
+    let dragging = l.serve && Wayland.dragging()
     match kind {
         EXPOSED => l.dirty = true,
+        // While something is dragged, the pointer, keys and fingers steer that and nothing else.
+        KEY_DOWN | KEY_UP | BUTTON_DOWN | BUTTON_UP | MOTION | WHEEL | LEFT
+            | TOUCH_DOWN | TOUCH_UP | TOUCH_MOTION | TOUCH_CANCEL if dragging => {
+            return l.drag_input(kind, event)
+        },
         KEY_DOWN => return key_down(mut l.d, event, typed, l.serve),
         KEY_UP if l.serve && event.code > 0 => {
             Wayland.key(event.code.to_u32(), false)
@@ -210,9 +262,33 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             return l.pointer.event(mut l.d, kind, event, l.serve)
         },
         WHEEL if l.serve => Wayland.axis(event.x, event.y),
+        TOUCH_DOWN | TOUCH_UP | TOUCH_MOTION | TOUCH_CANCEL => {
+            let area = l.d.area(l.d.w, l.d.h)
+            let px = touch_coord(event.x, l.d.w)
+            let py = touch_coord(event.y, l.d.h)
+            match kind {
+                TOUCH_DOWN => {
+                    if l.serve && l.d.overlay == .None && l.services.notices.click(area, px, py, 272) {
+                        if touch_valid(event.code) {
+                            l.touch.slots[event.code.to_u64()] = TouchSlot { role: .Shell, x: px, y: py }
+                        }
+                        let _ = l.services.sync(mut l.d)
+                        return .Redraw
+                    }
+                    return l.touch.down(mut l.d, area, event.code, px, py, l.serve)
+                },
+                TOUCH_MOTION => return l.touch.motion(mut l.d, area, event.code, px, py, l.serve),
+                TOUCH_UP => return l.touch.up(mut l.d, area, event.code, px, py, l.serve),
+                _ => l.touch.cancel(l.serve),
+            }
+        },
+        TOUCH_CHANGED if l.serve => Wayland.touch_present(Host.has_touch()),
         BLURRED | FOCUSED if l.serve => {
             l.focused = kind == FOCUSED
             if !l.focused {
+                l.mods = 0
+                if Wayland.dragging() { l.cancel_drag() }
+                l.touch.cancel(true)
                 l.pointer.release()
                 Host.forget_keys()
                 Wayland.forget_keys()
@@ -250,6 +326,95 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     .Ignore
 }
 
+/// While a drag is active, the compositor's own shell handling stays quiet.
+priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
+    needs { Wayland }
+{
+    let area = l.d.area(l.d.w, l.d.h)
+    let is_touch = Wayland.drag_is_touch()
+    let touch_id = Wayland.drag_touch_id()
+    match kind {
+        KEY_DOWN => {
+            l.negotiate_drag(false)
+            if event.key == KEY_ESCAPE {
+                l.cancel_drag()
+                return .Redraw
+            }
+            if !l.d.greeter && l.d.cfg.lookup(event.mods, event.key) == (.Power { act: .Lock }) {
+                l.cancel_drag()
+                return .Power { act: .Lock }
+            }
+        },
+        KEY_UP => {
+            l.negotiate_drag(false)
+            if event.code > 0 { Wayland.key(event.code.to_u32(), false) }
+        },
+        MOTION if !is_touch => {
+            l.pointer.x = event.x
+            l.pointer.y = event.y
+            route_drag(l.d, area, event.x, event.y)
+            l.negotiate_drag(true)
+            if Wayland.drag_has_icon() { l.dirty = true }
+        },
+        BUTTON_DOWN if !is_touch => {
+            l.pointer.x = event.x
+            l.pointer.y = event.y
+            l.pointer.buttons |= 1u32 << (event.code.to_u32() - 272)
+        },
+        BUTTON_UP if !is_touch => {
+            let code = event.code.to_u32()
+            l.pointer.x = event.x
+            l.pointer.y = event.y
+            l.pointer.buttons &= ~(1u32 << (code - 272))
+            Wayland.drag_button_up(code)
+            if code == Wayland.drag_button() || l.pointer.buttons == 0 {
+                Wayland.drag_drop()
+                l.was_dragging = false
+                l.pointer.grab = .None
+                l.pointer.route(l.d, area)
+                return .Redraw
+            }
+        },
+        LEFT if !is_touch => {
+            l.pointer.x = -1
+            l.pointer.y = -1
+            Wayland.drag_none(-1, -1)
+        },
+        TOUCH_MOTION if is_touch && event.code == touch_id => {
+            let px = touch_coord(event.x, l.d.w)
+            let py = touch_coord(event.y, l.d.h)
+            if touch_valid(event.code) {
+                l.touch.slots[event.code.to_u64()].x = px
+                l.touch.slots[event.code.to_u64()].y = py
+            }
+            route_drag(l.d, area, px, py)
+            l.negotiate_drag(true)
+            if Wayland.drag_has_icon() { l.dirty = true }
+        },
+        TOUCH_UP if is_touch && event.code == touch_id => {
+            Wayland.drag_drop()
+            l.was_dragging = false
+            if touch_valid(event.code) { l.touch.slots[event.code.to_u64()] = TouchSlot {} }
+            return .Redraw
+        },
+        TOUCH_CANCEL => {
+            l.cancel_drag()
+            return .Redraw
+        },
+        _ => {},
+    }
+    .Ignore
+}
+
+priv fn Loop.cancel_drag(mut l: Loop) needs { Wayland } {
+    Wayland.drag_cancel()
+    l.was_dragging = false
+    l.pointer.buttons = 0
+    l.pointer.grab = .None
+    l.touch.clear()
+    l.pointer.route(l.d, l.d.area(l.d.w, l.d.h))
+}
+
 /// Carry out an action. False to leave.
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
     needs { Host, Wayland, Bus, Jobs, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
@@ -260,7 +425,11 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         if l.services.sync(mut l.d) || l.d.overlay == .None { l.dirty = true }
         return true
     }
-    if l.serve && !(action is .Redraw) { l.pointer.release() }
+    if l.serve && !(action is .Redraw) {
+        if Wayland.dragging() { l.cancel_drag() }
+        l.touch.cancel(true)
+        l.pointer.release()
+    }
     if !l.d.overlay.secure() { l.d.notice = "" }
     l.dirty = true
     match action {
@@ -362,6 +531,8 @@ priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { Host, Bus, std.sys.Fs, 
 /// Lock now, whatever is open. The login screen has nothing to protect.
 /// Showing the lock again drops a password check in progress: it answered an earlier lock.
 priv fn Loop.lock(mut l: Loop) needs { Wayland, Bus } {
+    if l.serve && Wayland.dragging() { l.cancel_drag() }
+    l.touch.cancel(l.serve)
     l.pointer.release()
     if l.d.greeter { return }
     l.services.leave(l.d.overlay)

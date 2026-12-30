@@ -95,6 +95,39 @@ static bool wait_event(SDL_Event *event, int timeout) {
     return SDL_WaitEventTimeout(event, 1);
 }
 
+// Bounded table mapping SDL (touchID, fingerID) pairs to small Wayland touch ids.
+#define TOUCH_LIMIT 16
+static struct { bool active; SDL_TouchID tid; SDL_FingerID fid; } touch_slots[TOUCH_LIMIT];
+
+static int touch_find(SDL_TouchID tid, SDL_FingerID fid) {
+    for (int i = 0; i < TOUCH_LIMIT; i++)
+        if (touch_slots[i].active && touch_slots[i].tid == tid && touch_slots[i].fid == fid) return i;
+    return -1;
+}
+
+static int touch_claim(SDL_TouchID tid, SDL_FingerID fid) {
+    if (touch_find(tid, fid) >= 0) return -1;
+    for (int i = 0; i < TOUCH_LIMIT; i++) {
+        if (touch_slots[i].active) continue;
+        touch_slots[i].active = true;
+        touch_slots[i].tid = tid;
+        touch_slots[i].fid = fid;
+        return i;
+    }
+    return -1;
+}
+
+bool vp_has_touch(void) {
+    if (vp_standalone()) return vp_session_has_touch();
+    int n = 0;
+    SDL_TouchID *ids = SDL_GetTouchDevices(&n);
+    bool found = false;
+    for (int i = 0; i < n; i++)
+        if (SDL_GetTouchDeviceType(ids[i]) == SDL_TOUCH_DEVICE_DIRECT) { found = true; break; }
+    SDL_free(ids);
+    return found;
+}
+
 // SDL exposes evdev codes on Wayland and XKB codes on X11.
 void job_take(void *data);
 void shot_take(void *data);
@@ -152,6 +185,35 @@ int vp_wait(int timeout, Event *out) {
     case SDL_EVENT_WINDOW_FOCUS_LOST: return 9;
     case SDL_EVENT_WINDOW_FOCUS_GAINED: return 10;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE: return 11;
+    case SDL_EVENT_FINGER_DOWN: {
+        int slot = touch_claim(e.tfinger.touchID, e.tfinger.fingerID);
+        if (slot < 0) return 0;
+        out->code = slot;
+        out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
+        out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
+        return 21;
+    }
+    case SDL_EVENT_FINGER_UP: {
+        int slot = touch_find(e.tfinger.touchID, e.tfinger.fingerID);
+        if (slot < 0) return 0;
+        touch_slots[slot].active = false;
+        out->code = slot;
+        out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
+        out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
+        return 22;
+    }
+    case SDL_EVENT_FINGER_MOTION: {
+        int slot = touch_find(e.tfinger.touchID, e.tfinger.fingerID);
+        if (slot < 0) return 0;
+        out->code = slot;
+        out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
+        out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
+        return 23;
+    }
+    case SDL_EVENT_FINGER_CANCELED:
+        for (int i = 0; i < TOUCH_LIMIT; i++) touch_slots[i].active = false;
+        out->code = -1;
+        return 24;
     default: return 0;
     }
 }

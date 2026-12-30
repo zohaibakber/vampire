@@ -45,6 +45,7 @@ extern service Host {
     fn fill(r: Renderer, rect: BoxF) -> bool = "SDL_RenderFillRect"
     fn present(r: Renderer) -> bool = "vp_present"
     fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
+    fn has_touch() -> bool = "vp_has_touch"
 
     /// True when Vampire drives the display itself, not a window in another desktop.
     fn standalone() -> bool = "vp_standalone"
@@ -175,6 +176,29 @@ extern service Wayland {
     fn dmabuf() -> bool = "vp_dmabuf"
     /// Something on screen, a video perhaps, asks for the screen to stay on.
     fn inhibited() -> bool = "vp_inhibited"
+    fn draw_drag_icon() = "vp_draw_drag_icon"
+    fn dragging() -> bool = "vp_dragging"
+    fn drag_needs_enter() -> bool = "vp_drag_needs_enter"
+    fn drag_is_touch() -> bool = "vp_drag_is_touch"
+    fn drag_touch_id() -> i32 = "vp_drag_touch_id"
+    fn drag_button() -> u32 = "vp_drag_button"
+    fn drag_has_icon() -> bool = "vp_drag_has_icon"
+    fn drag_offer_info(only_pending: bool, mut src: u32, mut dst: u32, mut pref: u32) -> bool = "vp_drag_offer_info"
+    fn drag_set_action(action: u32) = "vp_drag_set_action"
+    fn drag_layer(x: i32, y: i32, above: bool) -> bool = "vp_drag_layer"
+    fn drag_popup(x: i32, y: i32) -> bool = "vp_drag_popup"
+    fn drag_tile(id: u64, x: i32, y: i32) -> bool = "vp_drag_tile"
+    fn drag_none(x: i32, y: i32) = "vp_drag_none"
+    fn drag_drop() = "vp_drag_drop"
+    fn drag_cancel() = "vp_drag_cancel"
+    fn drag_button_up(code: u32) = "vp_drag_button_up"
+    fn touch_present(on: bool) = "vp_touch_present"
+    fn touch_layer_down(id: i32, x: i32, y: i32, above: bool) -> bool = "vp_touch_layer_down"
+    fn touch_popup_down(id: i32, x: i32, y: i32) -> bool = "vp_touch_popup_down"
+    fn touch_tile_down(id: i32, tile_id: u64, x: i32, y: i32) -> bool = "vp_touch_tile_down"
+    fn touch_motion(id: i32, x: i32, y: i32) = "vp_touch_motion"
+    fn touch_up(id: i32) = "vp_touch_up"
+    fn touch_cancel() = "vp_touch_cancel"
 }
 
 /// The system bus. Replies carry the caller's id. See native/bus.c.

@@ -44,9 +44,14 @@ bool shot_freeze(SDL_Renderer *r) {
 
 void shot_draw(SDL_Renderer *r) { if (shown) SDL_RenderTexture(r, shown, NULL, NULL); }
 
+// Writes under a hidden name first, so whatever watches the folder only ever sees whole pictures.
 static bool store(const char *path, const void *data, size_t size) {
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd < 0) return false;
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    char *part;
+    if (asprintf(&part, "%.*s.%s.part", (int)(name - path), path, name) < 0) return false;
+    int fd = open(part, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) { free(part); return false; }
     size_t at = 0;
     while (at < size) {
         ssize_t n = write(fd, (const char *)data + at, size - at);
@@ -54,11 +59,17 @@ static bool store(const char *path, const void *data, size_t size) {
         if (n <= 0) break;
         at += (size_t)n;
     }
+    bool ok = close(fd) == 0 && at == size;
+    if (ok) {
+        ok = renameat2(AT_FDCWD, part, AT_FDCWD, path, RENAME_NOREPLACE) == 0;
+        // Some network drives cannot promise that; shot_path has just picked a free name.
+        if (!ok && (errno == EINVAL || errno == ENOSYS)) ok = rename(part, path) == 0;
+    }
     int why = errno;
-    if (close(fd) == 0 && at == size) return true;
-    unlink(path);
+    if (!ok) unlink(part);
+    free(part);
     errno = why;
-    return false;
+    return ok;
 }
 
 static int encode(void *data) {

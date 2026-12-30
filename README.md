@@ -66,13 +66,13 @@ Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is 
 
 ## Current limits
 
-- One display. Touch, drag and drop and input methods are unsupported.
+- One display. Input methods are unsupported. Nothing can be dragged to or from X11 apps, or out of Files.
 - `theme.font_size` scales Vampire's shell and apps, and defaults to the density of the display. Other apps still draw at scale 1.
 - X11 apps need `xorg-xwayland`. Copying to and from them handles plain text up to 8 MiB.
 - Enterprise Wi-Fi (802.1X), hidden networks and VPNs need another tool, such as `nmcli`.
 - The login screen supports accounts that need only a password.
 - The idle lock is off by default. It waits while an app asks for the screen to stay on, as video players do.
-- Files lists folders without previews, and stops responding while a drive or network folder does.
+- Files shows no previews. Copies keep permissions and dates, but not extended attributes or access lists.
 
 ## Check the build
 
@@ -94,7 +94,7 @@ Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is 
 | [status](src/status.blood), [notify](src/notify.blood) | Volume, brightness, battery and notifications |
 | [services](src/services.blood) | What the shell sees of all of them |
 | [ui](src/ui.blood) | The toolkit behind Vampire's own apps |
-| [files](src/files.blood), [files_ops](src/files_ops.blood) | The file manager, and everything it does to a disk |
+| [files](src/files.blood), [files_ops](src/files_ops.blood), [files_trash](src/files_trash.blood), [files_names](src/files_names.blood) | The file manager, and everything it does to a disk |
 | [settings](src/settings.blood), [toml_edit](src/toml_edit.blood) | The settings app, and careful edits to the settings file |
 | [shot](src/shot.blood) | Screenshots |
 | [apps](src/apps.blood) | Finding and searching installed apps |

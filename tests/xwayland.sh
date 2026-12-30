@@ -95,6 +95,7 @@ start() {
 start one
 xp=$(pgrep -P "$server" -x Xwayland)
 await 'X window' is_pixel 20 100 '#00A000'
+await 'focus on the first window' has one focus
 "$tmp/xtest" key a
 await keyboard has one 'key 38'
 caption() { import -window Vampire -crop 160x24+20+58 -depth 8 rgb:- | cksum; }
@@ -149,6 +150,7 @@ DISPLAY=$nested "$tmp/probe" >"$tmp/five.log" 2>&1 &
 pids+=("$!")
 await 'left tile' has four 'tile 12 87 502 527'
 await 'right tile' has five 'tile 526 87 502 527'
+await 'focus on the new window' has five focus
 "$tmp/xtest" key b
 await fullscreen has five 'tile 0 0 1040 660'
 "$tmp/xtest" key b

@@ -50,7 +50,7 @@ static int expire(void *data) {
     if (sel.pipe >= 0) answer(&sel.request, false);
     finish_out();
     finish_in();
-    xcb_flush(conn);
+    send_now();
     return 0;
 }
 void x_selection(void) {
@@ -59,7 +59,7 @@ void x_selection(void) {
     bool text = clipboard_text(-1);
     if (text || sel.ours) {
         xcb_set_selection_owner(conn, text ? manager : 0, A(CLIPBOARD), 0);
-        xcb_flush(conn);
+        send_now();
     }
     sel.ours = text;
 }
@@ -101,7 +101,7 @@ static int read_text(int fd, uint32_t mask, void *data) {
         answer(q, true);
         finish_out();
     }
-    xcb_flush(conn);
+    send_now();
     return 0;
 }
 static void request_text(xcb_selection_request_event_t *q) {
@@ -173,15 +173,15 @@ static void selection_event(xcb_generic_event_t *e, int type) {
             chunk();
     }
 }
-static void selection_reply(void) {
+static bool selection_reply(void) {
     void *reply = NULL;
-    if (!sel.reply || !xcb_poll_for_reply(conn, sel.reply, &reply, NULL)) return;
+    if (!sel.reply || !xcb_poll_for_reply(conn, sel.reply, &reply, NULL)) return false;
     sel.reply = 0;
     xcb_get_property_reply_t *r = reply;
     if (!r || r->bytes_after) {
         free(r);
         finish_in();
-        return;
+        return true;
     }
     size_t n = xcb_get_property_value_length(r);
     if (r->type == A(INCR) && !sel.incremental)
@@ -193,7 +193,7 @@ static void selection_reply(void) {
         if (!sel.in) {
             free(r);
             finish_in();
-            return;
+            return true;
         }
         memcpy(sel.in + sel.used, xcb_get_property_value(r), n);
         sel.used += n;
@@ -206,4 +206,5 @@ static void selection_reply(void) {
     free(r);
     // Acknowledge only after consuming the reply. Otherwise the next INCR chunk can race it.
     xcb_delete_property(conn, manager, A(VAMPIRE_SELECTION));
+    return true;
 }

@@ -38,20 +38,21 @@
 // Sleep goes ahead if the lock frame is never reported. logind waits 5 s by default.
 #define SLEEP_GRACE_MS 3000
 #define KEYBOARDS 32
+#define TOUCH_DEVICES 16
 #define CARDS 8
 #define INPUT_TRIES 10
 // Real-time signals clear of the ones SDL picks, which start at SIGRTMIN + 2.
 #define VT_LEAVE (SIGRTMIN + 12)
 #define VT_ENTER (SIGRTMIN + 13)
 
-enum { EVENT_REDRAW = 2, EVENT_SLEEPING = 13, EVENT_WOKE = 14, EVENT_LOCK = 15 };
+enum { EVENT_REDRAW = 2, EVENT_SLEEPING = 13, EVENT_WOKE = 14, EVENT_LOCK = 15, EVENT_TOUCH_CHANGED = 25 };
 
 static struct {
     bool started, direct, fresh, shown;
     // Something changed that must be painted before an old frame is composed again.
     atomic_bool stale;
     atomic_bool controlled, active, stop, release, remodeset, cursor_dirty, pointer_seen;
-    atomic_int width, height, cursor_x, cursor_y;
+    atomic_int width, height, cursor_x, cursor_y, touch_count;
     int wake, tty;
     atomic_int cards[CARDS];
     SDL_Semaphore *ready;
@@ -73,6 +74,7 @@ static struct {
     struct xkb_keymap *keymap, *us;
     struct xkb_state *state;
     struct libinput_device *keyboards[KEYBOARDS];
+    struct libinput_device *touch_devs[TOUCH_DEVICES];
     double x, y, wheel_x, wheel_y;
     bool left_alt;
 } s = {.wake = -1, .tty = -1, .inhibitor = -1, .cards = {-1, -1, -1, -1, -1, -1, -1, -1}};
@@ -324,11 +326,40 @@ static void added(struct libinput_device *device) {
                 leds();
                 break;
             }
+    if (libinput_device_has_capability(device, LIBINPUT_DEVICE_CAP_TOUCH))
+        for (int i = 0; i < TOUCH_DEVICES; i++)
+            if (!s.touch_devs[i]) {
+                s.touch_devs[i] = libinput_device_ref(device);
+                if (atomic_fetch_add(&s.touch_count, 1) == 0) push(EVENT_TOUCH_CHANGED);
+                break;
+            }
 }
 
 static void removed(struct libinput_device *device) {
     for (int i = 0; i < KEYBOARDS; i++)
         if (s.keyboards[i] == device) s.keyboards[i] = libinput_device_unref(device);
+    for (int i = 0; i < TOUCH_DEVICES; i++)
+        if (s.touch_devs[i] == device) {
+            s.touch_devs[i] = libinput_device_unref(device);
+            if (atomic_fetch_sub(&s.touch_count, 1) == 1) push(EVENT_TOUCH_CHANGED);
+        }
+}
+
+static void touch_event(struct libinput_event *e, enum libinput_event_type type) {
+    struct libinput_event_touch *t = libinput_event_get_touch_event(e);
+    if (type == LIBINPUT_EVENT_TOUCH_CANCEL) {
+        SDL_PushEvent(&(SDL_Event){.tfinger = {.type = SDL_EVENT_FINGER_CANCELED, .touchID = INPUT_ID}});
+        return;
+    }
+    int32_t slot = libinput_event_touch_get_seat_slot(t);
+    if (slot < 0) return;
+    SDL_EventType sdl = type == LIBINPUT_EVENT_TOUCH_DOWN ? SDL_EVENT_FINGER_DOWN
+                      : type == LIBINPUT_EVENT_TOUCH_UP ? SDL_EVENT_FINGER_UP
+                      : SDL_EVENT_FINGER_MOTION;
+    float x = type == LIBINPUT_EVENT_TOUCH_UP ? 0.f : (float)libinput_event_touch_get_x_transformed(t, 1);
+    float y = type == LIBINPUT_EVENT_TOUCH_UP ? 0.f : (float)libinput_event_touch_get_y_transformed(t, 1);
+    SDL_PushEvent(&(SDL_Event){.tfinger = {.type = sdl, .touchID = INPUT_ID,
+                                           .fingerID = (SDL_FingerID)(slot + 1), .x = x, .y = y}});
 }
 
 static void read_input(void) {
@@ -366,6 +397,10 @@ static void read_input(void) {
         case LIBINPUT_EVENT_POINTER_SCROLL_WHEEL: scroll(p, 120, true); break;
         case LIBINPUT_EVENT_POINTER_SCROLL_FINGER:
         case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS: scroll(p, 15, false); break;
+        case LIBINPUT_EVENT_TOUCH_DOWN:
+        case LIBINPUT_EVENT_TOUCH_UP:
+        case LIBINPUT_EVENT_TOUCH_MOTION:
+        case LIBINPUT_EVENT_TOUCH_CANCEL: touch_event(e, type); break;
         default: break;
         }
         libinput_event_destroy(e);
@@ -613,6 +648,9 @@ static void teardown(void) {
     uninhibit();
     for (int i = 0; i < KEYBOARDS; i++)
         if (s.keyboards[i]) s.keyboards[i] = libinput_device_unref(s.keyboards[i]);
+    for (int i = 0; i < TOUCH_DEVICES; i++)
+        if (s.touch_devs[i]) s.touch_devs[i] = libinput_device_unref(s.touch_devs[i]);
+    atomic_store(&s.touch_count, 0);
     if (s.input) s.input = libinput_unref(s.input);
     if (atomic_load(&s.controlled))
         sd_bus_call_method(s.bus, LOGIND, s.path, SESSION, "ReleaseControl", NULL, NULL, "");
@@ -695,6 +733,10 @@ static bool only_ours(void *data, SDL_Event *e) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: return e->button.which == INPUT_ID;
     case SDL_EVENT_MOUSE_WHEEL: return e->wheel.which == INPUT_ID;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_CANCELED: return e->tfinger.touchID == INPUT_ID;
     default: return true;
     }
 }
@@ -744,6 +786,10 @@ bool vp_standalone(void) {
 void vp_sleep_ready(void) {
     atomic_store(&s.release, true);
     poke();
+}
+
+bool vp_session_has_touch(void) {
+    return atomic_load(&s.touch_count) > 0;
 }
 
 static void draw_cursor(SDL_Renderer *r, int height) {

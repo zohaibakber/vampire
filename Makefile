@@ -35,7 +35,7 @@ check: prepare
 	blood lint
 
 # Each runs on its own private display, socket and bus, so they run side by side.
-SMOKE := input popup layer bus greeter job sound shot notify settings files xwayland dnd displays
+SMOKE := input popup layer bus greeter job sound shot notify settings files files_drag xwayland dnd displays
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build
 	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)

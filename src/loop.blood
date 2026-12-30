@@ -24,6 +24,8 @@ const TOUCH_UP: i32 = 22
 const TOUCH_MOTION: i32 = 23
 const TOUCH_CANCEL: i32 = 24
 const TOUCH_CHANGED: i32 = 25
+/// Something in DragState changed.
+const DRAGGED: i32 = 30
 
 /// A running desktop, login screen or preview.
 struct Loop {

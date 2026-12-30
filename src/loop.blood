@@ -129,17 +129,20 @@ fn Loop.run(mut l: Loop) -> u8
 }
 
 /// See what is plugged in. Asking the displays takes a while.
-priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
+priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
     Outputs.scan()
     l.light()
 }
 
 /// Light what is plugged in, lay it out and tell clients.
-priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland } {
+priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
     let outputs = plugged()
     let found = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
     // With nothing to show, keep the desktop as it was for whatever comes back.
-    if found.is_empty() { return }
+    if found.is_empty() {
+        if l.serve && !l.d.greeter { Ctl.set_displays(format_displays(outputs, [])) }
+        return
+    }
     // Whatever was under way was laid out for the displays there were.
     if l.serve && Wayland.dragging() { l.cancel_drag() }
     l.touch.cancel(l.serve)
@@ -175,6 +178,7 @@ priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland } {
         high = std.num.max(high, s.y + s.h)
     }
     Outputs.bounds(wide, high)
+    if l.serve && !l.d.greeter { Ctl.set_displays(format_displays(outputs, l.d.screens)) }
     l.look.trim(l.d.screens)
     l.pointer.screen = l.d.on
     l.move_to(l.at_x, l.at_y)
@@ -302,7 +306,7 @@ priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
 
 /// The clock, the settings files, apps that ended and the idle lock.
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, Bus, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Ctl, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if Outputs.changed() { l.plug() }
     let minutes = Host.minutes()
@@ -364,7 +368,7 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
 
 /// What an event asks for. Most go straight to a client and ask for nothing.
 priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
-    needs { Host, Outputs, Wayland, Bus, Jobs, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs }
+    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs }
 {
     // Too small to use, but never too small to lock.
     let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
@@ -560,7 +564,7 @@ priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
 
 /// Carry out an action. False to leave.
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
-    needs { Host, Outputs, Wayland, Bus, Jobs, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if action is .Ignore { return true }
     if l.services.run(mut l.d, action) {
@@ -698,7 +702,7 @@ priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
 }
 
 /// Take on changed settings.
-priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let paths = config_paths()
     l.look.stamp = config_stamp(paths)
     let (loaded, failed) = load_config(paths, if l.d.standalone { SUPER } else { ALT })

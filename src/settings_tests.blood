@@ -244,8 +244,10 @@ test "font families, evdev.lst parser, shortcuts, search and about parsers" {
     let l2 = merge([Layer { path: "u", doc: toml.parse(toml2)? }], SUPER)
     assert l2.config.lookup(SUPER, KEY_RETURN) == .Terminal && l2.config.lookup(SUPER, 't') == .Ignore
 
-    assert parse_page("appearance") == .Some(.Appearance) && parse_page("sound") == .Some(.Panels) && parse_page("nope") is .None
+    assert parse_page("appearance") == .Some(.Appearance) && parse_page("displays") == .Some(.Displays)
+    assert parse_page("sound") == .Some(.Panels) && parse_page("nope") is .None
     assert !search_settings(setting_catalog(), "wallpaper").is_empty()
+    assert !search_settings(setting_catalog(), "resolution").is_empty()
     assert search_settings(setting_catalog(), "zzzz_no_match").is_empty()
     assert parse_os_release("PRETTY_NAME=\"Arch Linux\"\n") == "Arch Linux"
     assert parse_cpuinfo("processor\t: 0\nmodel name\t: AMD Ryzen 7\nprocessor\t: 1\n") == "AMD Ryzen 7 (2 threads)"
@@ -255,4 +257,85 @@ test "font families, evdev.lst parser, shortcuts, search and about parsers" {
     let desktop = provide { std.sys.SystemFs } { std.sys.Fs.read_text("packaging/vampire-settings.desktop")? }
     let .Some(app) = parse_app(desktop) else { assert false; return }
     assert app.name == "Settings" && app.exec == "vampire settings" && !app.terminal
+}
+
+test "toml_edit handles dotted [display.NAME] sections without losing comments or sibling displays" {
+    let input = "# Keep this\n\n[theme]\naccent = \"#ff617b\"\n\n[display.HDMI-A-1]\norder = 2 # desk monitor\nmode = \"1920x1080@60\"\n\n[display.\"eDP-1\"]\norder = 1\n"
+    let edits: Vec<TomlChange> = [
+        .Set { at: k("display.HDMI-A-1", "order"), value: "1" },
+        .Set { at: k("display.eDP-1", "order"), value: "2" },
+        .Set { at: k("display.DP-1", "off"), value: "true" },
+    ]
+    let .Some(out) = apply_changes(input, edits) else { assert false; return }
+    assert out.contains("# Keep this")
+    assert out.contains("order = 1 # desk monitor")
+    assert out.contains("mode = \"1920x1080@60\"")
+    assert out.contains("[display.DP-1]\noff = true\n")
+    let doc = toml.parse(out)?
+    assert doc_get(doc, k("display.HDMI-A-1", "order")) is .Some(.Int { v: 1 })
+    assert doc_get(doc, k("display.HDMI-A-1", "mode")) is .Some(.Str { v: "1920x1080@60" })
+    assert doc_get(doc, k("display.eDP-1", "order")) is .Some(.Int { v: 2 })
+    assert doc_get(doc, k("display.DP-1", "off")) is .Some(.Bool { v: true })
+    assert doc_get(doc, k("theme", "accent")) is .Some(.Str { v: "#ff617b" })
+
+    let .Some(after_rm) = apply_changes(out, [.Remove { at: k("display.HDMI-A-1", "mode") }]) else { assert false; return }
+    let doc2 = toml.parse(after_rm)?
+    assert doc_get(doc2, k("display.HDMI-A-1", "mode")) is .None
+    assert doc_get(doc2, k("display.HDMI-A-1", "order")) is .Some(.Int { v: 1 })
+}
+
+test "display settings resolutions, refresh rates, layout scaling, reordering, off guard and revert" {
+    let modes: Vec<VideoMode> = [
+        VideoMode { w: 1920, h: 1080, mhz: 60000 },
+        VideoMode { w: 2560, h: 1440, mhz: 143999, preferred: true },
+        VideoMode { w: 2560, h: 1440, mhz: 144000 }, // duplicate at display precision
+        VideoMode { w: 2560, h: 1440, mhz: 59950 },
+        VideoMode { w: 1280, h: 720, mhz: 60000 },
+    ]
+    let res = unique_resolutions(modes)
+    assert res == [
+        Resolution { w: 2560, h: 1440, preferred: true },
+        Resolution { w: 1920, h: 1080, preferred: false },
+        Resolution { w: 1280, h: 720, preferred: false },
+    ]
+    let qhd_rates = rates_for_resolution(modes, 2560, 1440)
+    assert qhd_rates.len() == 2 && format_hz(qhd_rates[0]) == "144 Hz" && format_hz(qhd_rates[1]) == "59.95 Hz"
+    assert rates_for_resolution(modes, 1280, 720) == [60000]
+    assert pick_rate_for_resolution(modes, 2560, 1440, 144000) == .Some(143999)
+    assert pick_rate_for_resolution(modes, 1280, 720, 144000) == .Some(60000)
+    let spec = format_mode_spec(2560, 1440, 59950)
+    assert spec == "2560x1440@59.95" && parse_mode(spec) == .Some((2560, 1440, 59950))
+    let spec144 = format_mode_spec(2560, 1440, 143999)
+    assert spec144 == "2560x1440@144" && parse_mode(spec144) == .Some((2560, 1440, 144000))
+
+    let displays: Vec<DisplayInfo> = [
+        DisplayInfo { name: "eDP-1", on: true, primary: true, x: 0, w: 1280, h: 800, mhz: 60000, modes: [VideoMode { w: 1280, h: 800, mhz: 60000, preferred: true }] },
+        DisplayInfo { name: "HDMI-A-1", on: true, primary: false, x: 1280, w: 1920, h: 1080, mhz: 144000, modes },
+        DisplayInfo { name: "DP-1", on: false, primary: false, modes: [VideoMode { w: 1280, h: 720, mhz: 60000 }] },
+    ]
+    let area = Rect { x: 0, y: 0, w: 660, h: 196 }
+    let tiles = layout_display_tiles(displays, area)
+    assert tiles.len() == 2
+    assert tiles[0].index == 0 && tiles[1].index == 1
+    assert tiles[0].r.y == tiles[1].r.y && tiles[0].r.x + tiles[0].r.w < tiles[1].r.x
+    // Proportional: 1920/1280 == 1.5, 1080/800 == 1.35.
+    assert tiles[1].r.w > tiles[0].r.w && tiles[1].r.h > tiles[0].r.h
+    assert drag_target_slot(tiles, 1, tiles[0].r.x) == 0
+    assert drag_target_slot(tiles, 0, tiles[1].r.x + tiles[1].r.w) == 1
+    assert reorder_lit_names(displays, 1, 0) == ["HDMI-A-1", "eDP-1"]
+
+    let .Some(ordered) = apply_changes("", plan_display_order(["HDMI-A-1", "eDP-1"])) else { assert false; return }
+    let loaded = merge([Layer { path: "u", doc: toml.parse(ordered)? }], SUPER)
+    assert loaded.config.displays == [Rule { name: "HDMI-A-1", order: 1 }, Rule { name: "eDP-1", order: 2 }]
+
+    // Cannot turn off the last active display.
+    assert can_turn_off(displays, "eDP-1") && !can_turn_off(displays, "DP-1")
+    assert plan_display_turn_off(displays, "eDP-1") is .Some(_)
+    let alone: Vec<DisplayInfo> = [displays[0].clone(), displays[2].clone()]
+    assert !can_turn_off(alone, "eDP-1") && plan_display_turn_off(alone, "eDP-1") is .None
+
+    let rev = DisplayRevert { active: true, deadline: 25_000 }
+    assert revert_seconds_left(rev, 10_000) == 15 && !revert_expired(rev, 10_000)
+    assert revert_seconds_left(rev, 24_100) == 1 && !revert_expired(rev, 24_100)
+    assert revert_seconds_left(rev, 25_000) == 0 && revert_expired(rev, 25_000)
 }

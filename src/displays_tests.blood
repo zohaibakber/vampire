@@ -254,3 +254,39 @@ test "without a refresh to go by, frames keep the display's rate" {
     }
     assert now - begun == 143 * s.period() + 300_000
 }
+
+test "ctl displays wire format round-trips lit and off displays with modes and EDID names" {
+    let outputs: Vec<Output> = [
+        Output {
+            slot: 0, name: "HDMI-A-1", about: "DEL U2720Q", mm_w: 600, mm_h: 340
+            modes: [
+                VideoMode { w: 2560, h: 1440, mhz: 144000, preferred: true },
+                VideoMode { w: 2560, h: 1440, mhz: 59950 },
+                VideoMode { w: 0, h: 0, mhz: 60000 }, // failed mode omitted
+                VideoMode { w: 1920, h: 1080, mhz: 60000 },
+            ]
+        },
+        Output {
+            slot: 1, name: "eDP-1", about: "eDP-1", mm_w: 290, mm_h: 180
+            modes: [VideoMode { w: 1920, h: 1200, mhz: 60000, preferred: true }]
+        },
+        Output {
+            slot: 2, name: "DP-1", about: "LG UltraGear", mm_w: 520, mm_h: 290
+            modes: [VideoMode { w: 1920, h: 1080, mhz: 120000, preferred: true }]
+        },
+    ]
+    let rules: Vec<Rule> = [Rule { name: "HDMI-A-1", order: 1 }, Rule { name: "DP-1", off: true }]
+    let screens = lay_out(outputs, rules, false)
+    let wire = format_displays(outputs, screens)
+    let parsed = parse_displays(wire)
+    assert parsed.len() == 3
+    assert parsed[0].name == "HDMI-A-1" && parsed[0].about == "DEL U2720Q"
+    assert parsed[0].on && parsed[0].primary && parsed[0].x == 0 && parsed[0].y == 0
+    assert parsed[0].w == 2560 && parsed[0].h == 1440 && parsed[0].mhz == 144000
+    assert parsed[0].mm_w == 600 && parsed[0].mm_h == 340 && parsed[0].modes.len() == 3
+    assert parsed[0].modes[0].preferred && !parsed[0].modes[1].preferred
+    assert parsed[1].name == "eDP-1" && parsed[1].on && !parsed[1].primary && parsed[1].x == 2560
+    assert parsed[2].name == "DP-1" && !parsed[2].on && !parsed[2].primary && parsed[2].about == "LG UltraGear"
+    assert parsed[2].modes.len() == 1 && parsed[2].modes[0].mhz == 120000
+    assert parse_displays("").is_empty()
+}

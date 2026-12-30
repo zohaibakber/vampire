@@ -4,15 +4,15 @@ namespace vampire
 
 @derive(Copy, Eq, Show)
 enum Page {
-    Appearance, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Panels, About
+    Appearance, Displays, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Panels, About
 }
 
-const PAGES: [Page; 9] = [
-    .Appearance, .Windows, .Panel, .Keyboard, .Shortcuts, .Apps, .LockPower, .Panels, .About
+const PAGES: [Page; 10] = [
+    .Appearance, .Displays, .Windows, .Panel, .Keyboard, .Shortcuts, .Apps, .LockPower, .Panels, .About
 ]
 
-const PAGE_NAMES: [str; 9] = [
-    "Appearance", "Windows", "Panel", "Keyboard", "Shortcuts",
+const PAGE_NAMES: [str; 10] = [
+    "Appearance", "Displays", "Windows", "Panel", "Keyboard", "Shortcuts",
     "Apps", "Lock & power", "Network & sound", "About",
 ]
 
@@ -26,6 +26,7 @@ fn page_title(p: Page) -> str { PAGE_NAMES[page_index(p)].clone() }
 fn parse_page(arg: str) -> Option<Page> {
     match std.text.lower(arg.trim()) {
         "appearance" | "theme" | "wallpaper" => .Some(.Appearance),
+        "displays" | "display" | "monitors" | "monitor" | "screens" | "screen" => .Some(.Displays),
         "windows" | "layout" => .Some(.Windows),
         "panel" | "bar" => .Some(.Panel),
         "keyboard" | "input" => .Some(.Keyboard),
@@ -68,6 +69,9 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Appearance, title: "Font size", keywords: "scale text", section: "theme", key: "font_size", kind: .Slider { lo: 8, hi: 32, step: 1, unit: " px" } },
         SettingDef { page: .Appearance, title: "App scale", keywords: "density fractional zoom", section: "theme", key: "app_scale", kind: .Slider { lo: 100, hi: 400, step: 5, unit: "%" } },
         SettingDef { page: .Appearance, title: "Wallpaper", keywords: "background image picture night", section: "theme", key: "wallpaper", kind: .Custom },
+        SettingDef { page: .Displays, title: "Display arrangement", keywords: "monitors screens order primary left right", section: "display", key: "order", kind: .Custom },
+        SettingDef { page: .Displays, title: "Resolution and refresh rate", keywords: "monitors screens mode hz fps", section: "display", key: "mode", kind: .Custom },
+        SettingDef { page: .Displays, title: "Enable or disable display", keywords: "monitors screens off on power", section: "display", key: "off", kind: .Custom },
         SettingDef { page: .Windows, title: "Workspaces", keywords: "desktops virtual count", section: "layout", key: "workspaces", kind: .Slider { lo: 1, hi: 10, step: 1, unit: "" } },
         SettingDef { page: .Windows, title: "Window gap", keywords: "padding margin spacing", section: "layout", key: "gap", kind: .Slider { lo: 0, hi: 64, step: 1, unit: " px" } },
         SettingDef { page: .Windows, title: "First window width", keywords: "split percent master tile", section: "layout", key: "split_percent", kind: .Slider { lo: 20, hi: 80, step: 1, unit: "%" } },

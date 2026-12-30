@@ -139,7 +139,7 @@ fn pick_mode(modes: Vec<VideoMode>, w: i32, h: i32, mhz: i32) -> u64 {
     let score = 0i32
     for i in 0..modes.len() {
         let m = modes[i]
-        if m.w != w || m.h != h { continue }
+        if w <= 0 || h <= 0 || m.w != w || m.h != h { continue }
         let s = if mhz > 0 { -std.num.max(m.mhz - mhz, mhz - m.mhz) } else { m.mhz }
         if best is .None || s > score {
             best = .Some(i)
@@ -321,4 +321,110 @@ fn plugged() -> Vec<Output> needs { Outputs } {
         outputs.push(o)
     }
     outputs
+}
+
+/// One plugged-in display as reported by the running desktop over `vampire ctl displays`.
+@derive(Eq, Show)
+struct DisplayInfo {
+    name: str
+    about: str = ""
+    on: bool = false
+    primary: bool = false
+    x: i32 = 0, y: i32 = 0
+    w: i32 = 0, h: i32 = 0, mhz: i32 = 0
+    mm_w: i32 = 0, mm_h: i32 = 0
+    modes: Vec<VideoMode> = []
+}
+
+priv fn clean_field(s: str) -> str { s.replace("\t", " ").replace("\r", " ").replace("\n", " ").trim() }
+
+priv fn format_modes_line(modes: Vec<VideoMode>) -> str {
+    let out = "modes"
+    for m in modes {
+        if m.w <= 0 || m.h <= 0 { continue }
+        let star = if m.preferred { "*" } else { "" }
+        out.push("\t${m.w}x${m.h}@${m.mhz}$star")
+    }
+    out.push("\n")
+    out
+}
+
+/// Describes every plugged-in display: lit ones first in desktop order (leftmost primary), then off ones.
+fn format_displays(outputs: Vec<Output>, screens: Vec<Screen>) -> str {
+    let out = ""
+    let listed: Vec<bool> = []
+    for _ in 0..outputs.len() { listed.push(false) }
+    for i in 0..screens.len() {
+        let s = screens[i]
+        let found = outputs.find_index({ o => o.slot == s.slot && o.name == s.name })
+        if found is .None { found = outputs.find_index({ o => o.name == s.name }) }
+        let modes: Vec<VideoMode> = []
+        if found is .Some(oi) {
+            listed[oi] = true
+            modes = outputs[oi].modes.clone()
+        }
+        if modes.is_empty() && s.w > 0 && s.h > 0 {
+            modes.push(VideoMode { w: s.w, h: s.h, mhz: s.mhz, preferred: true })
+        }
+        let prim = if i == 0 { "primary" } else { "-" }
+        out.push("display\t${clean_field(s.name)}\ton\t$prim\t${s.x},${s.y}\t${s.w}x${s.h}@${s.mhz}\t${s.mm_w}x${s.mm_h}\t${clean_field(s.about)}\n")
+        out.push(format_modes_line(modes))
+    }
+    for i in 0..outputs.len() {
+        if listed[i] || !outputs[i].works() { continue }
+        let o = outputs[i]
+        out.push("display\t${clean_field(o.name)}\toff\t-\t0,0\t-\t${o.mm_w}x${o.mm_h}\t${clean_field(o.about)}\n")
+        out.push(format_modes_line(o.modes))
+    }
+    out
+}
+
+priv fn parse_pair(s: str, sep: str) -> (i32, i32) {
+    let parts = s.splitn(sep, 2)
+    if parts.len() != 2 { return (0, 0) }
+    (std.num.parse_i32(parts[0]) ?? 0, std.num.parse_i32(parts[1]) ?? 0)
+}
+
+priv fn parse_wire_mode(raw: str) -> Option<VideoMode> {
+    let preferred = raw.ends_with("*")
+    let body = if preferred { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+    let parts = body.splitn("@", 2)
+    let (w, h) = parse_pair(parts[0], "x")
+    if w <= 0 || h <= 0 { return .None }
+    let mhz = if parts.len() == 2 { std.num.parse_i32(parts[1]) ?? 60000 } else { 60000 }
+    .Some(VideoMode { w, h, mhz: std.num.max(mhz, 1000), preferred })
+}
+
+/// Parses the text returned by `vampire ctl displays`.
+fn parse_displays(text: str) -> Vec<DisplayInfo> {
+    let out: Vec<DisplayInfo> = []
+    for raw in text.lines() {
+        if raw.is_empty() { continue }
+        let fields = raw.split("\t")
+        if fields[0] == "display" && fields.len() >= 8 {
+            let name = fields[1].clone()
+            if name.is_empty() { continue }
+            let on = fields[2] == "on"
+            let primary = fields[3] == "primary"
+            let (x, y) = parse_pair(fields[4], ",")
+            let (w, h, mhz) = match parse_wire_mode(fields[5]) {
+                .Some(m) => (m.w, m.h, m.mhz),
+                .None => (0i32, 0i32, 0i32),
+            }
+            let (mm_w, mm_h) = parse_pair(fields[6], "x")
+            let about = if fields[7].is_empty() { name.clone() } else { fields[7].clone() }
+            out.push(DisplayInfo { name, about, on, primary, x, y, w, h, mhz, mm_w, mm_h })
+        } else if fields[0] == "modes" && !out.is_empty() {
+            let last = out.len() - 1
+            for i in 1..fields.len() {
+                if parse_wire_mode(fields[i]) is .Some(m) { out[last].modes.push(m) }
+            }
+        }
+    }
+    for d in mut out {
+        if d.modes.is_empty() && d.w > 0 && d.h > 0 {
+            d.modes.push(VideoMode { w: d.w, h: d.h, mhz: std.num.max(d.mhz, 1000), preferred: true })
+        }
+    }
+    out
 }

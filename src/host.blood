@@ -304,8 +304,11 @@ extern service Jobs {
 extern service Ctl {
     fn start(events: EventLoop) -> bool = "ctl_start"
     fn stop() = "ctl_stop"
+    fn set_displays(text: [u8]) = "ctl_set_displays"
     fn next() -> std.ffi.CStr = "ctl_next"
     fn send(line: [u8]) -> i32 = "ctl_send"
+    fn query(line: [u8]) -> i32 = "ctl_query"
+    fn reply() -> std.ffi.CStr = "ctl_reply"
 }
 
 /// Password checks. Only helper processes call these. See native/auth.c.

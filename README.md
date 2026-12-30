@@ -64,7 +64,7 @@ vampire ctl workspace 2    # from any terminal inside Vampire
 
 Plug a display in and it joins the desktop, to the right of the laptop's own. Each display shows its own workspace. Click a display or choose its workspace to move there. Unplugging one keeps its windows, and plugging it back brings its workspace back.
 
-To change the order, turn a display off or pick a mode, name it as the kernel does (`ls /sys/class/drm`):
+In **Settings → Displays**, drag displays into order, turn them off and on, and pick a resolution and refresh rate. A change goes back after 15 seconds unless you keep it. In the settings file, name a display as `vampire ctl displays` does:
 
 ```toml
 [display.HDMI-A-1]

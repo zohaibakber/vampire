@@ -228,7 +228,7 @@ click(320, 560)
 saved('wallpaper =')
 
 # 3. Switch to Windows page and drag the Window gap slider to 32 (writing only on release).
-click(80, 100)
+click(80, 134)
 def assert_not_written_yet():
     txt = open(cfg_path).read()
     assert 'gap =' not in txt, f"slider wrote before release:\n{txt}"
@@ -237,7 +237,7 @@ drag(350, 172, 526, 172, mid_check=assert_not_written_yet)
 saved('gap = 32')
 
 # 4. Switch to Shortcuts page, click Terminal row, press Super+T to bind Mod+T.
-click(80, 202)
+click(80, 236)
 # Terminal is row 2: y = 50 + 32 + 46 + 2*38 + 19 = 223.
 click(400, 223)
 send_chord(0xFFEB, ord('t')) # Super_L + t
@@ -293,11 +293,11 @@ print("PASS: undo goes all the way back.")
 open(cfg_path, 'a').write('\n[session]\nautostart = ["true one", "true two"]\n')
 x.XSetInputFocus(d, vamp_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
 x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
-click(80, 236)  # Apps
+click(80, 270)  # Apps
 until('both startup commands', lambda: read_pixel(set_win, 820, 427) == 0x231F29)
 click(850, 389)  # Remove, beside the first
 saved('autostart = ["true two"]')
-click(80, 100)
+click(80, 134)
 time.sleep(0.2)
 os.kill(app_pid, 0)
 assert subprocess.run(['xwininfo', '-id', str(set_win)], capture_output=True).returncode == 0, 'Settings died'

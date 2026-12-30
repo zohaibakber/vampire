@@ -60,12 +60,20 @@ struct SettingsApp {
     new_run_cmd: str = ""
     autostart_input: str = ""
     detected_terminal: str = ""
+
+    displays: Vec<DisplayInfo> = []
+    displays_connected: bool = false
+    displays_raw: str = ""
+    displays_at: u64 = 0
+    selected_display: str = ""
+    drag_display: DisplayDrag = DisplayDrag {}
+    confirm_next: Option<str> = .None
+    revert: DisplayRevert = DisplayRevert {}
 }
 
 fn SettingsApp.user_has(app: SettingsApp, at: TomlKey) -> bool {
     let .Some(doc) = app.user_doc else { return false }
-    let .Some(tbl) = doc.get_table(at.section) else { return false }
-    tbl.get(at.key) is .Some(_)
+    doc_get(doc, at) is .Some(_)
 }
 
 fn SettingsApp.toggle_picker(mut app: SettingsApp, kind: Picker) {
@@ -122,6 +130,7 @@ fn SettingsApp.reset(mut app: SettingsApp, at: TomlKey) { app.due.push(.Remove {
 priv fn SettingsApp.save_due(mut app: SettingsApp, mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
     if app.due.is_empty() { return }
     let changes = std.mem.take(mut app.due)
+    let confirm = std.mem.take(mut app.confirm_next)
     if app.parse_issue is .Some(_) {
         app.status = "Fix the syntax error in vampire.toml before saving."
         app.status_error = true
@@ -130,11 +139,18 @@ priv fn SettingsApp.save_due(mut app: SettingsApp, mut u: Ui) needs { Host, std.
     match save_changes(app.user_path, app.user_text, app.user_stamp, changes) {
         .Saved { before, text, stamp } => {
             if app.undo.len() >= 64 { let _ = app.undo.try_remove(0) }
-            app.undo.push(UndoEntry { before, after: text.clone() })
-            app.user_text = text
+            app.undo.push(UndoEntry { before: before.clone(), after: text.clone() })
+            app.user_text = text.clone()
             app.user_stamp = stamp
             app.status = ""
             app.status_error = false
+            if confirm is .Some(summary) {
+                app.revert = DisplayRevert {
+                    active: true, before, after: text
+                    deadline: Host.ticks() + DISPLAY_REVERT_MS, summary, just_opened: true,
+                }
+            }
+            if app.page == .Displays { app.displays_at = 0 }
             app.reload()
             u.restyle()
             u.refresh()
@@ -263,6 +279,7 @@ priv fn SettingsApp.draw_sidebar(mut app: SettingsApp, mut u: Ui, side_w: i32) n
             app.scroll = 0
             app.color_picker = .None
             app.picker.kind = .None
+            if p == .Displays { app.displays_at = 0 }
         }
     }
     if !app.undo.is_empty() && u.h >= 240 {
@@ -344,7 +361,7 @@ priv fn SettingsApp.draw_banner(mut app: SettingsApp, mut u: Ui, x: i32, top: i3
     0
 }
 
-fn settings_app(args: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+fn settings_app(args: Vec<str>) -> u8 needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let start_page = Page.Appearance
     if args.len() > 2 { std.sys.Stdio.eprintln("usage: vampire settings [PAGE]"); return 1 }
     if args.len() == 2 {
@@ -363,13 +380,16 @@ fn settings_app(args: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Env, std
 
     while u.next() {
         u.wake = -1
+        if app.revert.active && revert_expired(app.revert, Host.ticks()) { app.revert_displays(mut u) }
         if u.kind == FOCUSED && file_stamp_of(app.user_path) != app.user_stamp { app.reload(); u.restyle() }
-        if !app.capture.active {
+        if app.page == .Displays { app.poll_displays(mut u) }
+        let modal = app.capture.active || app.revert.active
+        if !modal {
             if u.shortcut(CTRL, 'z') { app.do_undo(mut u) }
             if u.shortcut(CTRL, 'f') { u.focus = 10 }
             if u.shortcut(0, KEY_ESCAPE) && !app.search.is_empty() { app.search = ""; u.refresh() }
         }
-        u.blocked = app.capture.active
+        u.blocked = modal
         let side_w = std.num.clamp(u.w / 4, 152, 224)
         app.draw_sidebar(mut u, side_w)
 
@@ -388,6 +408,7 @@ fn settings_app(args: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Env, std
         else {
             match app.page {
                 .Appearance => app.draw_appearance(mut u, mut col),
+                .Displays => app.draw_displays(mut u, mut col),
                 .Windows => app.draw_catalog_page(mut u, mut col, .Windows),
                 .Panel => app.draw_catalog_page(mut u, mut col, .Panel),
                 .Keyboard => app.draw_keyboard(mut u, mut col),
@@ -399,20 +420,23 @@ fn settings_app(args: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Env, std
             }
         }
         u.unclip()
-        u.blocked = app.capture.active
+        u.blocked = modal
         let sc = app.scroll
         let total = col.height()
         u.scroll(99, view, total, mut sc)
-        if !app.capture.active && u.kind == KEY_DOWN {
+        if !modal && u.kind == KEY_DOWN {
             let most = std.num.max(0, total - view.h)
             if u.key == KEY_PAGE_UP { sc = std.num.clamp(sc - view.h * 3 / 4, 0, most) }
             if u.key == KEY_PAGE_DOWN { sc = std.num.clamp(sc + view.h * 3 / 4, 0, most) }
         }
         app.scroll = sc
         app.draw_capture(mut u)
+        app.draw_display_revert(mut u)
         app.save_due(mut u)
+        if app.revert.active { u.wake = if u.wake < 0 { 200 } else { std.num.min(u.wake, 200) } }
         u.end()
     }
+    if app.revert.active { app.revert_displays(mut u) }
     for thumb in app.thumbs { if thumb.tex is .Some(tex) { Host.free_texture(tex) } }
     Host.free_font_families()
     u.close()

@@ -16,12 +16,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
         "--serve" if args.len() == 1 => provide { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify } { run(.Desktop, false) },
         "--greeter" if args.len() == 1 => provide { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify } { run(.Greeter, false) },
         "--preview" if args.len() == 1 => provide { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify } { run(.Preview, false) },
-        "settings" => provide { Host, std.sys.SystemProcess } { settings_app(args) },
+        "settings" => provide { Host, Ctl, std.sys.SystemProcess } { settings_app(args) },
         "files" if args.len() <= 2 => provide { Host, Dnd, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.tasks.PoolTasks } {
             files(std.os.args_bytes())
         },
         "auth" => provide { Auth } { authenticate(args)? },
-        "ctl" if args.len() > 1 => provide { Ctl } { control(args) },
+        "ctl" if args.len() > 1 => provide { Ctl } { control(args)? },
         "check" if args.len() <= 2 => check_config(if args.len() == 2 { [args[1].clone()] } else { config_paths() }),
         "--layout" if args.len() == 1 => {
             for count in 0..=3u64 {
@@ -43,9 +43,25 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
 @derive(Copy, Eq)
 enum Mode { Desktop, Greeter, Preview }
 
-priv fn control(args: Vec<str>) -> u8 needs { Ctl, std.sys.Stdio } {
+priv fn control(args: Vec<str>) -> u8 needs { Ctl, std.sys.Stdio } fails { std.sys.IoError } {
     let command = args[1].clone()
     for i in 2..args.len() { command.push(" ${args[i]}") }
+    if command == "displays" {
+        return match Ctl.query(command) {
+            0 => {
+                std.sys.Stdio.write_out(Ctl.reply().to_str() ?? "")?
+                0
+            },
+            1 => {
+                std.sys.Stdio.eprintln("vampire: run this from inside a Vampire desktop")
+                1
+            },
+            _ => {
+                std.sys.Stdio.eprintln("vampire: the desktop did not answer")
+                1
+            },
+        }
+    }
     let scratch = Config {}
     if scratch.action(command) is .None {
         std.sys.Stdio.eprintln("vampire: unknown command \"$command\"")

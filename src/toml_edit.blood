@@ -45,6 +45,34 @@ priv fn unquote_key(raw: str) -> str {
     if q { s[1..s.len() - 1].clone() } else { s }
 }
 
+priv fn parse_section_path(raw: str) -> Vec<str> {
+    let s = raw.trim()
+    let out: Vec<str> = []
+    if s.is_empty() { return out }
+    let bytes: [u8] = s
+    let (n, start, i) = (bytes.len(), 0u64, 0u64)
+    while i < n {
+        let b = bytes[i]
+        if b == '"' || b == '\'' { i = scan_string(bytes, i) }
+        else if b == '.' {
+            out.push(unquote_key(s[start..i]))
+            i += 1
+            start = i
+        } else { i += 1 }
+    }
+    out.push(unquote_key(s[start..n]))
+    out
+}
+
+priv fn format_toml_section(section: str) -> str {
+    let segs = parse_section_path(section)
+    let parts: Vec<str> = []
+    for seg in segs { parts.push(format_toml_key(seg)) }
+    std.text.join(parts, ".")
+}
+
+fn display_section(name: str) -> str { "display.${format_toml_key(name)}" }
+
 priv fn line_end(bytes: [u8], start: u64) -> (u64, bool) {
     let i = start
     while i < bytes.len() && bytes[i] != '\n' { i += 1 }
@@ -109,7 +137,9 @@ struct Hit {
 
 priv fn scan_key(text: str, at: TomlKey) -> Hit {
     let bytes: [u8] = text
-    let (n, hit, cur, array_tbl, i) = (bytes.len(), Hit {}, "", false, 0u64)
+    let target_sec = parse_section_path(at.section)
+    let cur_sec: Vec<str> = []
+    let (n, hit, array_tbl, i) = (bytes.len(), Hit {}, false, 0u64)
     while i < n {
         let (after, had_nl) = line_end(bytes, i)
         let trim_end = if had_nl { after - 1 } else { after }
@@ -120,11 +150,11 @@ priv fn scan_key(text: str, at: TomlKey) -> Hit {
             array_tbl = line.starts_with("[[")
             let body = line.splitn("#", 2)[0].trim()
             if !array_tbl && body.ends_with("]") {
-                cur = unquote_key(body[1..body.len() - 1])
-                if !at.section.is_empty() && cur == at.section {
+                cur_sec = parse_section_path(body[1..body.len() - 1])
+                if !target_sec.is_empty() && cur_sec == target_sec {
                     hit.sec_found = true; hit.sec_insert = after; hit.sec_needs_nl = !had_nl
                 }
-            } else { cur = "" }
+            } else { cur_sec = [] }
             i = after; continue
         }
         if find_eq(bytes, i, trim_end) is .Some(eq) {
@@ -132,10 +162,10 @@ priv fn scan_key(text: str, at: TomlKey) -> Hit {
             while vs < n && (bytes[vs] == ' ' || bytes[vs] == '\t') { vs += 1 }
             let ve = scan_value(bytes, vs)
             let (entry_after, entry_nl) = line_end(bytes, ve)
-            if !array_tbl && !at.section.is_empty() && cur == at.section {
+            if !array_tbl && !target_sec.is_empty() && cur_sec == target_sec {
                 hit.sec_insert = entry_after; hit.sec_needs_nl = !entry_nl
             }
-            if !array_tbl && !hit.found && cur == at.section && unquote_key(text[i..eq]) == at.key {
+            if !array_tbl && !hit.found && cur_sec == target_sec && unquote_key(text[i..eq]) == at.key {
                 hit.found = true; hit.line_start = i; hit.val_start = vs; hit.val_end = ve; hit.entry_end = entry_after
             }
             i = entry_after; continue
@@ -159,7 +189,7 @@ fn set_value(text: str, at: TomlKey, value: str) -> str {
         if !pre.ends_with("\n") { pre.push(eol) }
         if !pre.ends_with("\n\n") && !pre.ends_with("\r\n\r\n") && !pre.trim().is_empty() { pre.push(eol) }
     }
-    let hdr = if at.section.is_empty() { "" } else { "[${format_toml_key(at.section)}]$eol" }
+    let hdr = if at.section.is_empty() { "" } else { "[${format_toml_section(at.section)}]$eol" }
     "$pre$hdr$assign"
 }
 
@@ -169,9 +199,14 @@ fn remove_value(text: str, at: TomlKey) -> str {
     "${text[0..hit.line_start]}${text[hit.entry_end..]}"
 }
 
-priv fn doc_get(doc: toml.Value, at: TomlKey) -> Option<toml.Value> {
+fn doc_get(doc: toml.Value, at: TomlKey) -> Option<toml.Value> {
     if at.section.is_empty() { return doc.get(at.key) }
-    if doc.get_table(at.section) is .Some(t) { t.get(at.key) } else { .None }
+    let cur = doc.clone()
+    for seg in parse_section_path(at.section) {
+        let .Some(next) = cur.get_table(seg) else { return .None }
+        cur = next
+    }
+    cur.get(at.key)
 }
 
 priv fn toml_eq(a: toml.Value, b: toml.Value) -> bool {
@@ -200,22 +235,33 @@ priv fn change_key(ch: TomlChange) -> TomlKey {
     match ch { .Set { at, .. } => at.clone(), .Remove { at } => at.clone() }
 }
 
+priv fn key_matches(a: TomlKey, b: TomlKey) -> bool {
+    a.key == b.key && parse_section_path(a.section) == parse_section_path(b.section)
+}
+
 priv fn touched(changes: Vec<TomlChange>, at: TomlKey) -> bool {
-    for ch in changes { if change_key(ch) == at { return true } }
+    for ch in changes { if key_matches(change_key(ch), at) { return true } }
     false
 }
 
-priv fn unchanged_preserved(before: toml.Value, after: toml.Value, changes: Vec<TomlChange>) -> bool {
-    let .Table { entries: top } = before else { return false }
-    for e in top {
-        let pairs: Vec<(str, str, toml.Value)> = []
-        if e.value is .Table { entries: sub } {
-            for item in sub { pairs.push((e.key.clone(), item.key.clone(), item.value.clone())) }
-        } else { pairs.push(("", e.key.clone(), e.value.clone())) }
-        for pair in pairs {
-            let at = TomlKey { section: pair.0.clone(), key: pair.1.clone() }
-            if !touched(changes, at) && !(doc_get(after, at) is .Some(g) && toml_eq(g, pair.2)) { return false }
+priv fn collect_leaves(tbl: toml.Value, prefix: str, mut out: Vec<(TomlKey, toml.Value)>) {
+    let .Table { entries } = tbl else { return }
+    for e in entries {
+        if e.value is .Table { .. } {
+            let next = if prefix.is_empty() { format_toml_key(e.key) } else { "$prefix.${format_toml_key(e.key)}" }
+            collect_leaves(e.value, next, mut out)
+        } else {
+            out.push((TomlKey { section: prefix.clone(), key: e.key.clone() }, e.value.clone()))
         }
+    }
+}
+
+priv fn unchanged_preserved(before: toml.Value, after: toml.Value, changes: Vec<TomlChange>) -> bool {
+    if !(before is .Table { .. }) { return false }
+    let leaves: Vec<(TomlKey, toml.Value)> = []
+    collect_leaves(before, "", mut leaves)
+    for pair in leaves {
+        if !touched(changes, pair.0) && !(doc_get(after, pair.0) is .Some(g) && toml_eq(g, pair.1)) { return false }
     }
     true
 }
@@ -231,7 +277,7 @@ fn apply_changes(text: str, changes: Vec<TomlChange>) -> Option<str> {
     for i in 0..changes.len() {
         let at = change_key(changes[i])
         let later = false
-        for j in (i + 1)..changes.len() { if change_key(changes[j]) == at { later = true } }
+        for j in (i + 1)..changes.len() { if key_matches(change_key(changes[j]), at) { later = true } }
         if later { continue }
         match changes[i] {
             .Set { at: k, value } => {

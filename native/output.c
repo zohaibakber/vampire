@@ -103,30 +103,35 @@ static Screen *named(const char *name, bool *seen) {
     return s;
 }
 
-static void sized(Screen *s, bool also, int w, int h, int mm_w, int mm_h) {
+static void sized(Screen *s, bool also, int w, int h, int hz, int mm_w, int mm_h) {
     if (!also) s->plug.count = 0;
     if (s->plug.count == MODES) return;
-    s->plug.modes[s->plug.count++] = (struct drm_mode_modeinfo){.hdisplay = w, .vdisplay = h, .htotal = w, .vtotal = h,
-                                             .clock = w * h * 60 / 1000, .type = DRM_MODE_TYPE_PREFERRED};
-    s->plug.mm_w = mm_w ? mm_w : w * 254 / 960;
-    s->plug.mm_h = mm_h ? mm_h : h * 254 / 960;
+    if (hz <= 0) hz = 60;
+    s->plug.modes[s->plug.count++] = (struct drm_mode_modeinfo){
+        .hdisplay = w, .vdisplay = h, .htotal = w, .vtotal = h,
+        .clock = (uint32_t)(((uint64_t)w * (uint64_t)h * (uint64_t)hz + 500) / 1000),
+        .type = also ? 0 : DRM_MODE_TYPE_PREFERRED,
+    };
+    if (!also || mm_w) s->plug.mm_w = mm_w ? mm_w : w * 254 / 960;
+    if (!also || mm_h) s->plug.mm_h = mm_h ? mm_h : h * 254 / 960;
 }
 
-// Each line of the test file is "NAME WxH [MMxMM]", or "lid closed". A name that comes again has
-// another mode. One wider than this does not work.
+// Each line of the test file is "NAME WxH[@Hz] [MMxMM]", or "lid closed". A name that comes again
+// has another mode. One wider than this does not work.
 #define TEST_LIMIT 8192
 static void scan_test(bool *seen) {
     FILE *f = fopen(out.file, "r");
-    char line[128], name[32];
+    char line[128], name[32], spec[48];
     out.lid = false;
     while (f && fgets(line, sizeof line, f)) {
-        int w, h, mm_w = 0, mm_h = 0;
+        int w = 0, h = 0, hz = 60, mm_w = 0, mm_h = 0;
         if (!strncmp(line, "lid closed", 10)) out.lid = true;
-        else if (sscanf(line, "%31s %dx%d %dx%d", name, &w, &h, &mm_w, &mm_h) >= 3 && w > 0 && h > 0) {
+        else if (sscanf(line, "%31s %47s %dx%d", name, spec, &mm_w, &mm_h) >= 2 &&
+                 sscanf(spec, "%dx%d@%d", &w, &h, &hz) >= 2 && w > 0 && h > 0) {
             bool before[SCREENS];
             memcpy(before, seen, sizeof before);
             Screen *s = named(name, seen);
-            if (s) sized(s, before[s - out.screens], SDL_min(w, TEST_LIMIT + 1), SDL_min(h, TEST_LIMIT), mm_w, mm_h);
+            if (s) sized(s, before[s - out.screens], SDL_min(w, TEST_LIMIT + 1), SDL_min(h, TEST_LIMIT), hz, mm_w, mm_h);
         }
     }
     if (f) fclose(f);
@@ -139,7 +144,7 @@ void out_scan(void) {
     else {
         int w = 0, h = 0;
         Screen *s = SDL_GetRenderOutputSize(out.renderer, &w, &h) ? named("Vampire-1", seen) : NULL;
-        if (s) sized(s, false, w, h, 0, 0);
+        if (s) sized(s, false, w, h, 60, 0, 0);
     }
     for (int i = 0; i < SCREENS; i++)
         if (!seen[i] && out.screens[i].connected) forget(&out.screens[i]);

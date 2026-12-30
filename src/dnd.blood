@@ -135,7 +135,7 @@ fn Touch.down(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i32
     }
     let slot = d.screens[screen].slot
     if serve && d.overlay == .None {
-        if Wayland.touch_layer_down(id, slot, x, y, true) || Wayland.touch_popup_down(id, slot, x, y) {
+        if Wayland.touch_ime_down(id, slot, x, y) || Wayland.touch_layer_down(id, slot, x, y, true) || Wayland.touch_popup_down(id, slot, x, y) {
             t.slots[idx].role = .Client
             return .Redraw
         }

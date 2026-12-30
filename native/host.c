@@ -18,6 +18,19 @@ static bool woken;
 static bool repeats;
 void vp_repeats(bool on) { repeats = on; }
 
+static char text_buf[4096];
+const char *vp_text(void) { return text_buf; }
+
+void vp_text_input(SDL_Window *win, bool on, int x, int y, int w, int h, int cursor) {
+    if (!win) return;
+    if (on) {
+        SDL_SetTextInputArea(win, &(SDL_Rect){x, y, w, h}, cursor);
+        if (!SDL_TextInputActive(win)) SDL_StartTextInput(win);
+    } else if (SDL_TextInputActive(win)) {
+        SDL_StopTextInput(win);
+    }
+}
+
 // title and value end in NUL.
 SDL_Window *vp_app_window(const char *title, size_t len, int w, int h) {
     return len && !title[len - 1] ? SDL_CreateWindow(title, w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) : NULL;
@@ -184,6 +197,10 @@ int vp_wait(int timeout, Event *out) {
         out->mods = (e.key.mod & SDL_KMOD_SHIFT ? 1 : 0) | (e.key.mod & SDL_KMOD_CTRL ? 2 : 0) |
             (e.key.mod & SDL_KMOD_LALT ? 4 : 0) |
                     (e.key.mod & SDL_KMOD_GUI ? 8 : 0);
+        // When SDL text input is active, SDL queues TEXT_INPUT right after KEY_DOWN for typed text.
+        SDL_Event next;
+        out->on = e.key.down && SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0 &&
+                  next.type == SDL_EVENT_TEXT_INPUT;
         return e.key.down ? 3 : 4;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -241,6 +258,14 @@ int vp_wait(int timeout, Event *out) {
         for (int i = 0; i < TOUCH_LIMIT; i++) touch_slots[i].active = false;
         out->code = -1;
         return 24;
+    case SDL_EVENT_TEXT_INPUT:
+        SDL_strlcpy(text_buf, e.text.text ? e.text.text : "", sizeof text_buf);
+        return 26;
+    case SDL_EVENT_TEXT_EDITING:
+        SDL_strlcpy(text_buf, e.edit.text ? e.edit.text : "", sizeof text_buf);
+        out->x = e.edit.start;
+        out->y = e.edit.length;
+        return 27;
     default: return 0;
     }
 }

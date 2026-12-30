@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
 #include "seat.h"
 #include "clipboard.h"
+#include "ime.h"
 
 #include <SDL3/SDL.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +30,12 @@ typedef struct {
     struct wl_listener destroy;
 } TouchPoint;
 
+typedef struct {
+    struct wl_list link;
+    Resource *resource;
+    uint64_t keymap_id;
+} Keyboard;
+
 static struct {
     struct wl_display *display;
     struct wl_global *global;
@@ -36,12 +44,15 @@ static struct {
     struct xkb_keymap *keymap;
     struct xkb_state *state;
     char *keymap_text;
+    size_t keymap_size;
+    uint64_t keymap_id;
     Focus keyboard, pointer, press_surface;
     uint32_t press_serial, press_button, buttons;
     TouchPoint touch_points[SEAT_TOUCH_LIMIT];
     bool has_touch;
     int x, y;
     bool down[KEY_LIMIT];
+    bool app_down[KEY_LIMIT];
     void (*press)(Resource *surface);
 } seat;
 
@@ -61,6 +72,11 @@ static void focus_gone(struct wl_listener *listener, void *data) {
     wl_list_remove(&f->destroy.link);
     if (f == &seat.pointer) vp_cursor(NULL, NULL, 0, 0);
     f->surface = NULL;
+    if (f == &seat.keyboard) {
+        memset(seat.app_down, 0, sizeof seat.app_down);
+        ime_focus(NULL);
+        clipboard_focus(NULL);
+    }
 }
 
 static void set_focus(Focus *f, Resource *surface) {
@@ -72,6 +88,28 @@ static void set_focus(Focus *f, Resource *surface) {
     }
 }
 
+static bool send_keymap_data(Resource *k, uint32_t format, const char *text, size_t size) {
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
+        int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+        wl_keyboard_send_keymap(k, format, fd, 0);
+        close(fd);
+        return true;
+    }
+    if (!text || !size) return false;
+    int fd = memfd_create("vampire-keymap", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = write(fd, text, size) == (ssize_t)size;
+    if (ok) wl_keyboard_send_keymap(k, format, fd, size);
+    close(fd); // libwayland duplicated it
+    return ok;
+}
+
+static void ensure_keymap(Keyboard *kb, uint64_t id, uint32_t format, const char *text, size_t size) {
+    if (kb->keymap_id == id) return;
+    if (send_keymap_data(kb->resource, format, text, size)) kb->keymap_id = id;
+}
+
 static void send_modifiers(Resource *k, uint32_t serial) {
     wl_keyboard_send_modifiers(k, serial,
         xkb_state_serialize_mods(seat.state, XKB_STATE_MODS_DEPRESSED),
@@ -80,14 +118,17 @@ static void send_modifiers(Resource *k, uint32_t serial) {
         xkb_state_serialize_layout(seat.state, XKB_STATE_LAYOUT_EFFECTIVE));
 }
 
-static void keyboard_enter(Resource *k, uint32_t serial) {
+static void keyboard_enter(Keyboard *kb, uint32_t serial) {
+    ensure_keymap(kb, seat.keymap_id, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, seat.keymap_text, seat.keymap_size);
     uint32_t held[KEY_LIMIT];
     struct wl_array keys = {0, 0, held};
-    for (uint32_t i = 0; i < KEY_LIMIT; i++)
-        if (seat.down[i]) held[keys.size++] = i;
+    if (!ime_grabbed()) {
+        for (uint32_t i = 0; i < KEY_LIMIT; i++)
+            if (seat.down[i]) held[keys.size++] = i;
+    }
     keys.size *= sizeof *held;
-    wl_keyboard_send_enter(k, serial, seat.keyboard.surface, &keys);
-    send_modifiers(k, serial);
+    wl_keyboard_send_enter(kb->resource, serial, seat.keyboard.surface, &keys);
+    send_modifiers(kb->resource, serial);
 }
 
 static void pointer_frame(Resource *p) {
@@ -102,19 +143,22 @@ static void pointer_enter(Resource *p, uint32_t serial) {
 
 void seat_focus(Resource *surface) {
     if (!seat.global || surface == seat.keyboard.surface) return;
-    Resource *k;
+    Keyboard *kb;
     if (seat.keyboard.surface) {
         uint32_t serial = next_serial();
-        wl_resource_for_each(k, &seat.keyboards)
-            if (owns(k, seat.keyboard.surface))
-                wl_keyboard_send_leave(k, serial, seat.keyboard.surface);
+        wl_list_for_each(kb, &seat.keyboards, link)
+            if (owns(kb->resource, seat.keyboard.surface))
+                wl_keyboard_send_leave(kb->resource, serial, seat.keyboard.surface);
     }
+    memset(seat.app_down, 0, sizeof seat.app_down);
     set_focus(&seat.keyboard, surface);
+    ime_focus(surface);
     clipboard_focus(surface);
     if (surface) {
+        if (!ime_grabbed()) memcpy(seat.app_down, seat.down, sizeof seat.app_down);
         uint32_t serial = next_serial();
-        wl_resource_for_each(k, &seat.keyboards)
-            if (owns(k, surface)) keyboard_enter(k, serial);
+        wl_list_for_each(kb, &seat.keyboards, link)
+            if (owns(kb->resource, surface)) keyboard_enter(kb, serial);
     }
 }
 
@@ -125,24 +169,40 @@ void seat_key(uint32_t evdev, bool down) {
     enum xkb_state_component changed =
         xkb_state_update_key(seat.state, evdev + 8, down ? XKB_KEY_DOWN : XKB_KEY_UP);
     if (!seat.keyboard.surface) return;
+    if (ime_grabbed()) {
+        uint32_t dep, lat, lock, grp;
+        seat_modifiers(&dep, &lat, &lock, &grp);
+        ime_grab_key(evdev, down, dep, lat, lock, grp, changed != 0);
+        return;
+    }
+    bool send_key = down ? !seat.app_down[evdev] : seat.app_down[evdev];
+    seat.app_down[evdev] = down;
+    if (!send_key && !changed) return;
     uint32_t serial = next_serial(), time = now();
-    Resource *k;
-    wl_resource_for_each(k, &seat.keyboards) {
-        if (!owns(k, seat.keyboard.surface)) continue;
-        wl_keyboard_send_key(k, serial, time, evdev,
-            down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
-        if (changed) send_modifiers(k, serial);
+    Keyboard *kb;
+    wl_list_for_each(kb, &seat.keyboards, link) {
+        if (!owns(kb->resource, seat.keyboard.surface)) continue;
+        ensure_keymap(kb, seat.keymap_id, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, seat.keymap_text, seat.keymap_size);
+        if (send_key) {
+            wl_keyboard_send_key(kb->resource, serial, time, evdev,
+                down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+        }
+        if (changed) send_modifiers(kb->resource, serial);
     }
 }
 
 void seat_forget(void) {
     struct xkb_state *fresh = seat.global ? xkb_state_new(seat.keymap) : NULL;
     if (!fresh) return;
-    xkb_state_update_mask(fresh, 0, 0, xkb_state_serialize_mods(seat.state, XKB_STATE_MODS_LOCKED),
-                          0, 0, xkb_state_serialize_layout(seat.state, XKB_STATE_LAYOUT_LOCKED));
+    uint32_t locked = xkb_state_serialize_mods(seat.state, XKB_STATE_MODS_LOCKED);
+    uint32_t layout = xkb_state_serialize_layout(seat.state, XKB_STATE_LAYOUT_LOCKED);
+    xkb_state_update_mask(fresh, 0, 0, locked, 0, 0, layout);
     xkb_state_unref(seat.state);
     seat.state = fresh;
     memset(seat.down, 0, sizeof seat.down);
+    memset(seat.app_down, 0, sizeof seat.app_down);
+    ime_grab_release_keys();
+    ime_grab_modifiers(0, 0, locked, layout);
 }
 
 void seat_pointer(Resource *surface, wl_fixed_t x, wl_fixed_t y) {
@@ -357,19 +417,15 @@ void seat_axis(int dx, int dy) {
     }
 }
 
-// Each keyboard gets its own copy, so one client cannot alter another's keymap.
-static bool send_keymap(Resource *k) {
-    size_t size = strlen(seat.keymap_text) + 1;
-    int fd = memfd_create("vampire-keymap", MFD_CLOEXEC);
-    if (fd < 0) return false;
-    bool ok = write(fd, seat.keymap_text, size) == (ssize_t)size;
-    if (ok) wl_keyboard_send_keymap(k, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, size);
-    close(fd); // libwayland duplicated it
-    return ok;
-}
-
 static void release(struct wl_client *client, Resource *r) { wl_resource_destroy(r); }
 static void unlink_resource(Resource *r) { wl_list_remove(wl_resource_get_link(r)); }
+
+static void keyboard_destroyed(Resource *r) {
+    Keyboard *kb = wl_resource_get_user_data(r);
+    if (!kb) return;
+    wl_list_remove(&kb->link);
+    free(kb);
+}
 
 static void set_cursor(struct wl_client *client, Resource *r, uint32_t serial,
                        Resource *surface, int32_t x, int32_t y) {
@@ -402,20 +458,115 @@ static int repeat_rate = 25, repeat_delay = 600;
 void seat_repeat(int rate, int delay) {
     repeat_rate = rate;
     repeat_delay = delay;
-    Resource *k;
-    if (seat.global) wl_resource_for_each(k, &seat.keyboards)
-        if (wl_resource_get_version(k) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION)
-            wl_keyboard_send_repeat_info(k, rate, delay);
+    Keyboard *kb;
+    if (seat.global) wl_list_for_each(kb, &seat.keyboards, link)
+        if (wl_resource_get_version(kb->resource) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION)
+            wl_keyboard_send_repeat_info(kb->resource, rate, delay);
+    ime_repeat(rate, delay);
 }
 
 static void get_keyboard(struct wl_client *client, Resource *r, uint32_t id) {
-    Resource *k = child(client, r, &wl_keyboard_interface, &keyboard_impl, id, unlink_resource);
-    if (!k) return;
-    wl_list_insert(&seat.keyboards, wl_resource_get_link(k));
-    if (!send_keymap(k)) { wl_client_post_no_memory(client); return; }
+    Keyboard *kb = calloc(1, sizeof *kb);
+    Resource *k = kb ? wl_resource_create(client, &wl_keyboard_interface, wl_resource_get_version(r), id) : NULL;
+    if (!k) { free(kb); wl_client_post_no_memory(client); return; }
+    kb->resource = k;
+    wl_resource_set_implementation(k, &keyboard_impl, kb, keyboard_destroyed);
+    wl_list_insert(&seat.keyboards, &kb->link);
+    if (!send_keymap_data(k, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, seat.keymap_text, seat.keymap_size)) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    kb->keymap_id = seat.keymap_id;
     if (wl_resource_get_version(k) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION)
         wl_keyboard_send_repeat_info(k, repeat_rate, repeat_delay);
-    if (owns(k, seat.keyboard.surface)) keyboard_enter(k, next_serial());
+    if (owns(k, seat.keyboard.surface)) keyboard_enter(kb, next_serial());
+}
+
+bool seat_valid(Resource *r) {
+    if (!seat.global || !r) return false;
+    Resource *s;
+    wl_resource_for_each(s, &seat.seats)
+        if (s == r) return true;
+    return false;
+}
+
+const char *seat_keymap_text(size_t *size, uint64_t *id) {
+    if (size) *size = seat.keymap_size;
+    if (id) *id = seat.keymap_id;
+    return seat.keymap_text;
+}
+
+void seat_modifiers(uint32_t *depressed, uint32_t *latched, uint32_t *locked, uint32_t *group) {
+    if (!seat.state) {
+        *depressed = *latched = *locked = *group = 0;
+        return;
+    }
+    *depressed = xkb_state_serialize_mods(seat.state, XKB_STATE_MODS_DEPRESSED);
+    *latched = xkb_state_serialize_mods(seat.state, XKB_STATE_MODS_LATCHED);
+    *locked = xkb_state_serialize_mods(seat.state, XKB_STATE_MODS_LOCKED);
+    *group = xkb_state_serialize_layout(seat.state, XKB_STATE_LAYOUT_EFFECTIVE);
+}
+
+void seat_repeat_info(int *rate, int *delay) {
+    *rate = repeat_rate;
+    *delay = repeat_delay;
+}
+
+struct xkb_context *seat_xkb_context(void) { return seat.context; }
+
+void seat_release_app_keys(void) {
+    if (!seat.global || !seat.keyboard.surface) {
+        memset(seat.app_down, 0, sizeof seat.app_down);
+        return;
+    }
+    uint32_t time = now();
+    for (uint32_t i = 0; i < KEY_LIMIT; i++) {
+        if (!seat.app_down[i]) continue;
+        seat.app_down[i] = false;
+        uint32_t serial = next_serial();
+        Keyboard *kb;
+        wl_list_for_each(kb, &seat.keyboards, link)
+            if (owns(kb->resource, seat.keyboard.surface))
+                wl_keyboard_send_key(kb->resource, serial, time, i, WL_KEYBOARD_KEY_STATE_RELEASED);
+    }
+}
+
+void seat_sync_app_modifiers(void) {
+    if (!seat.global || !seat.keyboard.surface) return;
+    uint32_t serial = next_serial();
+    Keyboard *kb;
+    wl_list_for_each(kb, &seat.keyboards, link) {
+        if (!owns(kb->resource, seat.keyboard.surface)) continue;
+        ensure_keymap(kb, seat.keymap_id, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, seat.keymap_text, seat.keymap_size);
+        send_modifiers(kb->resource, serial);
+    }
+}
+
+void seat_virtual_key(uint64_t keymap_id, uint32_t format, const char *keymap_text, size_t keymap_size,
+                      uint32_t time, uint32_t evdev, bool down) {
+    if (!seat.global || !seat.keyboard.surface || evdev >= KEY_LIMIT) return;
+    if (down == seat.app_down[evdev]) return;
+    seat.app_down[evdev] = down;
+    uint32_t serial = next_serial();
+    Keyboard *kb;
+    wl_list_for_each(kb, &seat.keyboards, link) {
+        if (!owns(kb->resource, seat.keyboard.surface)) continue;
+        ensure_keymap(kb, keymap_id, format, keymap_text, keymap_size);
+        wl_keyboard_send_key(kb->resource, serial, time, evdev,
+            down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+    }
+}
+
+void seat_virtual_modifiers(uint64_t keymap_id, uint32_t format, const char *keymap_text, size_t keymap_size,
+                            uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
+    if (!seat.global || !seat.keyboard.surface) return;
+    uint32_t serial = next_serial();
+    Keyboard *kb;
+    wl_list_for_each(kb, &seat.keyboards, link) {
+        if (!owns(kb->resource, seat.keyboard.surface)) continue;
+        ensure_keymap(kb, keymap_id, format, keymap_text, keymap_size);
+        wl_keyboard_send_modifiers(kb->resource, serial, depressed, latched, locked, group);
+    }
 }
 
 static void get_touch(struct wl_client *client, Resource *r, uint32_t id) {
@@ -448,6 +599,8 @@ bool seat_init(struct wl_display *display) {
     if (seat.keymap) {
         seat.state = xkb_state_new(seat.keymap);
         seat.keymap_text = xkb_keymap_get_as_string(seat.keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
+        seat.keymap_size = seat.keymap_text ? strlen(seat.keymap_text) + 1 : 0;
+        seat.keymap_id = 1;
     }
     if (seat.state && seat.keymap_text)
         seat.global = wl_global_create(display, &wl_seat_interface, 5, NULL, bind_seat);

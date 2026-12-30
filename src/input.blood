@@ -221,7 +221,7 @@ fn Pointer.route(p: Pointer, d: Desktop) needs { Wayland } {
     }
     let free = p.grab is .None
     let slot = d.screens[p.screen].slot
-    if free && (Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y)) { return }
+    if free && (Wayland.ime_pointer(slot, p.x, p.y) || Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y)) { return }
     let hit = if p.grab is .Some(_) { p.grab } else { target(d, p.screen, p.x, p.y) }
     if free && hit is .None && Wayland.layer_pointer(slot, p.x, p.y, false) { return }
     if hit is .Some(t) {
@@ -321,7 +321,7 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
     }
     if serve && p.grab is .None {
         let slot = d.screens[p.screen].slot
-        if Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y) {
+        if Wayland.ime_pointer(slot, p.x, p.y) || Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y) {
             p.buttons |= 1u32 << (code - 272)
             Wayland.button(code, true)
             return .Redraw

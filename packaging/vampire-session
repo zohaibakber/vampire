@@ -3,6 +3,9 @@
 [ -r /etc/profile ] && . /etc/profile
 
 export XDG_CURRENT_DESKTOP=Vampire XDG_SESSION_DESKTOP=vampire XDG_SESSION_TYPE=wayland
+if [ -z "${XMODIFIERS:-}" ] && command -v fcitx5 >/dev/null; then
+    export XMODIFIERS=@im=fcitx
+fi
 # Vampire drives the display itself only when neither is set.
 unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
 
@@ -11,7 +14,7 @@ unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
 sh -c '
     if command -v dbus-update-activation-environment >/dev/null; then
         dbus-update-activation-environment --systemd "WAYLAND_DISPLAY=vampire-$$" \
-            XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE
+            XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE ${XMODIFIERS:+XMODIFIERS}
     fi
     # A bare console would hide the log behind the desktop, so it goes to the journal.
     if [ -t 2 ] && command -v systemd-cat >/dev/null; then
@@ -23,6 +26,6 @@ status=$?
 
 if command -v systemctl >/dev/null; then
     systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP \
-        XDG_SESSION_DESKTOP XDG_SESSION_TYPE 2>/dev/null
+        XDG_SESSION_DESKTOP XDG_SESSION_TYPE XMODIFIERS 2>/dev/null
 fi
 exit "$status"

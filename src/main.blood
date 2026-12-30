@@ -154,7 +154,7 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
         d.open(2)
         return start(move look, move d, false)
     }
-    let .Some(socket) = Wayland.start(r) else {
+    let .Some(socket) = Wayland.start(r, d.greeter) else {
         std.sys.Stdio.eprintln("Vampire: cannot create Wayland socket. Check XDG_RUNTIME_DIR.")
         return 1
     }
@@ -178,6 +178,11 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
     query_sleep(mut d)
     choose_launcher(mut d)
     if d.launcher == "switchblade --toggle" { d.launch("switchblade --background") }
+    let xm = std.sys.Env.var("XMODIFIERS") ?? ""
+    if should_autostart_fcitx5(d.standalone, d.cfg.autostart, xm) && !find_program(["fcitx5"]).is_empty() {
+        if xm.is_empty() { let _ = Host.environment("XMODIFIERS=@im=fcitx\0") }
+        d.launch("fcitx5 -d")
+    }
     for line in d.cfg.autostart.clone() { d.launch(line) }
     if open_launcher && d.launcher.is_empty() {
         d.find_apps()

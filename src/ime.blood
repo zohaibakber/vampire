@@ -1,0 +1,47 @@
+namespace vampire
+
+/// Place an input-method candidate popup next to the cursor rectangle on a display.
+/// Prefers below the cursor, flips above when there is no room below and room (or more space)
+/// above, and clamps inside [0, screen_w) x [0, screen_h).
+fn ime_popup_place(cursor: Rect, popup_w: i32, popup_h: i32, screen_w: i32, screen_h: i32) -> (i32, i32) {
+    let below = cursor.y + cursor.h
+    let above = cursor.y - popup_h
+    let room_below = screen_h - below
+    let room_above = cursor.y
+    let y = if below + popup_h <= screen_h && below >= 0 {
+        below
+    } else if above >= 0 || room_above > room_below {
+        above
+    } else {
+        below
+    }
+    let max_x = std.num.max(0, screen_w - popup_w)
+    let max_y = std.num.max(0, screen_h - popup_h)
+    (std.num.clamp(cursor.x, 0, max_x), std.num.clamp(y, 0, max_y))
+}
+
+/// Puts every input method popup next to the text cursor. True when one moved.
+fn sync_ime_popups() -> bool needs { Wayland } {
+    let moved = false
+    let spot = ImeSpot {}
+    let index = 0i32
+    while Wayland.ime_popup(index, mut spot) {
+        let cursor = Rect { x: spot.x, y: spot.y, w: spot.w, h: spot.h }
+        let (x, y) = ime_popup_place(cursor, spot.popup_w, spot.popup_h, spot.screen_w, spot.screen_h)
+        if Wayland.place_ime_popup(index, x, y) { moved = true }
+        index += 1
+    }
+    moved
+}
+
+/// Start fcitx5 automatically in a standalone session unless the user already configured an IME.
+fn should_autostart_fcitx5(standalone: bool, autostart: Vec<str>, xmodifiers: str) -> bool {
+    if !standalone { return false }
+    let xm = std.text.lower(xmodifiers)
+    if xm.contains("ibus") { return false }
+    for cmd in autostart {
+        let lower = std.text.lower(cmd)
+        if lower.contains("fcitx") || lower.contains("ibus") { return false }
+    }
+    true
+}

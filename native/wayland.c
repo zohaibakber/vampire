@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "seat.h"
+#include "ime.h"
 #include "xwayland.h"
 #include "region.h"
 #include "clipboard.h"
@@ -16,6 +17,7 @@
 #include "output.h"
 #include "screen.h"
 #include "scale.h"
+#include "generated/input-method-v2.h"
 #include "generated/xdg-shell.h"
 #include "generated/xdg-shell.c"
 #include "generated/viewporter.h"
@@ -54,6 +56,7 @@ typedef struct {
     State pending, ready; // requested; committed and, for a synchronized subsurface, awaiting its parent
     Resource *surface, *xdg, *top, *popup, *sub, *viewport, *fractional;
     Layer *layer;
+    ImePopup *ime_popup;
     Region *input;
     DmaBuf *dma; // what texture belongs to; NULL when the surface owns it (shm)
     int logical_w, logical_h;
@@ -161,7 +164,7 @@ static Surface *by_id(uint64_t id);
 static void damage(const Surface *s) {
     for (int i = 0; i < NESTING && s && s->parent; i++) s = by_id(s->parent);
     if (!s) return;
-    if (s == cursor || s->menu || s->drag_active) dirty = ALL; // an X menu without a parent may lie across several
+    if (s == cursor || s->menu || s->drag_active || s->ime_popup) dirty = ALL; // an X menu without a parent may lie across several
     else if ((s->layer || s->shown) && s->screen >= 0) dirty |= 1u << s->screen;
 }
 
@@ -283,6 +286,10 @@ static void destroyed(Resource *r) {
     Surface *s = wl_resource_get_user_data(r);
     if (r == s->surface) {
         if (s == cursor) vp_cursor(NULL, NULL, 0, 0);
+        if (s->ime_popup) {
+            ime_popup_surface_gone(s->ime_popup);
+            s->ime_popup = NULL;
+        }
         if (s->xrole) {
             x_forget(s->id);
             free(s->title);
@@ -361,9 +368,15 @@ static void arrange(void) {
     for (int i = 0; i < SCREENS; i++) arrange_screen(i);
 }
 
+// A surface keeps its first role for good, but may be a cursor or a drag icon again.
+static bool is_window(const Surface *s) {
+    return s->xdg || s->top || s->popup || s->sub || s->layer || s->ime_popup || s->xrole;
+}
+static bool has_role(const Surface *s) { return is_window(s) || s->cursor || s->drag_icon; }
+
 static void *claim_layer(Resource *manager, Resource *surface, Resource *output, Layer *layer) {
     Surface *s = wl_resource_get_user_data(surface);
-    if (s->xdg || s->top || s->popup || s->sub || s->layer || s->cursor || s->drag_icon) {
+    if (has_role(s)) {
         wl_resource_post_error(manager, ZWLR_LAYER_SHELL_V1_ERROR_ROLE, "surface already has a role");
         return NULL;
     }
@@ -396,6 +409,28 @@ static void adopt_popup(void *owner, Resource *xdg_popup) {
 }
 
 static const LayerHost layer_host = {claim_layer, adopt_popup, layer_gone};
+
+static void *claim_ime_popup(Resource *im, Resource *surface, ImePopup *popup) {
+    Surface *s = wl_resource_get_user_data(surface);
+    if (!s || has_role(s)) {
+        wl_resource_post_error(im, ZWP_INPUT_METHOD_V2_ERROR_ROLE, "surface already has a role");
+        return NULL;
+    }
+    s->ime_popup = popup;
+    dirty = ALL;
+    return s;
+}
+
+static void ime_popup_gone(void *owner) {
+    Surface *s = owner;
+    unmap(s);
+    s->ime_popup = NULL;
+    dirty = ALL;
+}
+
+static void ime_dirty(void) { dirty = ALL; }
+
+static const ImeHost ime_host = {claim_ime_popup, ime_popup_gone, ime_dirty};
 
 static void viewport_gone(Resource *r) {
     Surface *s = wl_resource_get_user_data(r);
@@ -563,8 +598,10 @@ static void show(Surface *s) {
     wl_list_init(&c->frames);
     move_input(c, &s->input);
     damage(s);
-    // A reused surface must not inherit a stale attach.
-    bool role = s == cursor || s->xrole || s->sub || s->layer || s->drag_icon || (s->xdg && (s->top || s->popup));
+    // Discard what will never be shown: surfaces without a role, and popups whose client has
+    // not seen popup_done yet. A reused surface must not inherit a stale attach.
+    bool role = s == cursor || s->xrole || s->sub || s->layer || s->drag_icon || s->ime_popup ||
+                (s->xdg && (s->top || s->popup));
     if (!role || s->dismissed || (s->layer && s->layer->closed)) {
         discard(c);
         return;
@@ -595,7 +632,7 @@ static void show(Surface *s) {
                                "buffer before ack_configure");
         return;
     }
-    if (!s->xrole && !s->sub && !s->layer && !s->cursor && !s->drag_icon && !s->acked) {
+    if (s->xdg && !s->acked) {
         wl_resource_post_error(s->xdg, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER, "missing initial ack");
         return;
     }
@@ -773,7 +810,7 @@ static int request(const void *type, void *target, uint32_t op,
     } else if (type == &wl_subcompositor_interface) {
         Surface *child = wl_resource_get_user_data((Resource *)a[1].o);
         Surface *parent = wl_resource_get_user_data((Resource *)a[2].o);
-        if (child == parent || child->sub || child->xdg || child->top || child->popup || child->layer || child->cursor || child->drag_icon) {
+        if (child == parent || has_role(child)) {
             wl_resource_post_error(r, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE, "invalid subsurface");
         } else {
             child->sub = create(client, &wl_subsurface_interface, 1, a[0].n, child);
@@ -838,7 +875,7 @@ static int request(const void *type, void *target, uint32_t op,
         if (op == 1) create_positioner(client, wl_resource_get_version(r), a[0].n);
         if (op == 2) {
             s = wl_resource_get_user_data((Resource *)a[1].o);
-            if (!s || s->xdg || s->top || s->popup || s->sub || s->layer || s->cursor || s->drag_icon) {
+            if (!s || has_role(s)) {
                 wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "surface already has a role");
             } else s->xdg = create(client, &xdg_surface_interface, wl_resource_get_version(r), a[0].n, s);
         }
@@ -1077,6 +1114,7 @@ bool vp_layer_focused(void) { return layer_keys; }
 // A click decides which on-demand layer surface, if any, wants the keyboard.
 static void pressed(Resource *surface) {
     Surface *root = surface ? root_of(wl_resource_get_user_data(surface)) : NULL;
+    if (root && root->ime_popup) return;
     on_demand = root && root->layer && root->layer->rule.keyboard ? root->id : 0;
 }
 
@@ -1085,7 +1123,7 @@ static void pressed(Resource *surface) {
 void vp_cursor(Resource *pointer, Resource *surface, int x, int y) {
     Surface *s = surface ? wl_resource_get_user_data(surface) : NULL;
     if (s && client_scale(surface) == ONE) return;
-    if (s && (s->xdg || s->sub || s->layer || s->xrole || s->drag_icon || s->top || s->popup)) {
+    if (s && (is_window(s) || s->drag_icon)) {
         wl_resource_post_error(pointer, WL_POINTER_ERROR_ROLE, "surface already has a role");
         return;
     }
@@ -1118,7 +1156,7 @@ bool vp_draw_cursor(int slot, int x, int y) {
 
 static bool claim_drag_icon(Resource *icon, bool commit) {
     Surface *s = wl_resource_get_user_data(icon);
-    if (!s || s->xdg || s->top || s->popup || s->sub || s->layer || s->xrole || s->cursor || s->drag_active)
+    if (!s || is_window(s) || s->cursor || s->drag_active)
         return false;
     if (commit) {
         s->drag_icon = true;
@@ -1156,6 +1194,7 @@ void vp_stop(void) {
     screen_finish();
     dmabuf_finish();
     gpu_buffers = false;
+    ime_finish();
     seat_finish();
     clipboard_finish();
     wl_display_destroy(display);
@@ -1167,7 +1206,7 @@ void vp_stop(void) {
     }
 }
 
-const char *vp_start(SDL_Renderer *r) {
+const char *vp_start(SDL_Renderer *r, bool greeter) {
     static char socket[64];
     snprintf(socket, sizeof socket, "vampire-%ld", (long)getpid());
     renderer = r;
@@ -1176,7 +1215,8 @@ const char *vp_start(SDL_Renderer *r) {
     display = wl_display_create();
     if (display) wl_display_set_default_max_buffer_size(display, UNREAD);
     if (!display || wl_display_init_shm(display) < 0 ||
-        !seat_init(display) || !clipboard_init(display) || !decoration_init(display) ||
+        !seat_init(display) || (!greeter && !ime_init(display, &ime_host)) ||
+        !clipboard_init(display) || !decoration_init(display) ||
         !screen_init(display) || !scale_init(display, fraction_for) ||
         !wl_global_create(display, &zwp_idle_inhibit_manager_v1_interface, 1, NULL, bind_inhibit) ||
         !wl_global_create(display, &wl_compositor_interface, 6, (void *)&wl_compositor_interface, bind_global) ||
@@ -1215,7 +1255,8 @@ uint64_t vp_change(bool *opened) {
             *opened = s->known = s->visible;
             return s->id;
         }
-        if (!s->surface && !s->xdg && !s->top && !s->popup && !s->sub && !s->viewport && !s->fractional && !s->layer) {
+        if (!s->surface && !s->xdg && !s->top && !s->popup && !s->sub && !s->viewport && !s->fractional && !s->layer &&
+            !s->ime_popup) {
             wl_list_remove(&s->link);
             free(s);
         }
@@ -1423,6 +1464,131 @@ void vp_exclusive(int *top, int *right, int *bottom, int *left) {
     *bottom = out.h - u.y - u.h;
 }
 
+static void flush_clients(void) {
+    if (display) wl_display_flush_clients(display);
+}
+
+static Surface *nth_ime_popup(int index) {
+    int n = 0;
+    Surface *s;
+    wl_list_for_each(s, &surfaces, link) {
+        if (!s->ime_popup || !ime_popup_active(s->ime_popup) || !s->texture) continue;
+        if (n == index) return s;
+        n++;
+    }
+    return NULL;
+}
+
+// Where the text cursor is on its display, in pixels. An app that never told gets its corner.
+static bool ime_cursor(int *screen, SDL_Rect *out) {
+    SDL_Rect cur = {0};
+    bool known = false;
+    Resource *focused = ime_focused_surface(&cur, &known);
+    Surface *s = focused ? wl_resource_get_user_data(focused) : NULL;
+    if (!s || s->screen < 0) return false;
+    *screen = s->screen;
+    *out = (SDL_Rect){s->host_x, s->host_y, 0, 0};
+    if (!known) return true;
+    int right = pixels(s, cur.x + cur.w), bottom = pixels(s, cur.y + cur.h);
+    cur.x = pixels(s, cur.x);
+    cur.y = pixels(s, cur.y);
+    cur.w = right - cur.x;
+    cur.h = bottom - cur.y;
+    SDL_Rect g = geometry(s), box;
+    if (popup_box(s, s->screen, &box)) {
+        out->x = box.x - g.x;
+        out->y = box.y - g.y;
+    } else if (s->top) {
+        cur.x -= g.x;
+        cur.y -= g.y;
+        // An app that has not followed a new size yet is drawn stretched.
+        if (g.w > 0 && g.h > 0 && s->width > 0 && s->height > 0) {
+            int w = tile_extent(s, g.w, s->width), h = tile_extent(s, g.h, s->height);
+            cur = (SDL_Rect){(int64_t)cur.x * w / g.w, (int64_t)cur.y * h / g.h,
+                             (int64_t)cur.w * w / g.w, (int64_t)cur.h * h / g.h};
+        }
+    }
+    *out = (SDL_Rect){out->x + cur.x, out->y + cur.y, cur.w, cur.h};
+    return true;
+}
+
+typedef struct {
+    SDL_Rect cursor;
+    int w, h, screen_w, screen_h;
+} ImeSpot;
+
+bool vp_ime_popup(int index, ImeSpot *spot) {
+    Surface *s = nth_ime_popup(index);
+    int screen;
+    if (!s || !ime_cursor(&screen, &spot->cursor)) return false;
+    SDL_Rect all = screen_box(screen);
+    spot->w = s->w;
+    spot->h = s->h;
+    spot->screen_w = all.w;
+    spot->screen_h = all.h;
+    return true;
+}
+
+bool vp_place_ime_popup(int index, int x, int y) {
+    Surface *s = nth_ime_popup(index);
+    int screen;
+    SDL_Rect cur;
+    if (!s || !ime_cursor(&screen, &cur)) return false;
+    bool moved = s->host_x != x || s->host_y != y || s->screen != screen;
+    s->host_x = x;
+    s->host_y = y;
+    put(s, screen);
+    ime_popup_rect(s->ime_popup, (SDL_Rect){logical(cur.x - x, output_scale), logical(cur.y - y, output_scale),
+                                            logical(cur.w, output_scale), logical(cur.h, output_scale)});
+    flush_clients();
+    return moved;
+}
+
+void vp_draw_ime_popups(void) {
+    int screen = out_painting();
+    Surface *s;
+    wl_list_for_each(s, &surfaces, link) {
+        if (!s->ime_popup || !ime_popup_active(s->ime_popup) || !s->texture || s->screen != screen) continue;
+        draw_subsurfaces(s, s->host_x, s->host_y, true, 0);
+        render(s, (SDL_FRect){0, 0, s->w, s->h}, (SDL_FRect){s->host_x, s->host_y, s->w, s->h});
+        s->drawn = s->shown = true;
+        draw_subsurfaces(s, s->host_x, s->host_y, false, 0);
+    }
+}
+
+static Resource *find_ime_popup(int screen, int x, int y, int *lx, int *ly) {
+    Surface *s;
+    wl_list_for_each_reverse(s, &surfaces, link) {
+        if (!s->ime_popup || !ime_popup_active(s->ime_popup) || !s->shown || !s->texture || s->screen != screen)
+            continue;
+        Resource *sub = hit_subsurfaces(s, x, y, false, 0, lx, ly);
+        if (sub) return sub;
+        if (SDL_PointInRect(&(SDL_Point){x, y}, &(SDL_Rect){s->host_x, s->host_y, s->w, s->h}) &&
+            surface_point(s, x - s->host_x, y - s->host_y, (SDL_Rect){0}, lx, ly))
+            return s->surface;
+        sub = hit_subsurfaces(s, x, y, true, 0, lx, ly);
+        if (sub) return sub;
+    }
+    return NULL;
+}
+
+bool vp_ime_pointer(int screen, int x, int y) {
+    int lx = 0, ly = 0;
+    Resource *hit = find_ime_popup(screen, x, y, &lx, &ly);
+    if (!hit) return false;
+    seat_pointer(hit, lx, ly);
+    return true;
+}
+
+bool vp_touch_ime_down(int32_t id, int screen, int x, int y) {
+    int lx = 0, ly = 0;
+    Resource *hit = find_ime_popup(screen, x, y, &lx, &ly);
+    if (!hit) return false;
+    seat_touch_down(id, hit, lx, ly);
+    flush_clients();
+    return true;
+}
+
 // If a drawn popup contains the host point, move pointer focus there and return true.
 bool vp_popup_pointer(int screen, int x, int y) {
     int lx = 0, ly = 0;
@@ -1434,10 +1600,6 @@ bool vp_popup_pointer(int screen, int x, int y) {
 
 // Send popup_done to every grabbing popup. True if there were any.
 bool vp_dismiss_popups(void) { return dismiss(0); }
-
-static void flush_clients(void) {
-    if (display) wl_display_flush_clients(display);
-}
 
 static int drag_screen; // the display the drag was last over
 
@@ -1563,7 +1725,7 @@ void vp_touch_motion(int32_t id, int screen, int x, int y) {
         g = geometry(s);
         lx = x - box.x;
         ly = y - box.y;
-    } else if (!s->sub && !s->layer) {
+    } else if (!s->sub && !s->layer && !s->ime_popup) {
         g = geometry(s);
         if (s->width > 0 && s->height > 0) {
             lx = (int64_t)lx * g.w / tile_extent(s, g.w, s->width);
@@ -1603,6 +1765,9 @@ void vp_hide(void) {
     seat_pointer(NULL, 0, 0);
     Surface *s;
     wl_list_for_each(s, &surfaces, link) s->shown = s->drawn = false;
+    x_focus(0);
+    seat_focus(NULL);
+    flush_clients();
 }
 
 void vp_scale(int scale) {

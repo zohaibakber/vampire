@@ -12,6 +12,8 @@ struct Menu { id: u64, at: Rect, names: Vec<str>, choice: u64, first: u64, rows:
 
 priv const MENU_ROW: i32 = 32
 priv const MENU_ROWS: u64 = 12
+priv const TEXT_INPUT: i32 = 26
+priv const TEXT_EDIT: i32 = 27
 const LINE: i32 = 36
 
 struct Ui {
@@ -50,6 +52,8 @@ struct Ui {
     priv clip: Rect
     priv pressed_at: u64 = 0
     priv later: Option<(i32, Event)> = .None
+    priv preedit: str = ""
+    priv field_rect: Option<(Rect, i32)> = .None
 }
 
 
@@ -105,6 +109,7 @@ fn Ui.next(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
     u.double = false
     u.menu_pressed = false
     u.blocked = false
+    u.field_rect = .None
     if u.again { u.again = false } else if !u.event() { return false }
     let _ = Host.size(u.s.canvas.r, mut u.w, mut u.h)
     u.w = units(u.s.size, u.w - 1) + 1
@@ -148,9 +153,16 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
             let typed = if e.code > 0 { Host.typed(e.code.to_u32(), u.kind == KEY_DOWN).to_str() ?? "" } else { "" }
             if u.kind == KEY_DOWN {
                 u.key = e.key
-                if e.mods & (CTRL | ALT | SUPER) == 0 { u.typed = typed }
+                if e.on == 0 && e.mods & (CTRL | ALT | SUPER) == 0 { u.typed = typed }
             }
         },
+        TEXT_INPUT => {
+            u.key = 0
+            u.mods = 0
+            u.typed = Host.text_event().to_str() ?? ""
+            u.preedit = ""
+        },
+        TEXT_EDIT => u.preedit = Host.text_event().to_str() ?? "",
         BUTTON_DOWN | BUTTON_UP | MOTION => {
             u.x = units(u.s.size, e.x)
             u.y = units(u.s.size, e.y)
@@ -167,6 +179,7 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
         WHEEL => u.wheel = e.y,
         BLURRED => {
             u.held = false
+            u.preedit = ""
             Host.forget_keys()
         },
         FOCUSED | DISPLAYS => u.restyle(),
@@ -213,6 +226,11 @@ fn Ui.end(mut u: Ui) needs { Host } {
     }
     if !u.held { u.drag = 0 }
     u.picked = 0
+    if u.menu is .None && u.field_rect is .Some((b, caret)) { Host.text_input(u.win, true, b.x, b.y, b.w, b.h, caret) }
+    else {
+        Host.text_input(u.win, false, 0, 0, 0, 0, 0)
+        u.preedit = ""
+    }
     u.draw_menu()
     // The quiet pass that follows a change replaces this one before anyone could see it.
     if u.kind == 0 || !u.again { let _ = Host.present(u.s.canvas.r) }
@@ -470,12 +488,13 @@ fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool need
     let focused = u.reach(id, r)
     if focused && !had {
         u.caret = text.len()
+        u.preedit = ""
         // Arriving by keyboard selects everything, arriving by mouse nothing.
         u.anchor = if u.pressed { u.caret } else { 0 }
     }
     u.caret = if focused { text.floor_char_boundary(std.num.min(u.caret, text.len())) } else { u.caret }
     u.anchor = if focused { text.floor_char_boundary(std.num.min(u.anchor, text.len())) } else { u.anchor }
-    let changed = focused && u.menu is .None && u.kind == KEY_DOWN && u.edit(mut text)
+    let changed = focused && u.menu is .None && (u.kind == KEY_DOWN || u.kind == TEXT_INPUT) && u.edit(mut text)
     u.fill(r, t.background)
     u.outline(r, if focused { t.accent } else { t.line })
     let room = Rect { x: r.x + 11, y: r.y + 1, w: r.w - 22, h: r.h - 2 }
@@ -491,8 +510,11 @@ fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool need
     let c = u.s.canvas
     let box = u.screen(room)
     let pointer = pixels(u.s.size, u.x)
-    // Slide the text so the caret stays inside.
-    let left = box.x - std.num.max(0, c.width_to(text, u.caret) - box.w + 2)
+    // Slide the text so the caret and any preedit stay inside.
+    let before = c.width_to(text, u.caret)
+    let pre = u.preedit.clone()
+    let pre_w = if pre.is_empty() { 0 } else { c.width(pre) }
+    let left = box.x - std.num.max(0, before + pre_w - box.w + 2)
     if u.pressed && u.over(r) && had {
         u.caret = c.caret_at(text, pointer - left)
         u.anchor = u.caret
@@ -507,8 +529,16 @@ fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool need
         let x = c.width_to(text, from)
         c.box(Rect { x: left + x, y: box.y + gap, w: c.width_to(text, to) - x, h: box.h - gap * 2 }, t.tint(120))
     }
-    c.label(left, u.baseline(box), t.text, text)
-    c.box(Rect { x: left + c.width_to(text, u.caret), y: box.y + c.px(7), w: c.px(1), h: box.h - c.px(14) }, t.accent)
+    if pre.is_empty() {
+        c.label(left, u.baseline(box), t.text, text)
+    } else {
+        c.label(left, u.baseline(box), t.text, text[0..u.caret].clone())
+        c.label(left + before, u.baseline(box), t.text, pre)
+        c.box(Rect { x: left + before, y: box.y + box.h - c.px(6), w: pre_w, h: c.px(1) }, t.accent)
+        c.label(left + before + pre_w, u.baseline(box), t.text, text[u.caret..].clone())
+    }
+    c.box(Rect { x: left + before + pre_w, y: box.y + c.px(7), w: c.px(1), h: box.h - c.px(14) }, t.accent)
+    u.field_rect = .Some((box, std.num.clamp(left + before + pre_w - box.x, 0, box.w)))
     u.clip(outer)
     changed
 }

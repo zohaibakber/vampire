@@ -561,11 +561,14 @@ void out_tick(void) {
             out.screens[i].flipping = out.screens[i].again = false;
         }
     out_flips(session_take_flips());
-    if (SDL_HasEvent(SDL_EVENT_MOUSE_MOTION)) return;
-    for (int i = 0; i < SCREENS; i++) {
-        Screen *s = &out.screens[i];
-        if (out.cursor_dirty[i] && s->on && s->painted && !s->stale && !s->modeset) compose(s);
-    }
+}
+
+// Show where the pointer went on a display that has nothing else to paint. One that does must
+// be painted instead: each frame shown takes a whole refresh, and the pointer comes along.
+void out_point(int slot) {
+    Screen *s = at(slot);
+    if (out.kind != KMS || !s || SDL_HasEvent(SDL_EVENT_MOUSE_MOTION)) return;
+    if (out.cursor_dirty[slot] && s->on && s->painted && !s->stale && !s->modeset) compose(s);
 }
 
 // Before the renderer goes.

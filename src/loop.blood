@@ -77,7 +77,11 @@ fn Loop.run(mut l: Loop) -> u8
         let painted = false
         let soon: Option<u64> = .None
         for i in 0..l.d.screens.len() {
-            if !l.d.screens[i].dirty || !Outputs.ready(l.d.screens[i].slot) { continue }
+            if !l.d.screens[i].dirty {
+                Outputs.point(l.d.screens[i].slot)
+                continue
+            }
+            if !Outputs.ready(l.d.screens[i].slot) { continue }
             let wait = l.d.screens[i].frame_at.saturating_sub(now)
             if wait == 0 {
                 l.d.screens[i].frame_at = now + l.d.screens[i].frame_ms()

@@ -210,6 +210,8 @@ extern service Outputs {
     /// The last frame painted for every display has reached it.
     fn shown() -> bool = "out_shown"
     fn cursor(slot: i32, x: i32, y: i32) = "out_cursor"
+    /// Moves the picture of the pointer on a display that is not about to be painted.
+    fn point(slot: i32) = "out_point"
     /// The size of the whole desktop, for devices that report a position.
     fn bounds(w: i32, h: i32) = "out_bounds"
 }

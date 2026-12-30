@@ -97,15 +97,15 @@ Only ordinary files are opened. Pictures over 40 megapixels (250 for JPEG) or 64
 
 ### Drag and drop in Files
 
-Drag the selection onto a folder, a place in the sidebar, the Trash or a part of the path bar. Resting on one opens it. A drag moves on the same drive and copies to another. **Shift** moves, **Ctrl** copies and **Escape** cancels. Files also drags to other Wayland apps and takes their drops, which it copies unless you hold **Shift**.
+Drag the selection onto a folder, a place in the sidebar, the Trash or a part of the path bar. Resting on one opens it. A drag moves on the same drive and copies to another. **Shift** moves, **Ctrl** copies and **Escape** cancels. Files also drags to other apps, X11 ones included, and takes their drops, which it copies unless you hold **Shift**.
 
 ## Current limits
 
-- Nothing can be dragged to or from X11 apps. Files running in an X11 desktop takes drops, but cannot drag out of its window. The built-in launcher does not use external input methods.
+- Files running in an X11 desktop takes drops, but cannot drag out of its window. The built-in launcher does not use external input methods.
 - Displays share one text size, taken from the primary display. They cannot mirror, overlap or be turned on their side.
 - A touchscreen acts on the laptop's own display, or on the primary one.
 - Rotated and flipped Wayland buffers are unsupported.
-- X11 apps need `xorg-xwayland`. Copying to and from them handles plain text up to 8 MiB.
+- X11 apps need `xorg-xwayland`. Copying to and from them handles plain text up to 8 MiB. Dragging to and from them carries any type, up to 8 MiB.
 - Enterprise Wi-Fi (802.1X), hidden networks and VPNs need another tool, such as `nmcli`.
 - The login screen supports accounts that need only a password.
 - The idle lock is off by default. It waits while an app asks for the screen to stay on, as video players do.

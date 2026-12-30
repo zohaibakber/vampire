@@ -44,7 +44,7 @@ check: prepare
 	blood lint
 
 # Each runs on its own private display, socket and bus, so they run side by side.
-SMOKE := input popup present layer bus greeter job sound shot notify settings settings_displays files files_drag xwayland dnd displays scale ime
+SMOKE := input popup present layer bus greeter job sound shot notify settings settings_displays files files_drag xwayland dnd xdnd displays scale ime
 # Every frame is also drawn whole and compared.
 export VAMPIRE_CHECK_FRAMES := 1
 .PHONY: $(SMOKE:%=smoke-%)

@@ -28,6 +28,10 @@ const TOUCH_CHANGED: i32 = 25
 /// Something in DragState changed.
 const DRAGGED: i32 = 30
 
+/// The drag under way, as far as the loop has followed it.
+@derive(Copy, Eq)
+enum Followed { Nothing, Ours, XClient }
+
 /// A running desktop, login screen or preview.
 struct Loop {
     look: Look
@@ -38,7 +42,7 @@ struct Loop {
     pointer: Pointer = Pointer {}
     touch: Touch = Touch {}
     mods: i32 = 0
-    was_dragging: bool = false
+    followed: Followed = .Nothing
     /// The display the icon of a drag was last drawn on.
     drag_on: u64 = 0
     focused: bool = true
@@ -246,24 +250,32 @@ priv fn Loop.negotiate_drag(mut l: Loop, only_pending: bool) needs { Wayland } {
     let dst = 0u32
     let pref = 0u32
     if Wayland.drag_offer_info(only_pending, mut src, mut dst, mut pref) {
-        Wayland.drag_set_action(dnd_choose(src, dst, pref, l.mods))
+        let mods = if Wayland.drag_from_x() { 0 } else { l.mods }
+        Wayland.drag_set_action(dnd_choose(src, dst, pref, mods))
     }
 }
 
 priv fn Loop.sync_drag(mut l: Loop) needs { Wayland } {
     let active = Wayland.dragging()
     if active {
-        if !l.was_dragging || Wayland.drag_needs_enter() {
-            l.was_dragging = true
-            l.pointer.grab = .None
-            let (at, x, y) = if Wayland.drag_is_touch() { l.touch.pos(Wayland.drag_touch_id()) }
-                else { (l.pointer.screen, l.pointer.x, l.pointer.y) }
-            l.drag_to(at, x, y)
+        if l.followed == .Nothing || Wayland.drag_needs_enter() {
+            let x_drag = Wayland.drag_from_x()
+            l.followed = if x_drag { .XClient } else { .Ours }
+            // An X client keeps its grab, and hears of the pointer for as long as it drags.
+            if !x_drag { l.pointer.grab = .None }
+            if Wayland.drag_is_touch() {
+                let (at, x, y) = l.touch.pos(Wayland.drag_touch_id())
+                l.drag_to(at, x, y)
+            } else if x_drag {
+                l.drag_under_pointer()
+            } else {
+                l.drag_to(l.pointer.screen, l.pointer.x, l.pointer.y)
+            }
             l.d.redraw()
         }
         l.negotiate_drag(true)
-    } else if l.was_dragging {
-        l.dragged()
+    } else if l.followed != .Nothing {
+        l.dragged(l.followed == .XClient)
     }
 }
 
@@ -274,6 +286,12 @@ priv fn Loop.drag_to(mut l: Loop, at: u64, x: i32, y: i32) needs { Wayland } {
     l.d.screens[at].dirty = true
     if l.drag_on < l.d.screens.len() { l.d.screens[l.drag_on].dirty = true }
     l.drag_on = at
+}
+
+/// An X drag holds the pointer to the display it began on, but it may be over another.
+priv fn Loop.drag_under_pointer(mut l: Loop) needs { Wayland } {
+    let (at, x, y) = nearest(l.d.screens, l.at_x, l.at_y)
+    l.drag_to(at, x - l.d.screens[at].x, y - l.d.screens[at].y)
 }
 
 /// The display a finger is on. A touchscreen does not say which one it belongs to, and is nearly
@@ -380,12 +398,14 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     if event.mods & (CTRL | ALT | SUPER) != 0 { typed = "" } // a chord is not text
     if kind == KEY_DOWN || kind == KEY_UP { l.mods = event.mods }
     let dragging = l.serve && Wayland.dragging()
+    let x_drag = dragging && Wayland.drag_from_x()
     match kind {
         EXPOSED => l.d.redraw(),
         DISPLAYS => l.plug(),
+        MOTION | BUTTON_UP | LEFT | TOUCH_MOTION | TOUCH_UP | TOUCH_CANCEL if x_drag => return l.x_drag_input(kind, event),
         // While something is dragged, the pointer, keys and fingers steer that and nothing else.
         KEY_DOWN | KEY_UP | BUTTON_DOWN | BUTTON_UP | MOTION | WHEEL | LEFT
-            | TOUCH_DOWN | TOUCH_UP | TOUCH_MOTION | TOUCH_CANCEL if dragging => {
+            | TOUCH_DOWN | TOUCH_UP | TOUCH_MOTION | TOUCH_CANCEL if dragging && !x_drag => {
             return l.drag_input(kind, event)
         },
         KEY_DOWN => return key_down(mut l.d, event, typed, l.serve),
@@ -507,7 +527,7 @@ priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
             Wayland.drag_button_up(code)
             if code == Wayland.drag_button() || l.pointer.buttons == 0 {
                 Wayland.drag_drop()
-                l.was_dragging = false
+                l.followed = .Nothing
                 l.pointer.grab = .None
                 l.pointer.route(l.d)
                 l.d.redraw()
@@ -525,7 +545,7 @@ priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
         },
         TOUCH_UP if is_touch && event.code == touch_id => {
             Wayland.drag_drop()
-            l.was_dragging = false
+            l.followed = .Nothing
             if touch_valid(event.code) { l.touch.slots[event.code.to_u64()] = TouchSlot {} }
             l.d.redraw()
             return .Redraw
@@ -539,17 +559,78 @@ priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
     .Ignore
 }
 
+/// An X client's drag is its own to run: it goes on hearing the pointer and the keys, and decides what
+/// letting go means. What lies under it is followed here, for Wayland apps to be offered it.
+priv fn Loop.x_drag_input(mut l: Loop, kind: i32, event: Event) -> Action needs { Outputs, Wayland } {
+    match kind {
+        MOTION => {
+            let e = event
+            l.locate(mut e)
+            let _ = l.pointer.event(mut l.d, kind, e, l.serve)
+            l.drag_under_pointer()
+            l.negotiate_drag(true)
+        },
+        BUTTON_UP => {
+            let e = event
+            l.locate(mut e)
+            let done = !Wayland.drag_is_touch() && e.code.to_u32() == Wayland.drag_button()
+            let _ = l.pointer.event(mut l.d, kind, e, l.serve)
+            if done {
+                Wayland.drag_drop()
+                l.followed = .Nothing
+                l.d.redraw()
+                return .Redraw
+            }
+        },
+        TOUCH_MOTION | TOUCH_UP => {
+            let at = l.touched(event.on)
+            let px = touch_coord(event.x, l.d.screens[at].w)
+            let py = touch_coord(event.y, l.d.screens[at].h)
+            let dragged = Wayland.drag_is_touch() && event.code == Wayland.drag_touch_id()
+            if kind == TOUCH_MOTION {
+                let _ = l.touch.motion(mut l.d, at, event.code, px, py, l.serve)
+                if dragged {
+                    l.drag_to(at, px, py)
+                    l.negotiate_drag(true)
+                }
+            } else {
+                let _ = l.touch.up(mut l.d, event.code, px, py, l.serve)
+                if dragged {
+                    Wayland.drag_drop()
+                    l.followed = .Nothing
+                    l.d.redraw()
+                    return .Redraw
+                }
+            }
+        },
+        TOUCH_CANCEL => {
+            // No finger will come up to end a drag by touch now.
+            if Wayland.drag_is_touch() { l.cancel_drag() }
+            l.touch.cancel(l.serve)
+            return .Redraw
+        },
+        // The pointer leaving our window means nothing while a button is held.
+        _ => {},
+    }
+    .Ignore
+}
+
 priv fn Loop.cancel_drag(mut l: Loop) needs { Wayland } {
+    let x_drag = Wayland.drag_from_x()
     Wayland.drag_cancel()
-    l.dragged()
+    // An X client counts its buttons itself, and has to see them go up.
+    if x_drag { l.pointer.release() }
+    l.dragged(x_drag)
 }
 
 /// The drag is over, so the pointer and the fingers are free again.
-priv fn Loop.dragged(mut l: Loop) needs { Wayland } {
-    l.was_dragging = false
-    l.pointer.buttons = 0
-    l.pointer.grab = .None
-    l.touch.clear()
+priv fn Loop.dragged(mut l: Loop, x_drag: bool) needs { Wayland } {
+    l.followed = .Nothing
+    if !x_drag {
+        l.pointer.buttons = 0
+        l.pointer.grab = .None
+        l.touch.clear()
+    }
     l.pointer.route(l.d)
     l.d.redraw()
 }

@@ -12,11 +12,20 @@ void seat_finish(void);
 
 // Keyboard focus. NULL clears it.
 void seat_focus(struct wl_resource *surface);
+// Whether keys go to a client that `is` accepts, with no input method holding them.
+bool seat_keys_to(bool (*is)(struct wl_client *));
 // Linux evdev code, e.g. KEY_A. Repeated presses are ignored; clients do their own repeat.
 void seat_key(uint32_t evdev, bool down);
 
 // Keys released while Vampire had no keyboard are never reported, so let go of all of them. Locks stay.
 void seat_forget(void);
+
+// The button or finger held down on a surface of a client that `is` accepts.
+bool seat_held(bool (*is)(struct wl_client *), struct wl_resource **origin, bool *is_touch, int32_t *touch_id,
+               uint32_t *button);
+struct wl_resource *seat_pointer_surface(void);
+// Moves the pointer a pixel and back, for a client that `is` accepts to look again at what is under it.
+void seat_pointer_again(bool (*is)(struct wl_client *));
 
 // Keys per second and milliseconds before the first repeat.
 void seat_repeat(int rate, int delay);

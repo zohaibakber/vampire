@@ -168,6 +168,10 @@ void seat_focus(Resource *surface) {
     }
 }
 
+bool seat_keys_to(bool (*is)(struct wl_client *)) {
+    return seat.keyboard.surface && is(wl_resource_get_client(seat.keyboard.surface)) && !ime_grabbed();
+}
+
 void seat_key(uint32_t evdev, bool down) {
     if (!seat.global || evdev >= KEY_LIMIT || seat.down[evdev] == down) return;
     seat.down[evdev] = down;
@@ -242,6 +246,15 @@ void seat_pointer(Resource *surface, wl_fixed_t x, wl_fixed_t y) {
         wl_resource_for_each(p, &seat.pointers)
             if (owns(p, surface)) pointer_enter(p, serial);
     }
+}
+
+Resource *seat_pointer_surface(void) { return seat.pointer.surface; }
+
+void seat_pointer_again(bool (*is)(struct wl_client *)) {
+    wl_fixed_t x = seat.x, y = seat.y;
+    if (!seat.pointer.surface || !is(wl_resource_get_client(seat.pointer.surface))) return;
+    seat_pointer(seat.pointer.surface, x + wl_fixed_from_int(1), y);
+    seat_pointer(seat.pointer.surface, x, y);
 }
 
 void seat_on_press(void (*fn)(Resource *surface)) { seat.press = fn; }
@@ -393,6 +406,29 @@ bool seat_validate_drag(struct wl_client *client, Resource *origin, uint32_t ser
         TouchPoint *tp = &seat.touch_points[i];
         if (tp->active && tp->serial == serial && tp->surface &&
             wl_resource_get_client(tp->surface) == client) {
+            *is_touch = true;
+            *touch_id = tp->id;
+            *button = 0;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool seat_held(bool (*is)(struct wl_client *), Resource **origin, bool *is_touch, int32_t *touch_id,
+               uint32_t *button) {
+    Resource *pressed = seat.press_surface.surface;
+    if (seat.buttons && pressed && is(wl_resource_get_client(pressed))) {
+        *origin = pressed;
+        *is_touch = false;
+        *touch_id = -1;
+        *button = seat.press_button;
+        return true;
+    }
+    for (int i = 0; i < SEAT_TOUCH_LIMIT; i++) {
+        TouchPoint *tp = &seat.touch_points[i];
+        if (tp->active && tp->surface && is(wl_resource_get_client(tp->surface))) {
+            *origin = tp->surface;
             *is_touch = true;
             *touch_id = tp->id;
             *button = 0;

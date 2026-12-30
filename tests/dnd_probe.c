@@ -65,7 +65,8 @@ typedef struct {
     bool has_mime;
 } OfferState;
 
-static OfferState *pending_offer, *current_offer;
+static OfferState *pending_offer, *current_offer, *held_offer;
+static struct wl_data_offer *selection_offer;
 
 static struct wl_buffer *make_buffer(int w, int h, uint32_t argb) {
     int stride = w * 4, size = stride * h;
@@ -106,9 +107,17 @@ static void src_target(void *d, struct wl_data_source *s, const char *mime) {
     printf("src_target %s\n", mime ? mime : "none");
 }
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
-    size_t len = strlen(arm_payload);
-    ssize_t n = write(fd, arm_payload, len);
-    (void)n;
+    // "*N" stands for N bytes of 'y'.
+    bool many = arm_payload[0] == '*';
+    size_t len = many ? strtoul(arm_payload + 1, NULL, 10) : strlen(arm_payload);
+    char block[4096];
+    memset(block, 'y', sizeof block);
+    for (size_t at = 0; at < len;) {
+        size_t some = !many ? len - at : len - at < sizeof block ? len - at : sizeof block;
+        ssize_t n = write(fd, many ? block : arm_payload + at, some);
+        if (n <= 0) break;
+        at += (size_t)n;
+    }
     close(fd);
     printf("src_sent %s\n", mime);
 }
@@ -143,6 +152,11 @@ static void trigger_drag(uint32_t serial, struct wl_surface *origin) {
     if (!null_src) {
         src = wl_data_device_manager_create_data_source(ddm);
         wl_data_source_add_listener(src, &source_listener, NULL);
+        for (int i = 0; !strcmp(arm_flag, "many") && i < 40; i++) {
+            char filler[32];
+            snprintf(filler, sizeof filler, "application/x-filler-%d", i);
+            wl_data_source_offer(src, filler);
+        }
         wl_data_source_offer(src, arm_mime);
         if (arm_actions) wl_data_source_set_actions(src, arm_actions);
         active_source = src;
@@ -223,7 +237,7 @@ static void dd_enter(void *d, struct wl_data_device *dev, uint32_t serial,
     if (!strcmp(target_mode, "refuse")) {
         wl_data_offer_accept(offer, serial, NULL);
         wl_data_offer_set_actions(offer, target_actions, target_preferred);
-    } else if (!strcmp(target_mode, "accept")) {
+    } else if (!strcmp(target_mode, "accept") || !strcmp(target_mode, "hold")) {
         wl_data_offer_accept(offer, serial, current_offer->has_mime ? target_mime : NULL);
         wl_data_offer_set_actions(offer, target_actions, target_preferred);
     }
@@ -243,21 +257,13 @@ static void dd_motion(void *d, struct wl_data_device *dev, uint32_t time, wl_fix
     printf("dnd_motion %d %d\n", wl_fixed_to_int(x), wl_fixed_to_int(y));
 }
 
-static void dd_drop(void *d, struct wl_data_device *dev) {
-    puts("dnd_drop");
-    if (!current_offer) return;
-    OfferState *st = current_offer;
-    current_offer = NULL;
-    if (st->action == WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK) {
-        wl_data_offer_set_actions(st->offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE,
-                                  WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
-    }
-    int fds[2];
+// Reads what was dropped, and says the drag is done.
+static void take_drop(OfferState *st) {    int fds[2];
     CHECK(pipe2(fds, O_CLOEXEC) == 0);
     wl_data_offer_receive(st->offer, target_mime, fds[1]);
     close(fds[1]);
     wl_display_flush(display);
-    char buf[512];
+    static char buf[1 << 20];
     size_t total = 0;
     for (;;) {
         struct pollfd p = {fds[0], POLLIN, 0};
@@ -269,7 +275,12 @@ static void dd_drop(void *d, struct wl_data_device *dev) {
     }
     close(fds[0]);
     buf[total] = 0;
-    printf("dnd_received %s %s\n", target_mime, buf);
+    if (total <= 200) printf("dnd_received %s %s\n", target_mime, buf);
+    else {
+        size_t same = 0;
+        while (same < total && buf[same] == buf[0]) same++;
+        printf("dnd_received %s %zu %s %c\n", target_mime, total, same == total ? "all" : "mixed", buf[0]);
+    }
     wl_data_offer_finish(st->offer);
     if (!strcmp(error_mode, "after_finish")) {
         wl_data_offer_accept(st->offer, 0, target_mime);
@@ -279,6 +290,20 @@ static void dd_drop(void *d, struct wl_data_device *dev) {
     wl_data_offer_destroy(st->offer);
     free(st);
     wl_display_flush(display);
+}
+
+static void dd_drop(void *d, struct wl_data_device *dev) {
+    puts("dnd_drop");
+    if (!current_offer) return;
+    OfferState *st = current_offer;
+    current_offer = NULL;
+    if (st->action == WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK) {
+        wl_data_offer_set_actions(st->offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE,
+                                  WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+    }
+    // "hold" keeps the drop to be read, or finished, when told to.
+    if (!strcmp(target_mode, "hold")) held_offer = st;
+    else take_drop(st);
 }
 
 static void dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *offer) {
@@ -291,7 +316,8 @@ static void dd_selection(void *d, struct wl_data_device *dev, struct wl_data_off
         free(pending_offer);
         pending_offer = NULL;
     }
-    if (offer) wl_data_offer_destroy(offer);
+    if (selection_offer) wl_data_offer_destroy(selection_offer);
+    selection_offer = offer;
 }
 
 static const struct wl_data_device_listener dd_listener = {
@@ -322,6 +348,7 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surfa
 static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     px = wl_fixed_to_int(x);
     py = wl_fixed_to_int(y);
+    printf("ptr_motion %d %d\n", px, py);
 }
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t, uint32_t code, uint32_t state) {
     printf("ptr_btn %u %u %u %d %d\n", serial, code, state, px, py);
@@ -454,6 +481,25 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {layer_cfg, 
 static void wm_ping(void *d, struct xdg_wm_base *b, uint32_t s) { xdg_wm_base_pong(b, s); }
 static const struct xdg_wm_base_listener wm_listener = {wm_ping};
 
+// Asks for the clipboard many times over and reads none of it. Refused ones end at once.
+static void flood(int times) {
+    int fds[64][2], refused = 0;
+    if (!selection_offer || times > 64) return;
+    for (int i = 0; i < times; i++) {
+        CHECK(pipe2(fds[i], O_CLOEXEC) == 0);
+        wl_data_offer_receive(selection_offer, "text/plain;charset=utf-8", fds[i][1]);
+        close(fds[i][1]);
+    }
+    wl_display_roundtrip(display);
+    usleep(500000);
+    for (int i = 0; i < times; i++) {
+        struct pollfd p = {fds[i][0], POLLIN, 0};
+        if (poll(&p, 1, 0) > 0 && !(p.revents & POLLIN)) refused++;
+        close(fds[i][0]);
+    }
+    printf("flood refused %d\n", refused);
+}
+
 static void handle_cmd(char *line) {
     char cmd[64] = "";
     if (sscanf(line, "%63s", cmd) != 1) return;
@@ -464,6 +510,23 @@ static void handle_cmd(char *line) {
         drag_armed = true;
     } else if (!strcmp(cmd, "target_mode")) {
         sscanf(line, "%*s %31s %u %u %63s", target_mode, &target_actions, &target_preferred, target_mime);
+    } else if (!strcmp(cmd, "take") && held_offer) {
+        take_drop(held_offer);
+        held_offer = NULL;
+    } else if (!strcmp(cmd, "ask") && held_offer) { // asks for the data and leaves it unread
+        int fds[2];
+        CHECK(pipe2(fds, O_CLOEXEC) == 0);
+        wl_data_offer_receive(held_offer->offer, target_mime, fds[1]);
+        close(fds[1]);
+    } else if (!strcmp(cmd, "finish") && held_offer) {
+        wl_data_offer_finish(held_offer->offer);
+        wl_data_offer_destroy(held_offer->offer);
+        free(held_offer);
+        held_offer = NULL;
+    } else if (!strcmp(cmd, "flood")) {
+        int times = 0;
+        sscanf(line, "%*s %d", &times);
+        flood(times);
     } else if (!strcmp(cmd, "error_mode")) {
         error_mode[0] = 0;
         sscanf(line, "%*s %63s", error_mode);

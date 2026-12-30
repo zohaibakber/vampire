@@ -564,11 +564,15 @@ if part == 'between':
     two.close()
     passed('a source that dies mid-drag leaves nothing behind')
 
-    if have_gtk:
+    apps = {'gtk-wayland': {'GDK_BACKEND': 'wayland', 'WAYLAND_DISPLAY': socket}}
+    nested = re.search(r'^DISPLAY=(:\d+)$', server.lines(), re.M)
+    if nested:
+        apps['gtk-xwayland'] = {'GDK_BACKEND': 'x11', 'DISPLAY': nested[1]}
+    for name, env in apps.items() if have_gtk else []:
         focus_server()
         fresh()
-        one = Files('gtkfiles', work, LEFT, WAY)
-        other = gtk_app('gtk-wayland', gift, {'GDK_BACKEND': 'wayland', 'WAYLAND_DISPLAY': socket})
+        one = Files('with-' + name, work, LEFT, WAY)
+        other = gtk_app(name, gift, env)
         other.wait('ready')
         time.sleep(0.5)
         carry((RIGHT[0] + 250, RIGHT[1] + 250), one.point(row(0)))
@@ -584,9 +588,11 @@ if part == 'between':
         other.wait(rf'got {work}/a.txt$')
         one.wait(r'drag ended')
         assert get(work + '/a.txt') == b'a'
-        passed('a GTK app drags files into Files and takes them from it')
+        passed(f'{name}: the app drags files into Files and takes them from it')
         other.proc.kill()
+        other.proc.wait()
         one.close()
+        time.sleep(0.3)
 
 if part != 'x11':
     server.proc.terminate()

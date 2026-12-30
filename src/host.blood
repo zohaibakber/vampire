@@ -231,6 +231,8 @@ extern service Wayland {
     fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, active: bool) -> Option<std.ffi.CStr> = "vp_draw"
     fn draw_popups() = "vp_draw_popups"
     fn popup_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_popup_pointer"
+    fn popup_held() -> bool = "vp_popup_held"
+    fn popup_motion(slot: i32, x: i32, y: i32) -> bool = "vp_popup_motion"
     fn dismiss_popups() -> bool = "vp_dismiss_popups"
     /// The focused display and window.
     fn focus(slot: i32, id: u64) = "vp_focus"
@@ -254,6 +256,7 @@ extern service Wayland {
     fn inhibited() -> bool = "vp_inhibited"
     fn draw_drag_icon() = "vp_draw_drag_icon"
     fn dragging() -> bool = "clipboard_dragging"
+    fn drag_from_x() -> bool = "clipboard_drag_from_x"
     fn drag_needs_enter() -> bool = "clipboard_drag_needs_enter"
     fn drag_is_touch() -> bool = "clipboard_drag_is_touch"
     fn drag_touch_id() -> i32 = "clipboard_drag_touch_id"

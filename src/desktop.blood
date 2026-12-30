@@ -198,6 +198,8 @@ priv fn Desktop.view(mut d: Desktop, desk: u64) {
 
 const CALC: u64 = std.u64.MAX
 const SYSTEM: u64 = std.u64.MAX - 1
+/// The grab of an X menu, which is no window of a workspace.
+const HELD: u64 = std.u64.MAX - 2
 
 fn Desktop.focused(d: Desktop) -> u64 {
     d.desks[d.active()].focused() ?? 0

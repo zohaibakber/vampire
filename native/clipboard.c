@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/input-event-codes.h>
 #include <poll.h>
 #include <signal.h>
 #include "generated/ext-data-control.h"
@@ -31,18 +32,28 @@ typedef struct {
     uint32_t actions;
     bool used, has_actions;
     bool control; // a data-control source, whose events are numbered differently
+    uint32_t told; // the action its drag last heard of
+    Resource *resource; // NULL for an X client's drag
 } Source;
 
 typedef struct {
     struct wl_list source_link;
-    Resource *resource, *source;
+    Resource *resource;
+    Source *source;
     uint32_t source_actions, actions, preferred, action;
     bool accepted, dropped, finished, action_sent, needs_action;
 } DragOffer;
 
 // What Vampire itself put on the clipboard. Threads that are still sending it hold it too.
 typedef struct { SDL_AtomicInt holders; char mime[32]; void *data; size_t size; } Own;
-typedef struct { Own *own; int fd; } Feed;
+typedef struct { Own *own; int fd; SDL_AtomicInt *waiting; } Feed;
+
+// What is still being written to each client. A reader that does not read holds its thread for a while.
+enum { FEEDS = 8, FEEDERS = 32 };
+static struct {
+    Client *client;
+    SDL_AtomicInt waiting;
+} feeders[FEEDERS];
 
 static struct {
     struct wl_global *global, *ext, *wlr;
@@ -61,14 +72,21 @@ static struct {
 static struct {
     const DragHost *host;
     bool active, needs_enter, is_touch;
+    bool to_x;     // over an X window, which xdnd.c speaks to
+    bool x_pending; // and no action has been proposed to it yet
+    bool released; // an X client's drag whose button is up, waiting for it to drop
     int32_t touch_id;
-    uint32_t button, last_source_action;
+    uint32_t button, x_preferred;
     int x, y, lx, ly; // host coords (icon), target surface-local coords
     Client *origin_client;
-    Resource *source, *origin, *icon, *focus, *device;
+    Resource *origin, *icon, *focus, *device;
+    Source *source;
     DragOffer *offer;
     struct wl_listener origin_destroy, icon_destroy, focus_destroy;
 } drag;
+
+static Source x_source;   // an X client's drag
+static Source *dropped_x; // a Wayland source dropped on an X window, which has yet to finish
 
 static bool focused(Client *client) {
     return clip.focus && wl_resource_get_client(clip.focus) == client;
@@ -100,6 +118,33 @@ static void source_cancel(Resource *source) {
     else wl_data_source_send_cancelled(source);
 }
 
+static bool from_x(const Source *s) { return s == &x_source; }
+
+// What a drag's source is told, and asked. An X client hears through xdnd.c, in its own terms.
+static void source_deliver(Source *s, const char *mime, int fd, Client *reader) {
+    if (from_x(s)) x_drag_receive(mime, fd, reader);
+    else source_send(s->resource, mime, fd);
+}
+static void source_target(Source *s, const char *mime) {
+    if (!from_x(s)) wl_data_source_send_target(s->resource, mime);
+}
+static bool source_speaks(const Source *s, int since) {
+    return !from_x(s) && wl_resource_get_version(s->resource) >= since;
+}
+static void source_action(Source *s, uint32_t action) {
+    s->told = action;
+    if (source_speaks(s, WL_DATA_SOURCE_ACTION_SINCE_VERSION)) wl_data_source_send_action(s->resource, action);
+}
+static void source_finished(Source *s, uint32_t action) {
+    if (from_x(s)) x_drag_finished(true, action);
+    else if (source_speaks(s, WL_DATA_SOURCE_DND_FINISHED_SINCE_VERSION))
+        wl_data_source_send_dnd_finished(s->resource);
+}
+static void source_failed(Source *s) {
+    if (from_x(s)) x_drag_finished(false, 0);
+    else source_cancel(s->resource);
+}
+
 static void offer_accept(Client *client, Resource *r, uint32_t serial, const char *mime) {}
 
 static void drop_own(Own *own) {
@@ -127,29 +172,65 @@ static int feed(void *data) {
         at += (size_t)sent;
     }
     close(f->fd);
+    SDL_AddAtomicInt(f->waiting, -1);
     drop_own(f->own);
     free(f);
     return 0;
 }
 
-static void own_send(Own *own, const char *mime, int fd) {
-    if (strcmp(mime, own->mime)) return;
-    Feed *f = malloc(sizeof *f);
-    if (!f) return;
-    *f = (Feed){own, fcntl(fd, F_DUPFD_CLOEXEC, 0)};
-    SDL_AtomicIncRef(&own->holders);
-    SDL_Thread *t = f->fd >= 0 ? SDL_CreateThread(feed, "clipboard", f) : NULL;
-    if (t) { SDL_DetachThread(t); return; }
-    if (f->fd >= 0) close(f->fd);
+// The count of what a client has waiting, or NULL if it may not have more.
+static SDL_AtomicInt *feeding(Client *client) {
+    int idle = -1;
+    for (int i = 0; i < FEEDERS; i++) {
+        int n = SDL_GetAtomicInt(&feeders[i].waiting);
+        if (!n) idle = i;
+        else if (feeders[i].client == client) return n < FEEDS ? &feeders[i].waiting : NULL;
+    }
+    if (idle < 0) return NULL;
+    feeders[idle].client = client;
+    return &feeders[idle].waiting;
+}
+
+// Takes over fd.
+static void pour(Own *own, int fd, Client *reader) {
+    SDL_AtomicInt *waiting = fd >= 0 ? feeding(reader) : NULL;
+    Feed *f = waiting ? malloc(sizeof *f) : NULL;
+    if (f) {
+        *f = (Feed){own, fd, waiting};
+        SDL_AtomicIncRef(&own->holders);
+        SDL_AddAtomicInt(waiting, 1);
+        SDL_Thread *t = SDL_CreateThread(feed, "clipboard", f);
+        if (t) { SDL_DetachThread(t); return; }
+        SDL_AddAtomicInt(waiting, -1);
+        drop_own(own);
+        free(f);
+    }
+    if (fd >= 0) close(fd);
+}
+
+static void own_send(Own *own, const char *mime, int fd, Client *reader) {
+    if (!strcmp(mime, own->mime)) pour(own, fcntl(fd, F_DUPFD_CLOEXEC, 0), reader);
+}
+
+void clipboard_feed(int fd, void *data, size_t size, Client *reader) {
+    Own *own = calloc(1, sizeof *own);
+    if (!own) {
+        SDL_free(data);
+        close(fd);
+        return;
+    }
+    SDL_SetAtomicInt(&own->holders, 1);
+    own->data = data;
+    own->size = size;
+    pour(own, fd, reader);
     drop_own(own);
-    free(f);
 }
 
 static void *selected(void) { return clip.selection ? (void *)clip.selection : clip.own; }
 
 static void offer_receive(Client *client, Resource *r, const char *mime, int32_t fd) {
     void *source = wl_resource_get_user_data(r);
-    if (source && source == clip.own) own_send(clip.own, mime, fd);
+    if (source && source == clip.own) own_send(clip.own, mime, fd, client);
     else if (source) source_send(source, mime, fd);
     close(fd); // libwayland duplicated it
 }
@@ -261,6 +342,12 @@ static void source_offer(Client *client, Resource *r, const char *mime) {
     *slot = copy;
 }
 
+static void clear_mimes(Source *source) {
+    char **mime;
+    wl_array_for_each(mime, &source->mimes) free(*mime);
+    source->mimes.size = 0;
+}
+
 static void source_set_actions(Client *client, Resource *r, uint32_t actions) {
     Source *source = wl_resource_get_user_data(r);
     if (actions & ~ALL_ACTIONS)
@@ -292,10 +379,9 @@ static void apply_action(DragOffer *o, uint32_t chosen) {
     if (!changed) return;
     if (wl_resource_get_version(o->resource) >= WL_DATA_OFFER_ACTION_SINCE_VERSION)
         wl_data_offer_send_action(o->resource, chosen);
-    if (o->source && wl_resource_get_version(o->source) >= WL_DATA_SOURCE_ACTION_SINCE_VERSION) {
-        wl_data_source_send_action(o->source, chosen);
-        if (drag.active && drag.offer == o) drag.last_source_action = chosen;
-    }
+    if (!o->source) return;
+    source_action(o->source, chosen);
+    if (from_x(o->source)) x_drag_status(o->accepted, chosen);
 }
 
 static void dnd_offer_accept(Client *client, Resource *r, uint32_t serial, const char *mime) {
@@ -306,7 +392,9 @@ static void dnd_offer_accept(Client *client, Resource *r, uint32_t serial, const
     }
     if ((!drag.active || drag.offer != o) && !o->dropped) return;
     o->accepted = mime != NULL;
-    if (o->source) wl_data_source_send_target(o->source, mime);
+    if (!o->source) return;
+    source_target(o->source, mime);
+    if (from_x(o->source)) x_drag_status(o->accepted, o->action);
 }
 
 static void dnd_offer_receive(Client *client, Resource *r, const char *mime, int32_t fd) {
@@ -316,7 +404,7 @@ static void dnd_offer_receive(Client *client, Resource *r, const char *mime, int
         wl_resource_post_error(r, WL_DATA_OFFER_ERROR_INVALID_OFFER, "offer already finished");
         return;
     }
-    if (o->source) source_send(o->source, mime, fd);
+    if (o->source) source_deliver(o->source, mime, fd, client);
     close(fd);
 }
 
@@ -329,10 +417,10 @@ static void dnd_offer_finish(Client *client, Resource *r) {
         return;
     }
     o->finished = true;
-    if (o->source) {
-        if (wl_resource_get_version(o->source) >= WL_DATA_SOURCE_DND_FINISHED_SINCE_VERSION)
-            wl_data_source_send_dnd_finished(o->source);
+    Source *source = o->source;
+    if (source) {
         detach_offer(o);
+        source_finished(source, o->action);
     }
 }
 
@@ -383,16 +471,13 @@ static const struct wl_data_offer_interface dnd_offer_impl = {
 static void dnd_offer_destroyed(Resource *r) {
     DragOffer *o = wl_resource_get_user_data(r);
     if (drag.active && drag.offer == o) drag.offer = NULL;
-    if (o->source) {
-        if (o->dropped && !o->finished) {
-            if (wl_resource_get_version(r) < 3) {
-                if (wl_resource_get_version(o->source) >= WL_DATA_SOURCE_DND_FINISHED_SINCE_VERSION)
-                    wl_data_source_send_dnd_finished(o->source);
-            } else {
-                wl_data_source_send_cancelled(o->source);
-            }
-        }
+    Source *source = o->source;
+    if (source) {
         detach_offer(o);
+        if (o->dropped && !o->finished) {
+            if (wl_resource_get_version(r) < 3) source_finished(source, o->action);
+            else source_failed(source);
+        }
     }
     free(o);
 }
@@ -402,6 +487,7 @@ static void end_drag(bool send_leave) {
     drag.active = false;
     drag.needs_enter = false;
     if (send_leave && drag.focus && drag.device) wl_data_device_send_leave(drag.device);
+    if (send_leave && drag.to_x) x_drag_leave();
     if (drag.focus) wl_list_remove(&drag.focus_destroy.link);
     if (drag.origin) wl_list_remove(&drag.origin_destroy.link);
     if (drag.icon) {
@@ -409,22 +495,32 @@ static void end_drag(bool send_leave) {
         if (drag.host && drag.host->release_icon) drag.host->release_icon(drag.icon);
     }
     if (drag.offer) detach_offer(drag.offer);
-    drag.focus = drag.device = drag.origin = drag.source = drag.icon = NULL;
+    // An X client holds its buttons, and lets them go itself.
+    if (!drag.is_touch && !from_x(drag.source)) seat_clear_buttons();
+    drag.focus = drag.device = drag.origin = drag.icon = NULL;
+    drag.source = NULL;
     drag.origin_client = NULL;
     drag.offer = NULL;
-    drag.last_source_action = 0;
-    if (!drag.is_touch) seat_clear_buttons();
+    drag.to_x = drag.x_pending = drag.released = false;
     if (drag.host && drag.host->mark_dirty) drag.host->mark_dirty();
 }
 
+static void leave_drag_focus(void);
+
 static void drag_focus_gone(struct wl_listener *listener, void *data) {
+    // An X client's drag goes on, over whatever is there now.
+    if (from_x(drag.source)) {
+        leave_drag_focus();
+        return;
+    }
     wl_list_remove(&drag.focus_destroy.link);
     drag.focus = NULL;
-    Resource *dev = drag.device, *src = drag.source;
+    Resource *dev = drag.device;
+    Source *src = drag.source;
     drag.device = NULL;
     if (dev) wl_data_device_send_leave(dev);
-    end_drag(false);
-    if (src) wl_data_source_send_cancelled(src);
+    end_drag(true);
+    if (src) source_failed(src);
 }
 
 static void drag_origin_gone(struct wl_listener *listener, void *data) {
@@ -442,10 +538,14 @@ static void drag_icon_gone(struct wl_listener *listener, void *data) {
 static void device_destroyed(Resource *r) {
     wl_list_remove(wl_resource_get_link(r));
     if (drag.active && drag.device == r) {
-        Resource *src = drag.source;
+        Source *src = drag.source;
         drag.device = NULL;
+        if (from_x(src)) {
+            leave_drag_focus();
+            return;
+        }
         end_drag(false);
-        if (src) wl_data_source_send_cancelled(src);
+        if (src) source_failed(src);
     }
 }
 
@@ -453,18 +553,35 @@ static void source_destroyed(Resource *r) {
     Source *source = wl_resource_get_user_data(r);
     DragOffer *o, *next;
     wl_list_for_each_safe(o, next, &source->dnd_offers, source_link) detach_offer(o);
-    if (drag.active && drag.source == r) {
+    if (drag.active && drag.source == source) {
         drag.source = NULL;
         end_drag(true);
+    }
+    if (dropped_x == source) {
+        dropped_x = NULL;
+        x_drag_leave();
     }
     if (clip.selection == r) {
         clip.selection = NULL;
         announce();
     }
-    char **mime;
-    wl_array_for_each(mime, &source->mimes) free(*mime);
+    clear_mimes(source);
     wl_array_release(&source->mimes);
     free(source);
+}
+
+static void begin_drag(Source *source, Resource *origin, bool is_touch, int32_t touch_id, uint32_t button) {
+    drag.active = true;
+    drag.needs_enter = true;
+    drag.is_touch = is_touch;
+    drag.touch_id = touch_id;
+    drag.button = button;
+    drag.origin_client = wl_resource_get_client(origin);
+    drag.source = source;
+    drag.origin = origin;
+    if (source) source->told = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+    drag.origin_destroy.notify = drag_origin_gone;
+    wl_resource_add_destroy_listener(origin, &drag.origin_destroy);
 }
 
 static void start_drag(Client *client, Resource *r, Resource *source_resource,
@@ -483,6 +600,7 @@ static void start_drag(Client *client, Resource *r, Resource *source_resource,
     bool is_touch = false;
     int32_t touch_id = -1;
     uint32_t button = 0;
+    if (drag.released) clipboard_drag_cancel();
     if (drag.active || !seat_validate_drag(client, origin, serial, &is_touch, &touch_id, &button)) {
         if (source_resource) {
             ((Source *)wl_resource_get_user_data(source_resource))->used = true;
@@ -491,19 +609,17 @@ static void start_drag(Client *client, Resource *r, Resource *source_resource,
         return;
     }
     if (icon && drag.host && drag.host->claim_icon) drag.host->claim_icon(icon, true);
-    if (source_resource) ((Source *)wl_resource_get_user_data(source_resource))->used = true;
-    drag.active = true;
-    drag.needs_enter = true;
-    drag.is_touch = is_touch;
-    drag.touch_id = touch_id;
-    drag.button = button;
-    drag.origin_client = client;
-    drag.source = source_resource;
-    drag.origin = origin;
+    Source *source = source_resource ? wl_resource_get_user_data(source_resource) : NULL;
+    if (source) source->used = true;
+    // A drop an X window never finished has had its time.
+    if (dropped_x) {
+        Source *stale = dropped_x;
+        dropped_x = NULL;
+        x_drag_leave();
+        source_failed(stale);
+    }
+    begin_drag(source, origin, is_touch, touch_id, button);
     drag.icon = icon;
-    drag.last_source_action = 0;
-    drag.origin_destroy.notify = drag_origin_gone;
-    wl_resource_add_destroy_listener(origin, &drag.origin_destroy);
     if (icon) {
         drag.icon_destroy.notify = drag_icon_gone;
         wl_resource_add_destroy_listener(icon, &drag.icon_destroy);
@@ -520,15 +636,17 @@ static Resource *device_for(Client *client) {
     return NULL;
 }
 
-static uint32_t effective_source_actions(Resource *source_resource) {
-    if (wl_resource_get_version(source_resource) < WL_DATA_SOURCE_SET_ACTIONS_SINCE_VERSION)
+static uint32_t effective_source_actions(const Source *source) {
+    if (!from_x(source) && !source_speaks(source, WL_DATA_SOURCE_SET_ACTIONS_SINCE_VERSION))
         return WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
-    return ((Source *)wl_resource_get_user_data(source_resource))->actions;
+    return source->actions;
 }
 
 static void leave_drag_focus(void) {
     if (!drag.focus) return;
     if (drag.device) wl_data_device_send_leave(drag.device);
+    if (drag.to_x) x_drag_leave();
+    drag.to_x = drag.x_pending = false;
     wl_list_remove(&drag.focus_destroy.link);
     drag.focus = NULL;
     drag.device = NULL;
@@ -537,17 +655,16 @@ static void leave_drag_focus(void) {
         drag.offer = NULL;
     }
     if (drag.source) {
-        wl_data_source_send_target(drag.source, NULL);
-        if (wl_resource_get_version(drag.source) >= WL_DATA_SOURCE_ACTION_SINCE_VERSION &&
-            drag.last_source_action != WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE) {
-            wl_data_source_send_action(drag.source, WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE);
-            drag.last_source_action = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
-        }
+        source_target(drag.source, NULL);
+        if (drag.source->told != WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE)
+            source_action(drag.source, WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE);
+        if (from_x(drag.source)) x_drag_status(false, 0);
     }
 }
 
 void clipboard_drag_host(const DragHost *host) { drag.host = host; }
-bool clipboard_dragging(void) { return drag.active; }
+bool clipboard_dragging(void) { return drag.active && !drag.released; }
+bool clipboard_drag_from_x(void) { return drag.active && from_x(drag.source); }
 bool clipboard_drag_needs_enter(void) { return drag.active && drag.needs_enter; }
 bool clipboard_drag_is_touch(void) { return drag.active && drag.is_touch; }
 int32_t clipboard_drag_touch_id(void) { return drag.touch_id; }
@@ -562,37 +679,72 @@ Resource *clipboard_drag_icon(int *x, int *y) {
 }
 
 bool clipboard_drag_offer_info(bool only_pending, uint32_t *src, uint32_t *dst, uint32_t *pref) {
+    if (drag.active && drag.to_x) {
+        if (only_pending && !drag.x_pending) return false;
+        *src = effective_source_actions(drag.source);
+        *dst = ALL_ACTIONS;
+        *pref = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+        return true;
+    }
     if (!drag.active || !drag.offer) return false;
     if (only_pending ? !drag.offer->needs_action : (!drag.offer->action_sent && !drag.offer->needs_action))
         return false;
     *src = drag.offer->source_actions;
     *dst = drag.offer->actions;
-    *pref = drag.offer->preferred;
+    // An X source says which action it wants, which its user picked with the keys.
+    *pref = from_x(drag.source) ? drag.x_preferred : drag.offer->preferred;
     return true;
 }
 
 void clipboard_drag_set_action(uint32_t action) {
-    if (drag.active && drag.offer) apply_action(drag.offer, action);
+    if (drag.active && drag.to_x) {
+        drag.x_pending = false;
+        x_drag_action(action);
+    } else if (drag.active && drag.offer) apply_action(drag.offer, action);
+}
+
+static void watch_focus(Resource *surface, wl_fixed_t lx, wl_fixed_t ly) {
+    drag.focus = surface;
+    drag.lx = lx;
+    drag.ly = ly;
+    drag.focus_destroy.notify = drag_focus_gone;
+    wl_resource_add_destroy_listener(surface, &drag.focus_destroy);
 }
 
 void clipboard_drag_motion(Resource *surface, int sx, int sy, wl_fixed_t lx, wl_fixed_t ly) {
-    if (!drag.active) return;
+    if (!drag.active || drag.released) return;
     drag.x = sx;
     drag.y = sy;
     drag.needs_enter = false;
+    bool to_x = surface && x_client(wl_resource_get_client(surface));
+    if (from_x(drag.source)) {
+        // X finds its own windows. The rest is offered once the source has said what it carries and
+        // what it would do with it.
+        x_drag_over(to_x ? vp_x_xid(surface) : 0);
+        if (to_x || !x_source.mimes.size || !x_source.actions) surface = NULL;
+    }
     // NULL source is a client-internal drag: deliver only to the initiating client.
     if (surface && !drag.source && wl_resource_get_client(surface) != drag.origin_client)
         surface = NULL;
     if (surface == drag.focus) {
-        if (surface && drag.device && (lx != drag.lx || ly != drag.ly)) {
+        if (surface && (lx != drag.lx || ly != drag.ly)) {
             drag.lx = lx;
             drag.ly = ly;
-            wl_data_device_send_motion(drag.device, seat_now(), lx, ly);
+            if (drag.to_x) x_drag_motion(wl_fixed_to_int(lx), wl_fixed_to_int(ly));
+            else if (drag.device) wl_data_device_send_motion(drag.device, seat_now(), lx, ly);
         }
         return;
     }
     leave_drag_focus();
     if (!surface) return;
+    if (to_x && drag.source) {
+        watch_focus(surface, lx, ly);
+        drag.to_x = drag.x_pending = true;
+        x_drag_enter(vp_x_xid(surface), wl_fixed_to_int(lx), wl_fixed_to_int(ly),
+                     effective_source_actions(drag.source), drag.source->mimes.data,
+                     drag.source->mimes.size / sizeof(char *));
+        return;
+    }
     Client *target_client = wl_resource_get_client(surface);
     Resource *dev = device_for(target_client);
     if (!dev) return;
@@ -603,7 +755,7 @@ void clipboard_drag_motion(Resource *surface, int sx, int sy, wl_fixed_t lx, wl_
         offer_res = o ? wl_resource_create(target_client, &wl_data_offer_interface,
                                            wl_resource_get_version(dev), 0) : NULL;
         if (!offer_res) { free(o); wl_client_post_no_memory(target_client); return; }
-        Source *src = wl_resource_get_user_data(drag.source);
+        Source *src = drag.source;
         o->resource = offer_res;
         o->source = drag.source;
         o->source_actions = effective_source_actions(drag.source);
@@ -615,13 +767,9 @@ void clipboard_drag_motion(Resource *surface, int sx, int sy, wl_fixed_t lx, wl_
         if (wl_resource_get_version(offer_res) >= WL_DATA_OFFER_SOURCE_ACTIONS_SINCE_VERSION)
             wl_data_offer_send_source_actions(offer_res, o->source_actions);
     }
-    drag.focus = surface;
+    watch_focus(surface, lx, ly);
     drag.device = dev;
     drag.offer = o;
-    drag.lx = lx;
-    drag.ly = ly;
-    drag.focus_destroy.notify = drag_focus_gone;
-    wl_resource_add_destroy_listener(surface, &drag.focus_destroy);
     wl_data_device_send_enter(dev, seat_next_serial(), surface,
                               lx, ly, offer_res);
     if (o && wl_resource_get_version(offer_res) < WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
@@ -632,10 +780,24 @@ void clipboard_drag_motion(Resource *surface, int sx, int sy, wl_fixed_t lx, wl_
 }
 
 void clipboard_drag_drop(void) {
-    if (!drag.active) return;
+    if (!drag.active || drag.released) return;
+    if (from_x(drag.source)) {
+        // The button went up. The X client decides what that means, and says so.
+        if (drag.offer) drag.released = true;
+        else end_drag(false);
+        x_drag_released();
+        return;
+    }
     if (!drag.source) {
         if (drag.focus && drag.device) wl_data_device_send_drop(drag.device);
         end_drag(false);
+        return;
+    }
+    Source *src = drag.source;
+    if (drag.to_x) {
+        dropped_x = src;
+        end_drag(false);
+        x_drag_drop();
         return;
     }
     bool accept = false;
@@ -644,25 +806,151 @@ void clipboard_drag_drop(void) {
     }
     if (accept) {
         DragOffer *o = drag.offer;
-        Resource *src = drag.source;
         o->dropped = true;
         wl_data_device_send_drop(drag.device);
-        if (wl_resource_get_version(src) >= WL_DATA_SOURCE_DND_DROP_PERFORMED_SINCE_VERSION)
-            wl_data_source_send_dnd_drop_performed(src);
+        if (source_speaks(src, WL_DATA_SOURCE_DND_DROP_PERFORMED_SINCE_VERSION))
+            wl_data_source_send_dnd_drop_performed(src->resource);
         drag.offer = NULL;
         end_drag(false);
     } else {
-        Resource *src = drag.source;
         end_drag(true);
-        if (src) wl_data_source_send_cancelled(src);
+        source_failed(src);
     }
+}
+
+// Offers of an X drag that is over, which its source can no longer serve.
+static void forget_x_offers(void) {
+    DragOffer *o, *next;
+    wl_list_for_each_safe(o, next, &x_source.dnd_offers, source_link) detach_offer(o);
+    clear_mimes(&x_source);
+    x_source.actions = 0;
+    drag.x_preferred = 0;
 }
 
 void clipboard_drag_cancel(void) {
     if (!drag.active) return;
-    Resource *src = drag.source;
+    Source *src = drag.source;
+    if (from_x(src)) {
+        bool held = !drag.released && drag.origin;
+        end_drag(true);
+        forget_x_offers();
+        x_drag_abort();
+        // Only the source can end its drag, and every toolkit takes Escape for that.
+        if (held && seat_keys_to(x_client)) {
+            seat_key(KEY_ESC, true);
+            seat_key(KEY_ESC, false);
+        }
+        return;
+    }
     end_drag(true);
-    if (src) wl_data_source_send_cancelled(src);
+    if (src) source_failed(src);
+}
+
+void clipboard_x_status(bool accepted, uint32_t action) {
+    Source *source = drag.to_x ? drag.source : dropped_x;
+    if (!source) return;
+    if (!accepted) action = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+    char **mime = source->mimes.data;
+    source_target(source, accepted && source->mimes.size ? *mime : NULL);
+    source_action(source, action);
+}
+
+void clipboard_x_performed(void) {
+    if (dropped_x && source_speaks(dropped_x, WL_DATA_SOURCE_DND_DROP_PERFORMED_SINCE_VERSION))
+        wl_data_source_send_dnd_drop_performed(dropped_x->resource);
+}
+
+void clipboard_x_finished(bool done, uint32_t action) {
+    Source *source = dropped_x;
+    if (!source) return;
+    dropped_x = NULL;
+    if (!done) {
+        source_failed(source);
+        return;
+    }
+    // Only a drop that was to ask hears what came of it, and never that it is still to be asked.
+    if (source->told == WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK) {
+        if (action != WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE)
+            action = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+        source_action(source, action);
+    }
+    source_finished(source, action);
+}
+
+bool clipboard_drag_send(const char *mime, int fd) {
+    Source *source = drag.to_x ? drag.source : dropped_x;
+    if (!source) return false;
+    source_send(source->resource, mime, fd);
+    return true;
+}
+
+bool clipboard_x_start(void) {
+    Resource *origin;
+    bool is_touch;
+    int32_t touch_id;
+    uint32_t button;
+    if (drag.released) clipboard_drag_cancel();
+    if (drag.active || !seat_held(x_client, &origin, &is_touch, &touch_id, &button)) return false;
+    forget_x_offers();
+    begin_drag(&x_source, origin, is_touch, touch_id, button);
+    if (drag.host && drag.host->mark_dirty) drag.host->mark_dirty();
+    return true;
+}
+
+void clipboard_x_types(const char *const *mimes, int count) {
+    if (!clipboard_drag_from_x()) return;
+    leave_drag_focus();
+    clear_mimes(&x_source);
+    for (int i = 0; i < count; i++) {
+        char *copy = strdup(mimes[i]);
+        char **slot = copy ? wl_array_add(&x_source.mimes, sizeof *slot) : NULL;
+        if (slot) *slot = copy;
+        else free(copy);
+    }
+    drag.needs_enter = true;
+    if (drag.host && drag.host->mark_dirty) drag.host->mark_dirty();
+}
+
+void clipboard_x_actions(uint32_t actions, uint32_t preferred) {
+    if (!clipboard_drag_from_x() || (actions == x_source.actions && preferred == drag.x_preferred)) return;
+    if (!x_source.actions) drag.needs_enter = true;
+    x_source.actions = actions;
+    drag.x_preferred = preferred;
+    DragOffer *o = drag.offer;
+    if (o) {
+        o->source_actions = actions;
+        if (wl_resource_get_version(o->resource) >= WL_DATA_OFFER_SOURCE_ACTIONS_SINCE_VERSION)
+            wl_data_offer_send_source_actions(o->resource, actions);
+        o->needs_action = true;
+    }
+    if (drag.host && drag.host->mark_dirty) drag.host->mark_dirty();
+}
+
+void clipboard_x_leave(void) {
+    if (!clipboard_drag_from_x()) return;
+    leave_drag_focus();
+    clear_mimes(&x_source);
+    x_source.actions = 0;
+    drag.x_preferred = 0;
+}
+
+void clipboard_x_drop(void) {
+    DragOffer *o = drag.offer;
+    if (!clipboard_drag_from_x() || !drag.device || !o || !o->accepted ||
+        o->action == WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE) {
+        if (clipboard_drag_from_x()) end_drag(true);
+        x_drag_finished(false, 0);
+        return;
+    }
+    o->dropped = true;
+    wl_data_device_send_drop(drag.device);
+    drag.offer = NULL;
+    end_drag(false);
+}
+
+void clipboard_x_gone(void) {
+    if (clipboard_drag_from_x()) end_drag(true);
+    forget_x_offers();
 }
 
 static void replace_selection(Resource *source) {
@@ -722,6 +1010,7 @@ static void create_data_source(Client *client, Resource *manager, uint32_t id) {
     if (!r) { free(source); wl_client_post_no_memory(client); return; }
     wl_array_init(&source->mimes);
     wl_list_init(&source->dnd_offers);
+    source->resource = r;
     wl_resource_set_implementation(r, &source_impl, source, source_destroyed);
 }
 
@@ -774,6 +1063,7 @@ static void control_create_source(Client *client, Resource *manager, uint32_t id
     wl_array_init(&source->mimes);
     wl_list_init(&source->dnd_offers);
     source->control = true;
+    source->resource = r;
     wl_resource_set_implementation(r, &control_source_impl, source, source_destroyed);
 }
 
@@ -835,6 +1125,8 @@ bool clipboard_init(struct wl_display *display) {
     wl_list_init(&clip.offers);
     wl_list_init(&clip.controls);
     wl_list_init(&clip.control_offers);
+    wl_array_init(&x_source.mimes);
+    wl_list_init(&x_source.dnd_offers);
     clip.ext = wl_global_create(display, &ext_data_control_manager_v1_interface, 1,
                                 (void *)&ext_data_control_manager_v1_interface, bind_control);
     clip.wlr = wl_global_create(display, &zwlr_data_control_manager_v1_interface, 1,
@@ -846,6 +1138,9 @@ bool clipboard_init(struct wl_display *display) {
 
 void clipboard_finish(void) {
     end_drag(false);
+    forget_x_offers();
+    wl_array_release(&x_source.mimes);
+    dropped_x = NULL;
     clipboard_focus(NULL);
     drop_own(clip.own);
     if (clip.global) wl_global_destroy(clip.global);

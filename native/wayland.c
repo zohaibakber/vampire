@@ -89,6 +89,7 @@ typedef struct {
     bool drawn, shown; // this frame; on screen for hit testing
     bool grab, dismissed;
     bool cursor, drag_icon, drag_active;
+    bool xicon; // the picture an X client drags, which takes no input
 } Surface;
 
 static Surface *cursor;
@@ -268,6 +269,11 @@ uint64_t vp_x_role(Resource *surface) {
     return s->id;
 }
 
+uint32_t vp_x_xid(Resource *surface) {
+    Surface *s = wl_resource_get_user_data(surface);
+    return s->xid;
+}
+
 void vp_x_serial(uint64_t id, uint64_t value) {
     Surface *s = by_id(id);
     if (s) s->xserial = value;
@@ -279,7 +285,7 @@ bool vp_fullscreen(uint64_t id) {
 }
 
 void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
-                 int x, int y, bool menu, bool full) {
+                 int x, int y, bool menu, bool full, bool icon) {
     Surface *s = by_id(id);
     if (!s || !s->surface) return;
     if (menu || s->menu) dirty = ALL;
@@ -287,6 +293,7 @@ void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
     s->xid = xid;
     s->full = full;
     s->menu = menu;
+    s->xicon = icon;
     s->parent = menu ? parent : 0;
     s->offset_x = x;
     s->offset_y = y;
@@ -1470,7 +1477,7 @@ void vp_draw_layers(bool above) {
 
 static Resource *hit_popup_surface(Surface *s, int screen, int x, int y, int *lx, int *ly) {
     SDL_Rect box;
-    if (!s->shown || !popup_box(s, screen, &box)) return NULL;
+    if (!s->shown || s->xicon || !popup_box(s, screen, &box)) return NULL;
     Resource *sub = hit_subsurfaces(s, x, y, false, 0, lx, ly);
     if (sub) return sub;
     SDL_Rect g = geometry(s);
@@ -1662,6 +1669,27 @@ bool vp_popup_pointer(int screen, int x, int y) {
     Resource *hit = find_popup(screen, x, y, false, true, &lx, &ly);
     if (!hit) return false;
     seat_pointer(hit, lx, ly);
+    return true;
+}
+
+static Surface *held_menu(void) {
+    Resource *r = seat_pointer_surface();
+    Surface *s = r ? wl_resource_get_user_data(r) : NULL;
+    return s && s->xrole && s->menu && !s->xicon && s->shown ? s : NULL;
+}
+
+bool vp_popup_held(void) { return held_menu() != NULL; }
+
+// An X menu keeps the pointer while a button is held on it, wherever that goes. Xwayland has no other
+// way to follow a drag out of one.
+bool vp_popup_motion(int screen, int x, int y) {
+    Surface *s = held_menu();
+    if (!s) return false;
+    SDL_Rect box = {0};
+    popup_box(s, screen, &box);
+    int lx = 0, ly = 0;
+    surface_point(s, x - box.x, y - box.y, geometry(s), &lx, &ly);
+    seat_pointer(s->surface, lx, ly);
     return true;
 }
 

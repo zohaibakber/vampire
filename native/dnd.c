@@ -123,6 +123,7 @@ static void offer_type(void *data, struct wl_data_offer *proxy, const char *mime
 static void offer_sources(void *data, struct wl_data_offer *proxy, uint32_t actions) {
     Offer *o = lock_offer(data);
     if (o) o->offered = actions;
+    if (o && o == d.offer) changed(); // an X source's change with the keys held during a drag
     SDL_UnlockMutex(d.lock);
 }
 static void offer_action(void *data, struct wl_data_offer *proxy, uint32_t action) {
@@ -479,7 +480,10 @@ void drag_poll(DragState *out) {
         out->x *= unit;
         out->y *= unit;
     }
-    if (d.offer) out->action = d.offer->action;
+    if (d.offer) {
+        out->offered = d.offer->offered;
+        out->action = d.offer->action;
+    }
     if (!d.ready) out->flags &= ~DRAG_DROPPED;
     d.state.flags &= ~(out->flags & (DRAG_DROPPED | DRAG_ENDED));
     if (out->flags & DRAG_DROPPED) d.dropped = d.offer;

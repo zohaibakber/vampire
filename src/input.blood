@@ -219,10 +219,13 @@ fn Pointer.route(p: Pointer, d: Desktop) needs { Wayland } {
         Wayland.pointer(0, 0, 0)
         return
     }
-    let free = p.grab is .None
     let slot = d.screens[p.screen].slot
+    let held = p.grab is .Some(t) && t.id == HELD
+    if held && Wayland.popup_motion(slot, p.x, p.y) { return }
+    // A menu that has gone leaves the pointer to what lies under it.
+    let free = p.grab is .None || held
     if free && (Wayland.ime_pointer(slot, p.x, p.y) || Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y)) { return }
-    let hit = if p.grab is .Some(_) { p.grab } else { target(d, p.screen, p.x, p.y) }
+    let hit = if !free { p.grab } else { target(d, p.screen, p.x, p.y) }
     if free && hit is .None && Wayland.layer_pointer(slot, p.x, p.y, false) { return }
     if hit is .Some(t) {
         Wayland.pointer(t.id, p.x - t.rect.x, p.y - t.rect.y)
@@ -324,6 +327,9 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
         if Wayland.ime_pointer(slot, p.x, p.y) || Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y) {
             p.buttons |= 1u32 << (code - 272)
             Wayland.button(code, true)
+            if Wayland.popup_held() {
+                p.grab = .Some(Target { id: HELD, rect: Rect { x: 0, y: 0, w: 0, h: 0 }, screen: p.screen })
+            }
             return .Redraw
         }
         if Wayland.dismiss_popups() { return .Redraw }

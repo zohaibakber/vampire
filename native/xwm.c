@@ -1,5 +1,7 @@
 // Included by xwayland.c. Only connection setup waits for X replies.
+#include "clipboard.h"
 #include "scale.h"
+#include "seat.h"
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
 #include <xcb/composite.h>
@@ -8,7 +10,13 @@
     X(WL_SURFACE_SERIAL)                                                                                   \
     X(WM_PROTOCOLS) X(WM_DELETE_WINDOW) X(WM_TAKE_FOCUS) X(WM_STATE) X(_NET_WM_NAME) X(_NET_WM_STATE)      \
         X(_NET_WM_STATE_FULLSCREEN) X(_NET_SUPPORTED) X(_NET_SUPPORTING_WM_CHECK) X(_NET_ACTIVE_WINDOW)    \
-            X(UTF8_STRING) X(CLIPBOARD) X(TARGETS) X(INCR) X(VAMPIRE_SELECTION) X(WM_S0) X(_NET_WM_CM_S0)
+            X(UTF8_STRING) X(CLIPBOARD) X(TARGETS) X(INCR) X(VAMPIRE_SELECTION) X(WM_S0) X(_NET_WM_CM_S0)  \
+                X(DELETE) X(XdndSelection) X(XdndAware) X(XdndProxy) X(XdndTypeList) X(XdndActionList)      \
+                    X(XdndEnter) X(XdndPosition) X(XdndStatus) X(XdndLeave) X(XdndDrop) X(XdndFinished)     \
+                        X(XdndActionCopy) X(XdndActionMove) X(XdndActionAsk) X(_NET_WM_WINDOW_TYPE)        \
+                            X(_NET_WM_WINDOW_TYPE_MENU) X(_NET_WM_WINDOW_TYPE_DROPDOWN_MENU)               \
+                                X(_NET_WM_WINDOW_TYPE_POPUP_MENU) X(_NET_WM_WINDOW_TYPE_COMBO)             \
+                                    X(_NET_WM_WINDOW_TYPE_UTILITY) X(_NET_WM_WINDOW_TYPE_DND)
 #define INDEX(a) A##a,
 #define NAME(a) #a,
 enum { ATOMS(INDEX) COUNT };
@@ -17,12 +25,13 @@ static xcb_atom_t atoms[COUNT];
 #define A(a) atoms[A##a]
 static xcb_connection_t *conn;
 static uint32_t root, manager, focused;
-enum { LIMIT_X = 512, PROPS = 6 };
+enum { LIMIT_X = 512, PROPS = 7 };
 typedef struct {
     uint32_t id, parent;
     uint64_t serial, surface;
     int x, y, w, h;
     bool menu, mapped, input, take, del, full;
+    enum { SAYS_NOTHING, SAYS_MENU, SAYS_PICTURE } kind; // what an override-redirect window calls itself
     char title[512], legacy[512];
     unsigned pending[PROPS];
     bool again[PROPS];
@@ -55,11 +64,13 @@ static Window *find_window(uint32_t id) {
             if (w->id == id) return w;
     return NULL;
 }
+static bool drag_icon(const Window *w);
 static void publish(Window *w) {
     if (!w->surface) return;
-    Window *p = find_window(w->parent);
+    bool icon = drag_icon(w);
+    Window *p = icon ? NULL : find_window(w->parent);
     vp_x_window(w->surface, w->id, *w->title ? w->title : w->legacy, p ? p->surface : 0,
-                w->x - (p ? p->x : 0), w->y - (p ? p->y : 0), w->menu, w->full);
+                w->x - (p ? p->x : 0), w->y - (p ? p->y : 0), w->menu, w->full, icon);
 }
 static void pair_window(Window *w) {
     if (!w->serial || !w->mapped || w->surface) return;
@@ -152,6 +163,15 @@ static bool contains(uint32_t *v, int n, uint32_t a) {
         if (v[i] == a) return true;
     return false;
 }
+static int window_kind(uint32_t *types, int n) {
+    if (contains(types, n, A(_NET_WM_WINDOW_TYPE_DND))) return SAYS_PICTURE;
+    uint32_t menus[] = {A(_NET_WM_WINDOW_TYPE_MENU), A(_NET_WM_WINDOW_TYPE_DROPDOWN_MENU),
+                        A(_NET_WM_WINDOW_TYPE_POPUP_MENU), A(_NET_WM_WINDOW_TYPE_COMBO),
+                        A(_NET_WM_WINDOW_TYPE_UTILITY)};
+    for (int i = 0; i < sizeof menus / sizeof *menus; i++)
+        if (contains(types, n, menus[i])) return SAYS_MENU;
+    return SAYS_NOTHING;
+}
 // True when an answer had come in.
 static bool properties(void) {
     bool any = false;
@@ -183,8 +203,10 @@ static bool properties(void) {
                     w->input = n < 2 || !(v[0] & 1) || v[1];
                 else if (i == 4) {
                     if (n) w->parent = v[0];
-                } else
+                } else if (i == 5)
                     w->full = contains(v, n, A(_NET_WM_STATE_FULLSCREEN));
+                else
+                    w->kind = window_kind(v, n);
                 if (w->id == focused && (old_input != w->input || old_take != w->take)) {
                     focused = 0;
                     x_focus(w->id);
@@ -195,11 +217,13 @@ static bool properties(void) {
     return any;
 }
 #include "xselection.c"
+#include "xdnd.c"
 
 static void event(xcb_generic_event_t *e) {
     int type = e->response_type & 127;
     if (e->response_type & 128 && type != XCB_CLIENT_MESSAGE && type != XCB_SELECTION_NOTIFY) return;
     selection_event(e, type);
+    xdnd_event(e, type);
     switch (type) {
     case XCB_CREATE_NOTIFY: {
         xcb_create_notify_event_t *c = (void *)e;
@@ -240,7 +264,7 @@ static void event(xcb_generic_event_t *e) {
         Window *w = find_window(((xcb_destroy_notify_event_t *)e)->window);
         if (!w) break;
         if (focused == w->id) x_focus(0);
-        if (w->surface) vp_x_window(w->surface, 0, NULL, 0, 0, 0, false, false);
+        if (w->surface) vp_x_window(w->surface, 0, NULL, 0, 0, 0, false, false, false);
         w->mapped = false;
         w->surface = w->serial = 0;
         if (type == XCB_DESTROY_NOTIFY) {
@@ -322,6 +346,7 @@ static int receive(int fd, uint32_t mask, void *data) {
         }
         if (properties()) busy = true;
         if (selection_reply()) busy = true;
+        if (xdnd_reply()) busy = true;
         xcb_flush(conn);
     }
     if (xcb_connection_has_error(conn)) kill(pid, SIGKILL);
@@ -329,6 +354,7 @@ static int receive(int fd, uint32_t mask, void *data) {
 }
 static void xwm_stop(void) {
     if (!conn) return;
+    xdnd_stop();
     selection_stop();
     xcb_disconnect(conn);
     conn = NULL;
@@ -353,7 +379,7 @@ static bool xwm_start(int fd) {
     }
     memcpy(props,
            (uint32_t[]){A(_NET_WM_NAME), XCB_ATOM_WM_NAME, A(WM_PROTOCOLS), XCB_ATOM_WM_HINTS,
-                        XCB_ATOM_WM_TRANSIENT_FOR, A(_NET_WM_STATE)},
+                        XCB_ATOM_WM_TRANSIENT_FOR, A(_NET_WM_STATE), A(_NET_WM_WINDOW_TYPE)},
            sizeof props);
     manager = xcb_generate_id(conn);
     xcb_create_window(conn, 0, manager, root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, 0,
@@ -366,6 +392,7 @@ static bool xwm_start(int fd) {
     xcb_change_property(conn, 0, manager, A(_NET_WM_NAME), A(UTF8_STRING), 8, 7, "Vampire");
     xcb_set_selection_owner(conn, manager, A(_NET_WM_CM_S0), 0);
     selection_start();
+    xdnd_start();
     if (output_scale != ONE) x_density();
     xcb_change_window_attributes(
         conn, root, XCB_CW_EVENT_MASK,

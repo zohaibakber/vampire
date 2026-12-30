@@ -104,8 +104,8 @@ extern service Host {
     fn caps() -> bool = "text_caps"
     fn forget_keys() = "text_reset"
 
-    fn load_picture(path: [u8]) -> Option<Surface> = "picture_open"
-    fn picture_preview(path: [u8], side: i32) -> Option<Surface> = "picture_preview"
+    /// As Pictures.decode, for the window's own task.
+    fn picture(data: [u8], w: i32, h: i32, turn: u32) -> Option<Surface> = "picture_decode"
     fn free_picture(s: Surface) = "SDL_DestroySurface"
     fn texture(r: Renderer, s: Surface) -> Option<Texture> = "SDL_CreateTextureFromSurface"
     /// Something to draw into: 0x16161804 is XRGB8888, access 2 a render target.

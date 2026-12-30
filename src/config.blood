@@ -93,7 +93,7 @@ struct Config {
     bar: bool = true
     clock_24h: bool = true
     hints: bool = true
-    /// A PNG or BMP path, "night" for the built-in scene, or "none".
+    /// The path of a picture, "night" for the built-in scene, or "none".
     wallpaper: str = "night"
     layout: str = ""
     variant: str = ""

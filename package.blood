@@ -5,8 +5,8 @@ Package {
     ffi: Ffi {
         symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bus_*", "job_*", "text_*", "font_*", "picture_*", "ctl_*", "auth_*", "shot_*", "sound_*", "notify_*", "out_*", "scene_*", "drag_*", "clipboard_*", "readlinkat", "time", "getpid", "symlinkat", "renameat2", "utimensat", "fchmod", "fsync", "syncfs", "dup", "close", "getuid", "localtime_r"]
         linux: Link {
-            c_sources: ["native/host.c", "native/output.c", "native/kms.c", "native/screen.c", "native/scale.c", "native/present.c", "native/scene.c", "native/wayland.c", "native/region.c", "native/xwayland.c", "native/dmabuf.c", "native/layer.c", "native/seat.c", "native/ime.c", "native/clipboard.c", "native/decoration.c", "native/link.c", "native/bus.c", "native/job.c", "native/text.c", "native/font.c", "native/ctl.c", "native/auth.c", "native/session.c", "native/shot.c", "native/sound.c", "native/notify.c", "native/dnd.c"]
-            libs: ["SDL3", "SDL3_ttf", "wayland-server", "wayland-client", "xcb", "xcb-composite", "xcb-xfixes", "xkbcommon", "systemd", "fontconfig", "pam", "input", "udev", "pulse", "gbm"]
+            c_sources: ["native/host.c", "native/output.c", "native/kms.c", "native/screen.c", "native/scale.c", "native/present.c", "native/scene.c", "native/wayland.c", "native/region.c", "native/xwayland.c", "native/dmabuf.c", "native/layer.c", "native/seat.c", "native/ime.c", "native/clipboard.c", "native/decoration.c", "native/link.c", "native/bus.c", "native/job.c", "native/text.c", "native/font.c", "native/picture.c", "native/ctl.c", "native/auth.c", "native/session.c", "native/shot.c", "native/sound.c", "native/notify.c", "native/dnd.c"]
+            libs: ["SDL3", "SDL3_ttf", "wayland-server", "wayland-client", "xcb", "xcb-composite", "xcb-xfixes", "xkbcommon", "systemd", "fontconfig", "pam", "input", "udev", "pulse", "gbm", "turbojpeg", "webp"]
         }
     }
     deps: [Dep { name: "toml", source: .Blood }]

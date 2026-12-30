@@ -8,7 +8,7 @@ An opinionated desktop environment for Arch Linux, built from scratch in [Blood]
 
 ## Try it in a window
 
-Use Blood 0.0.26 with Clang, Make, pkgconf and these Arch packages: `wayland`, `wayland-protocols`, `sdl3`, `sdl3_ttf`, `libxkbcommon`, `libxcb`, `libinput`, `systemd-libs`, `pam`, `fontconfig`, `libpulse`, `libdrm`, `mesa` and `noto-fonts`. Install a terminal too, such as `foot`.
+Use Blood 0.0.26 with Clang, Make, pkgconf and these Arch packages: `wayland`, `wayland-protocols`, `sdl3`, `sdl3_ttf`, `libxkbcommon`, `libxcb`, `libinput`, `systemd-libs`, `pam`, `fontconfig`, `libpulse`, `libdrm`, `mesa`, `libjpeg-turbo`, `libwebp` and `noto-fonts`. Install a terminal too, such as `foot`.
 
 ```sh
 make
@@ -89,6 +89,12 @@ Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is 
 
 Install `fcitx5` and your language engine (such as `fcitx5-chinese-addons` or `fcitx5-mozc`), and a font for the language, such as `noto-fonts-cjk`. In a full session, Vampire starts `fcitx5` automatically and sets `XMODIFIERS=@im=fcitx` for X11 apps; native Wayland apps (GTK4, Qt 6, SDL, terminals, Files and Settings) use `text-input-v3` without `GTK_IM_MODULE` or `QT_IM_MODULE`. To use another input method such as IBus, or when running in a window, add it to `autostart` under `[session]` in `vampire.toml`.
 
+### Previews in Files
+
+**Space** previews the selected file over the list. **Space**, **Escape** or a click beside the preview closes it, and the arrow keys move to the next file. With a filter typed, Space is part of the filter. PNG, BMP, JPEG and WebP pictures are shown whole, text files from the start (**Page Up**, **Page Down**, **Home**, **End** or the wheel scroll them), folders with a count, and anything else with its kind, size and date. Pictures also appear in their rows.
+
+Only ordinary files are opened. Pictures over 40 megapixels (250 for JPEG) or 64 MB are not decoded. Files reads the thumbnail cache that file managers share (`~/.cache/thumbnails`), so other kinds of picture show when another program has made a thumbnail of them. It does not add to the cache.
+
 ### Drag and drop in Files
 
 Drag the selection onto a folder, a place in the sidebar, the Trash or a part of the path bar. Resting on one opens it. A drag moves on the same drive and copies to another. **Shift** moves, **Ctrl** copies and **Escape** cancels. Files also drags to other Wayland apps and takes their drops, which it copies unless you hold **Shift**.
@@ -103,7 +109,8 @@ Drag the selection onto a folder, a place in the sidebar, the Trash or a part of
 - Enterprise Wi-Fi (802.1X), hidden networks and VPNs need another tool, such as `nmcli`.
 - The login screen supports accounts that need only a password.
 - The idle lock is off by default. It waits while an app asks for the screen to stay on, as video players do.
-- Files shows no previews. Copies keep permissions and dates, but not extended attributes or access lists.
+- Files decodes PNG, BMP, JPEG and WebP pictures itself. It previews no PDF, audio, video or moving picture. A file rewritten in place gets a new thumbnail after **F5** or another change to its folder.
+- Copies in Files keep permissions and dates, but not extended attributes or access lists.
 - A drag in Files does not scroll the list: rest it on a folder, the sidebar or the path bar to get elsewhere. Drags out of the Trash only copy.
 
 ## Check the build
@@ -126,7 +133,7 @@ Drag the selection onto a folder, a place in the sidebar, the Trash or a part of
 | [status](src/status.blood), [notify](src/notify.blood) | Volume, brightness, battery and notifications |
 | [services](src/services.blood) | What the shell sees of all of them |
 | [ui](src/ui.blood) | The toolkit behind Vampire's own apps |
-| [files](src/files.blood), [files_drag](src/files_drag.blood), [files_ops](src/files_ops.blood), [files_trash](src/files_trash.blood), [files_names](src/files_names.blood) | The file manager, and everything it does to a disk |
+| [files](src/files.blood), [files_drag](src/files_drag.blood), [files_ops](src/files_ops.blood), [files_trash](src/files_trash.blood), [files_names](src/files_names.blood), [files_peek](src/files_peek.blood), [files_preview](src/files_preview.blood), [files_thumbs](src/files_thumbs.blood) | The file manager, and everything it does to a disk |
 | [settings](src/settings.blood), [toml_edit](src/toml_edit.blood) | The settings app, and careful edits to the settings file |
 | [shot](src/shot.blood) | Screenshots |
 | [apps](src/apps.blood) | Finding and searching installed apps |

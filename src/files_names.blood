@@ -23,7 +23,7 @@ shareable extern service Posix {
 }
 
 const NOFOLLOW_AT: i32 = 0x100
-priv const NO_AUTOMOUNT: i32 = 0x800
+const NO_AUTOMOUNT: i32 = 0x800
 /// The usual fields of statx, and the mount the entry is seen through.
 priv const WANT: u32 = 0x17ff
 priv const HAS_MOUNT: u32 = 0x1000
@@ -254,7 +254,7 @@ fn identity(st: std.sys.CStat) -> Meta {
     Meta { kind: std.sys.stat_mode(st).to_u32() & TYPE, dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) }
 }
 
-priv fn stat_at(dir: std.os.DirFd, name: [u8], flags: i32) -> Meta needs { std.os.Libc } fails { std.os.Errno } {
+fn stat_at(dir: std.os.DirFd, name: [u8], flags: i32) -> Meta needs { std.os.Libc } fails { std.os.Errno } {
     let path = std.bytes.Bytes.from_vec(z(name))
     let x = std.os.zero_statx()
     dir.statx_in(path, 0, name.len(), flags, WANT, mut x)?
@@ -298,9 +298,9 @@ fn real_path(dir: std.os.DirFd) -> Vec<u8> needs { Posix } {
     path.view_of()[0..n.to_u64()].to_vec()
 }
 
-/// Every name in a directory that was just opened, except "." and "..".
-fn names_in(dir: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.FdAtSys } fails { std.os.Errno } {
-    let out: Vec<Vec<u8>> = []
+/// Tells `see` each name in a directory that was just opened, except "." and "..", until it says
+/// to stop.
+fn each_name(dir: std.os.DirFd, see: |[u8]| -> bool) needs { std.os.FdAtSys } fails { std.os.Errno } {
     let buf = Vec.filled<u8>(32768, 0u8)
     loop {
         let got = std.os.getdents64(raw(dir), mut buf)?
@@ -313,10 +313,19 @@ fn names_in(dir: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.FdAtSys } fails { 
             while buf[end] != 0 { end += 1 }
             let name = buf.view_of()[at + 19..end]
             let dots = (name.len() == 1 && name[0] == '.') || (name.len() == 2 && name[0] == '.' && name[1] == '.')
-            if !dots { out.push(name.to_vec()) }
+            if !dots && !see(name) { return }
             at += length
         }
     }
+}
+
+/// Every name in a directory that was just opened.
+fn names_in(dir: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.FdAtSys } fails { std.os.Errno } {
+    let out: Vec<Vec<u8>> = []
+    each_name(dir, { name =>
+        out.push(name.to_vec())
+        true
+    })?
     out
 }
 

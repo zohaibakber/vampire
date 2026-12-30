@@ -6,10 +6,10 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 binary=${VAMPIRE:-$root/vampire}
 
-# Three parts, each with a display and folders of its own, side by side.
+# Four parts, each with a display and folders of its own, side by side.
 if [[ -z ${FILES_TEST_PART:-} ]]; then
     pids=()
-    for part in items drives many; do
+    for part in items drives many previews; do
         FILES_TEST_PART=$part bash "${BASH_SOURCE[0]}" &
         pids+=($!)
     done
@@ -51,23 +51,27 @@ mount -t tmpfs -o size=64m tmpfs "$tmp/drive"
 mount -t tmpfs -o size=1m tmpfs "$tmp/full"
 mount -t tmpfs -o ro,size=1m tmpfs "$tmp/frozen"
 printf 'tmpfs %s tmpfs rw 0 0\n' "$tmp/drive" >"$tmp/mounts"
-# For the drives part: a drive that can be made to stall or fail, and a folder and a file from
-# elsewhere mounted inside a tree. Only the mount table tells those apart from the tree's own.
+# A drive that can be made to stall or fail.
+if [[ $FILES_TEST_PART == drives || $FILES_TEST_PART == previews ]]; then
+    mkdir "$tmp/slow" "$tmp/slowctl"
+    # $$ becomes the test below, and the drive goes when it does.
+    python3 -I "$FILES_TEST_ROOT/tests/files_fuse.py" "$tmp/slow" "$tmp/slowctl" $$ >"$tmp/fuse.log" 2>&1
+    printf 'fuse %s fuse rw 0 0\n' "$tmp/slow" >>"$tmp/mounts"
+fi
+# For the drives part: a folder and a file from elsewhere mounted inside a tree. Only the mount
+# table tells those apart from the tree's own.
 if [[ $FILES_TEST_PART == drives ]]; then
     bound=$tmp/home/work/bound/tree
-    mkdir -p "$tmp/slow" "$tmp/slowctl" "$tmp/precious" "$bound/sub"
+    mkdir -p "$tmp/precious" "$bound/sub"
     echo keep >"$tmp/precious/keep"
     echo keep >"$tmp/precious-file"
     : >"$bound/file"
     mount --bind "$tmp/precious" "$bound/sub"
     mount --bind "$tmp/precious-file" "$bound/file"
-    # $$ becomes the test below, and the drive goes when it does.
-    python3 -I "$FILES_TEST_ROOT/tests/files_fuse.py" "$tmp/slow" "$tmp/slowctl" $$ >"$tmp/fuse.log" 2>&1
-    printf 'fuse %s fuse rw 0 0\n' "$tmp/slow" >>"$tmp/mounts"
 fi
 # Drop every privilege again, so that permissions count.
 exec unshare --user --map-user=1000 --map-group=1000 python3 -I - "$binary" "$tmp" <<'PY'
-import os, re, shutil, signal, stat, subprocess, sys, time
+import atexit, base64, hashlib, os, re, shutil, signal, stat, struct, subprocess, sys, time, zlib
 from ctypes import CDLL, c_void_p, c_ulong, c_int
 binary, tmp = sys.argv[1], sys.argv[2]
 home = tmp + '/home'
@@ -253,6 +257,16 @@ def until(what, check, seconds=10):
 
 def passed(what):
     print('PASS:', what, flush=True)
+
+def steer(name, *lines):
+    """Tell the slow drive which requests to hold or fail."""
+    put(f'{tmp}/slowctl/{name}.new', b''.join(line.encode() + b'\n' for line in lines))
+    os.rename(f'{tmp}/slowctl/{name}.new', f'{tmp}/slowctl/{name}')
+
+def held(what):
+    control = tmp + '/slowctl'
+    until('a held ' + what, lambda: os.path.exists(control + '/held') and what.encode() in get(control + '/held'))
+    os.remove(control + '/held')
 
 for d in [home, tmp + '/run', tmp + '/etc', tmp + '/bin', work, work + '/src', work + '/dst',
           work + '/outside', home + '/.config', home + '/.config/vampire', home + '/Documents']:
@@ -608,15 +622,6 @@ def drives():
 
     # ---- a drive that stalls ----
     slow = tmp + '/slow'
-    control = tmp + '/slowctl'
-
-    def steer(name, *lines):
-        put(f'{control}/{name}.new', b''.join(line.encode() + b'\n' for line in lines))
-        os.rename(f'{control}/{name}.new', f'{control}/{name}')
-
-    def held(what):
-        until('a held ' + what, lambda: os.path.exists(control + '/held') and what.encode() in get(control + '/held'))
-        os.remove(control + '/held')
 
     def cut_to(name, folder):
         """Cut `name` from src and paste it into `folder`."""
@@ -784,5 +789,233 @@ def many():
     app.close()
     passed('50,000 files stay quick, idle costs nothing, outside changes appear')
 
-{'items': items, 'drives': drives, 'many': many}[os.environ['FILES_TEST_PART']]()
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+def png(width, height, rgb, texts=()):
+    head = chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+    words = b''.join(chunk(b'tEXt', k + b'\0' + v) for k, v in texts)
+    row = b'\0' + bytes(rgb) * width
+    return b'\x89PNG\r\n\x1a\n' + head + words + chunk(b'IDAT', zlib.compress(row * height, 1)) + chunk(b'IEND', b'')
+
+def vast_png(side):
+    """A real picture of side by side black pixels, small on disk."""
+    head = chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 1, 0, 0, 0, 0))
+    packer = zlib.compressobj(1)
+    row = bytes(1 + side // 8)
+    body = b''.join(packer.compress(row) for _ in range(side)) + packer.flush()
+    return b'\x89PNG\r\n\x1a\n' + head + chunk(b'IDAT', body) + chunk(b'IEND', b'')
+
+def bmp(width, height, rgb):
+    row = bytes(reversed(rgb)) * width
+    row += bytes(-len(row) % 4)
+    info = struct.pack('<IiiHHIIiiII', 40, width, height, 1, 24, 0, len(row) * height, 2835, 2835, 0, 0)
+    return struct.pack('<2sIHHI', b'BM', 54 + len(row) * height, 0, 0, 54) + info + row * height
+
+# 48x32, red above blue.
+JPEG = base64.b64decode(
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8X'
+    'GBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAAR'
+    'CAAgADADAREAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABYBAQEBAAAAAAAAAAAAAAAA'
+    'AAAJB//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AM/skULAAAAAAAAAAATxVNLEAAAAAAAAAAB//9k=')
+# 64x48, all green.
+WEBP = base64.b64decode('UklGRiQAAABXRUJQVlA4TBcAAAAvP8ALAAdQ5FIUpf8BICH8Xy9G9D/1AwA=')
+
+def turned(jpeg, turn):
+    """The same photo from a camera held another way."""
+    tiff = struct.pack('<2sHIHHHIHHI', b'II', 42, 8, 1, 0x0112, 3, 1, turn, 0, 0)
+    exif = b'Exif\0\0' + tiff
+    return jpeg[:2] + b'\xff\xe1' + struct.pack('>H', len(exif) + 2) + exif + jpeg[2:]
+
+def thumbnail(path, rgb, age=0):
+    """What another file manager would have left in the shared cache."""
+    uri = 'file://' + path
+    name = hashlib.md5(uri.encode()).hexdigest() + '.png'
+    os.makedirs(home + '/.cache/thumbnails/normal', exist_ok=True)
+    made = [(b'Thumb::URI', uri.encode()), (b'Thumb::MTime', str(int(os.stat(path).st_mtime) - age).encode())]
+    put(f'{home}/.cache/thumbnails/normal/{name}', png(128, 96, rgb, made))
+
+RED, BLUE, GREEN = (220, 20, 20), (20, 40, 220), (20, 200, 40)
+# The middle of the picture in row k of the list, and the middle of the preview.
+def row(k):
+    return 195, 94 + 32 * k
+MIDDLE = 538, 309
+
+def previews():
+    pics = work + '/pics'
+    os.makedirs(pics + '/album')
+    for name in ['one', 'two', 'three', '.four']:
+        put(f'{pics}/album/{name}', b'')
+    put(pics + '/a-red.png', png(640, 480, RED))
+    put(pics + '/b-blue.bmp', bmp(300, 200, BLUE))
+    put(pics + '/big.png', vast_png(40000))
+    put(pics + '/broken.png', png(64, 64, RED)[:40] + b'not a picture any more')
+    put(pics + '/data.bin', b'\0\1\2\3' * 100)
+    put(pics + '/empty', b'')
+    put(pics + '/notes', ''.join(f'line {n}\twith a tab, ünicode and {"a very long tail " * (n % 7 == 3) * 8}\n' for n in range(400)).encode())
+    os.mkfifo(pics + '/pipe.png')
+    put(pics + '/shared.jpg', b'\xff\xd8\xff\xe0 a picture only others can read')
+    put(pics + '/stale.jpg', b'\xff\xd8\xff\xe0 changed since its thumbnail was made')
+    os.symlink('/dev/zero', pics + '/zero.png')
+    put(pics + '/zz-photo.jpg', turned(JPEG, 6))
+    put(pics + '/zz-web.webp', WEBP)
+    thumbnail(pics + '/shared.jpg', GREEN)
+    thumbnail(pics + '/stale.jpg', GREEN, age=60)
+    # Waits until somebody opens the pipe to read it, which nobody should.
+    writer = subprocess.Popen(['sh', '-c', 'exec echo x >"$1"', 'sh', pics + '/pipe.png'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(writer.kill)
+
+    # One thread for tasks, so that a reader stuck on a drive cannot count on there being others.
+    app = Files(pics, env={'BLOOD_THREADS': '1'})
+
+    def said(*lines):
+        until(', '.join(lines), lambda: all(f'files: {line}\n' in app.lines() for line in lines))
+
+    def pixel(at):
+        out = subprocess.check_output(['import', '-window', str(app.window), '-crop', f'1x1+{at[0]}+{at[1]}', '-depth', '8', 'txt:-'], text=True)
+        return tuple(int(v) for v in re.search(r'\((\d+),(\d+),(\d+)', out).groups())
+
+    def shows(at, rgb):
+        until(f'{rgb} at {at}', lambda: max(abs(a - b) for a, b in zip(pixel(at), rgb)) <= 8)
+
+    def peak_mb():
+        return int(re.search(r'VmHWM:\s+(\d+)', open(f'/proc/{app.proc.pid}/status').read())[1]) // 1024
+
+    said('thumbnail of a-red.png', 'thumbnail of b-blue.bmp', 'thumbnail of shared.jpg', 'thumbnail none for stale.jpg',
+         'thumbnail none for big.png', 'thumbnail none for broken.png')
+    shows(row(1), RED)
+    shows(row(2), BLUE)
+    shows(row(9), GREEN)
+    assert 'pipe.png\n' not in app.lines() and 'zero.png\n' not in app.lines()
+    app.shot('thumbnails')
+    passed('pictures show in their rows, with thumbnails that other programs made')
+
+    def step(chord, expect):
+        key(chord)
+        return app.wait(rf'preview {expect}$')
+
+    key('space')
+    app.wait('preview album: folder of 3 items, 1 hidden$')
+    app.shot('preview-folder')
+    step('Down', r'a-red\.png: picture 640x480')
+    shows(MIDDLE, RED)
+    app.shot('preview-picture')
+    step('Down', r'b-blue\.bmp: picture 300x200')
+    shows(MIDDLE, BLUE)
+    step('Down', r'big\.png: nothing: Too large to show\.')
+    app.shot('preview-large')
+    step('Down', r'broken\.png: nothing: This picture is damaged\.')
+    step('Down', r'data\.bin: nothing: ')
+    step('Down', r'empty: nothing: This file is empty\.')
+    step('Down', r'notes: text of 400 lines')
+    time.sleep(0.3)
+    app.shot('preview-text')
+    top = subprocess.check_output(['import', '-window', str(app.window), '-depth', '8', 'rgb:-'])
+    for scroll in ['Page_Down', 'End', 'Home']:
+        key(scroll, 0.4)
+        now = subprocess.check_output(['import', '-window', str(app.window), '-depth', '8', 'rgb:-'])
+        assert (now == top) == (scroll == 'Home'), scroll
+    app.click(*MIDDLE, button=5)
+    assert subprocess.check_output(['import', '-window', str(app.window), '-depth', '8', 'rgb:-']) != top
+    step('Down', r'pipe\.png: nothing: Not shown: it is not an ordinary file\.')
+    step('Down', r'shared\.jpg: picture from a thumbnail')
+    shows(MIDDLE, GREEN)
+    step('Down', r'stale\.jpg: nothing: Vampire cannot read this picture\.')
+    step('Down', r'zero\.png: nothing: Not shown: it is not an ordinary file\.')
+    # On its side: what was at the top is now on the right.
+    step('Down', r'zz-photo\.jpg: picture 32x48')
+    shows((MIDDLE[0] + 10, MIDDLE[1]), RED)
+    shows((MIDDLE[0] - 10, MIDDLE[1]), BLUE)
+    app.shot('preview-photo')
+    step('Down', r'zz-web\.webp: picture 64x48')
+    shows(MIDDLE, GREEN)
+    key('Down')
+    step('Up', r'zz-photo\.jpg: .*')
+    assert writer.poll() is None, 'the pipe was opened'
+    assert peak_mb() < 700, f'{peak_mb()} MB'
+    key('Escape')
+    app.wait('preview closed')
+    passed('the preview shows each kind, scrolls text, and opens only ordinary files')
+
+    key('space')
+    app.wait('ask preview')
+    time.sleep(0.2)
+    key('space')
+    app.wait('preview closed')
+    key('space')
+    app.wait('ask preview')
+    time.sleep(0.2)
+    app.click(60, 48 + 6 + 15)  # Home in the sidebar
+    app.wait('preview closed')
+    time.sleep(0.5)
+    assert f'at {home}: ' not in app.lines(), 'the click that closed it went through'
+    # With a filter typed, a space belongs to it.
+    seen = app.lines().count('ask preview')
+    text('b')
+    key('space')
+    time.sleep(0.3)
+    assert app.lines().count('ask preview') == seen
+    key('Escape')
+    passed('Space, Escape and a click beside it close the preview')
+
+    # A changed file is read again.
+    app.seen = len(app.lines())
+    put(pics + '/new', png(640, 480, BLUE))
+    os.rename(pics + '/new', pics + '/a-red.png')
+    app.wait(r'thumbnail of a-red\.png')
+    shows(row(1), BLUE)
+    passed('a changed picture gets a new thumbnail')
+
+    # Only the rows on screen are read.
+    crowd = work + '/crowd'
+    os.makedirs(crowd)
+    small = png(200, 150, RED)
+    for n in range(600):
+        put(f'{crowd}/p{n:03}.png', small)
+    app.goto(crowd)
+    said('thumbnail of p000.png', 'thumbnail of p014.png')
+    time.sleep(0.5)
+    assert app.lines().count('thumbnail of p') <= 17, app.lines().count('thumbnail of p')
+    for _ in range(10):
+        key('Page_Down', 0)
+    key('End')
+    said('thumbnail of p599.png')
+    time.sleep(0.5)
+    assert app.lines().count('thumbnail of p') < 200, app.lines().count('thumbnail of p')
+    before = app.ticks()
+    time.sleep(3)
+    assert app.ticks() - before <= 2, 'busy while idle'
+    passed('only the rows on screen get thumbnails, and then nothing runs')
+
+    # A drive that stops answering in the middle of reading.
+    slow = tmp + '/slow'
+    for name in ['s1.png', 's2.png', 's3.png', 's4.png']:
+        put(f'{slow}/{name}', png(64, 64, RED))
+    steer('hold', 'read s')
+    app.goto(slow)
+    held('read')
+    app.goto(pics)
+    app.select('b-blue')
+    key('space')
+    app.wait('preview b-blue.bmp: picture 300x200$')
+    key('Escape')
+    # The readers that are stuck make room for others.
+    put(pics + '/c-later.png', png(64, 64, GREEN))
+    app.wait(r'thumbnail of c-later\.png', 8)
+    app.goto(slow)
+    key('space')
+    app.wait('ask preview')
+    time.sleep(0.5)
+    app.shot('preview-stuck')
+    key('Down')
+    key('Escape')
+    app.wait('preview closed')
+    app.proc.send_signal(signal.SIGTERM)
+    until('the window to close', lambda: subprocess.run(
+        ['xwininfo', '-id', str(app.window)], capture_output=True).returncode != 0, 3)
+    steer('hold')
+    assert app.proc.wait(10) == 0, app.lines()[-3000:]
+    passed('a drive that stalls under a thumbnail holds up neither the window, previews nor closing')
+
+{'items': items, 'drives': drives, 'many': many, 'previews': previews}[os.environ['FILES_TEST_PART']]()
 PY

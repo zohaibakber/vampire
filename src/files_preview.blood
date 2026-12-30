@@ -1,0 +1,217 @@
+namespace vampire
+
+// What a row's picture and the preview need from the disk, read by a few tasks away from the
+// window. Nothing here draws.
+
+/// Tasks reading pictures and previews. A dead drive holds one for good, so there are more than
+/// are ever put to work at once.
+const READERS: u64 = 6
+/// How much of a text file the preview shows.
+const TEXT_MOST: u64 = 65536
+/// Enough to tell a picture, and the size of any but a JPEG.
+priv const HEAD_BYTES: u64 = 64
+/// A folder with more than this is not counted to the end.
+priv const COUNT_MOST: u64 = 100000
+
+/// One thing for the readers: a row's picture, or what the preview shows.
+struct Want {
+    path: Vec<u8>
+    /// Size and time as listed, so that a changed file is read again.
+    size: u64
+    time: i64
+    /// The room for a picture, in pixels.
+    w: i32
+    h: i32
+    folder: bool = false
+    preview: bool = false
+}
+
+fn Want.key(w: Want) -> Vec<u8> {
+    let out = z(w.path)
+    out.push_bytes(bytes_of("${w.size} ${w.time} ${w.w} ${w.h} ${w.preview}"))
+    out
+}
+
+fn Want.dup(w: Want) -> Want {
+    Want { path: w.path.clone(), size: w.size, time: w.time, w: w.w, h: w.h, folder: w.folder, preview: w.preview }
+}
+
+enum Sight {
+    /// The surface belongs to whoever takes this.
+    Picture { surface: Surface }
+    /// `more`: the file goes on.
+    Text { lines: Vec<str>, more: bool }
+    /// `more`: the count stopped short.
+    Folder { items: u64, hidden: u64, more: bool }
+    /// Nothing to add to what the list knows. `why` is "" or says what stands in the way.
+    Nothing { why: str }
+}
+
+/// What a reader found.
+struct Seen {
+    want: Want
+    sight: Sight
+    /// The size of a picture in its own pixels.
+    pixels: Option<(u32, u32)> = .None
+}
+
+/// Up to `most` bytes from the start of a regular file, and what the file is. Nothing else is even
+/// opened: a pipe or a device could hold a reader for ever.
+fn read_regular(path: [u8], most: |u64| -> u64) -> std.Result<(Vec<u8>, Meta), str> needs { std.os.Libc, std.os.FdAtSys } {
+    let dir = match try std.os.DirFd.open_dir_bytes(parent_path(path)) {
+        .Ok(dir) => dir,
+        .Err(e) => return .Err(reason(e)),
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = leaf_name(path)
+    // Asked before opening, as opening a device already does something to it.
+    let m = match try stat_at(dir, name, NO_AUTOMOUNT) {
+        .Ok(m) => m,
+        .Err(e) => return .Err(reason(e)),
+    }
+    if m.kind != REGULAR { return .Err("it is not an ordinary file") }
+    let how = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let fd = match try dir.open_at_bytes(name, how, 0u32) {
+        .Ok(fd) => fd,
+        .Err(e) => return .Err(reason(e)),
+    }
+    defer shut(move fd)
+    // It may have been swapped for something else in between.
+    let .Ok(st) = try fd.fstat() else { return .Err("it cannot be read") }
+    if identity(st).kind != REGULAR { return .Err("it is not an ordinary file") }
+    // Files in /proc say they are empty, so the length only guides how much is asked for.
+    let wanted = most(m.size)
+    let out = Vec.with_capacity<u8>(std.num.min(wanted, m.size))
+    let buf = Vec.filled<u8>(65536, 0u8)
+    while out.len() < wanted {
+        let room = std.num.min(buf.len(), wanted - out.len())
+        let got = match try fd.pread(mut buf.slice_mut(0, room), out.len()) {
+            .Ok(n) => n,
+            .Err(e) => return .Err(reason(e)),
+        }
+        if got == 0 { break }
+        out.push_bytes(buf.view_of()[0..got])
+    }
+    .Ok((out, m))
+}
+
+/// The picture in a file whose start is `head`, if it is one, and whether it could be decoded.
+/// The rest is read only if the start does not promise too much.
+priv fn decode_file(want: Want, head: [u8], length: u64) -> Option<(Frame, Option<Surface>)> needs { Pictures, std.os.Libc, std.os.FdAtSys } {
+    let early = measure(head)
+    if early is .None && !is_jpeg(head) { return .None }
+    if early is .Some(f) {
+        if !f.decodable(length) { return .Some((f, .None)) }
+        if length <= head.len() { return .Some((f, shrunk(head, want.w, want.h))) }
+    }
+    let .Ok(whole) = read_regular(want.path, { _ => PICTURE_MOST }) else { return .None }
+    let .Some(f) = measure(whole.0) else { return .None }
+    .Some((f, shrunk(whole.0, want.w, want.h)))
+}
+
+/// Another program's thumbnail of the file, shrunk to the room there is.
+priv fn borrowed(want: Want, cache: [u8], time: i64, sizes: [str]) -> Option<Surface>
+    needs { Pictures, std.os.Libc, std.os.FdAtSys }
+{
+    let .Some(data) = cached_thumb(cache, want.path, time, sizes) else { return .None }
+    shrunk(data, want.w, want.h)
+}
+
+priv fn row_sight(want: Want, cache: [u8]) -> Sight needs { Pictures, std.os.Libc, std.os.FdAtSys } {
+    let .Ok(read) = read_regular(want.path, { _ => HEAD_BYTES }) else { return .Nothing { why: "" } }
+    if borrowed(want, cache, read.1.sec, ["normal", "large"]) is .Some(surface) { return .Picture { surface } }
+    if decode_file(want, read.0, read.1.size) is .Some(found) && found.1 is .Some(surface) { return .Picture { surface } }
+    .Nothing { why: "" }
+}
+
+/// The lines of the start of a text file, ready to draw, or .None when it is not text.
+/// `more`: the file goes on, so the last character may be cut in two.
+fn text_lines(data: [u8], more: bool) -> Option<Vec<str>> {
+    let end = data.len()
+    if more {
+        while end > 0 && data.len() - end < 3 && data[end - 1] & 0xC0 == 0x80 { end -= 1 }
+        if end > 0 && data[end - 1] >= 0xC0 { end -= 1 }
+    }
+    for i in 0..end { if data[i] == 0 { return .None } }
+    let .Ok(_) = try std.text.from_utf8_slice(data[0..end]) else { return .None }
+    let lines: Vec<str> = []
+    // A mark at the start that says UTF-8 is not part of the text.
+    let at = if end >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3u64 } else { 0u64 }
+    let line: Vec<u8> = []
+    let column = 0u64
+    while at < end {
+        let b = data[at]
+        at += 1
+        if b == '\n' {
+            lines.push(readable(line))
+            line.clear()
+            column = 0
+        } else if b == '\t' {
+            loop {
+                line.push(' ')
+                column += 1
+                if column % 4 == 0 { break }
+            }
+        } else if !(b == '\r' && (at == end || data[at] == '\n')) {
+            line.push(b)
+            if b & 0xC0 != 0x80 { column += 1 }
+        }
+    }
+    if !line.is_empty() { lines.push(readable(line)) }
+    .Some(lines)
+}
+
+priv fn count_folder(path: [u8]) -> Sight needs { std.os.Libc, std.os.FdAtSys } {
+    let dir = match try std.os.DirFd.open_dir_bytes(path) {
+        .Ok(dir) => dir,
+        .Err(e) => return .Nothing { why: "Cannot be opened: ${reason(e)}." },
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let items = 0u64
+    let hidden = 0u64
+    let counted = try each_name(dir, { name =>
+        if name[0] == '.' { hidden += 1 } else { items += 1 }
+        items + hidden < COUNT_MOST
+    })
+    if counted is .Err(e) { return .Nothing { why: "Cannot be read: ${reason(e)}." } }
+    .Folder { items, hidden, more: items + hidden >= COUNT_MOST }
+}
+
+/// What the preview shows of one file or folder.
+priv fn look_into(want: Want, cache: [u8]) -> Seen needs { Pictures, std.os.Libc, std.os.FdAtSys } {
+    if want.folder { return Seen { want: want.dup(), sight: count_folder(want.path) } }
+    let read = match read_regular(want.path, { _ => TEXT_MOST }) {
+        .Ok(read) => read,
+        .Err(why) => return Seen { want: want.dup(), sight: .Nothing { why: "Not shown: $why." } },
+    }
+    let head = read.0.view_of()
+    let length = read.1.size
+    let sizes: [str] = ["xx-large", "x-large", "large", "normal"]
+    let image = kind_of(leaf_name(want.path), 0) == .Image
+    if decode_file(want, head, length) is .Some(found) {
+        let pixels = (found.0.w, found.0.h)
+        if found.1 is .Some(surface) { return Seen { want: want.dup(), sight: .Picture { surface }, pixels: .Some(pixels) } }
+        // Another program may have managed what is beyond us.
+        if borrowed(want, cache, read.1.sec, sizes) is .Some(surface) { return Seen { want: want.dup(), sight: .Picture { surface }, pixels: .Some(pixels) } }
+        let why = if found.0.decodable(length) { "This picture is damaged." } else { "Too large to show." }
+        return Seen { want: want.dup(), sight: .Nothing { why }, pixels: .Some(pixels) }
+    }
+    if image && borrowed(want, cache, read.1.sec, sizes) is .Some(surface) { return Seen { want: want.dup(), sight: .Picture { surface } } }
+    let more = length > head.len() || head.len() == TEXT_MOST
+    if text_lines(head, more) is .Some(lines) && !lines.is_empty() {
+        return Seen { want: want.dup(), sight: .Text { lines: lines.clone(), more } }
+    }
+    let why = if head.is_empty() { "This file is empty." } else if image { "Vampire cannot read this picture." } else { "" }
+    Seen { want: want.dup(), sight: .Nothing { why } }
+}
+
+/// Answers what the window wants until the channel closes.
+fn peek(wants: std.sync.Channel<Want>, seen: std.sync.Channel<Seen>, cache: [u8])
+    needs { Pictures, std.os.Libc, std.os.FdAtSys }
+{
+    loop {
+        let .Ok(want) = try wants.recv() else { break }
+        let found = if want.preview { look_into(want, cache) } else { Seen { want: want.dup(), sight: row_sight(want, cache) } }
+        let _ = seen.try_send(move found)
+    }
+}

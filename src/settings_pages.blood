@@ -299,7 +299,7 @@ priv fn SettingsApp.draw_colors(mut app: SettingsApp, mut u: Ui, mut c: Column) 
     c.gap(10)
 }
 
-priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs } {
     let at = TomlKey { section: "theme", key: "wallpaper" }
     app.setting_row(mut u, mut c, "Wallpaper", at, 1220)
     if c.row(42) is .Some(r) {
@@ -317,7 +317,7 @@ priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Colum
         }
     }
     if app.thumbs.is_empty() {
-        if c.row(30) is .Some(r) { u.text(r, u.theme().muted, "No PNG or BMP images found in Pictures or /usr/share/backgrounds.") }
+        if c.row(30) is .Some(r) { u.text(r, u.theme().muted, "No pictures found in Pictures or /usr/share/backgrounds.") }
         return
     }
     let cols = std.num.max(2, std.num.min(4, c.w / 140))
@@ -334,7 +334,7 @@ priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Colum
                 if !loaded_one {
                     app.thumbs[i].tried = true
                     loaded_one = true
-                    if Host.picture_preview("${app.thumbs[i].path}\0", 512) is .Some(surf) {
+                    if open_picture(app.thumbs[i].path, 512, 512) is .Some(surf) {
                         app.thumbs[i].tex = Host.texture(u.s.canvas.r, surf)
                         Host.free_picture(surf)
                     }
@@ -366,7 +366,7 @@ priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Colum
     if more { u.wake = 16 }
 }
 
-fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs } {
     if app.fonts.is_empty() { app.fonts = parse_font_families(Host.font_families().to_str() ?? "") }
     app.draw_presets(mut u, mut c)
     app.draw_colors(mut u, mut c)

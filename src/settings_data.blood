@@ -443,6 +443,8 @@ fn parse_drm_uevent(text: str) -> str {
 
 struct Thumb { path: str, name: str, tex: Option<Texture> = .None, tried: bool = false }
 
+priv const PICTURE_ENDS: [str; 5] = [".jpg", ".jpeg", ".png", ".webp", ".bmp"]
+
 priv fn scan_pictures_dir(dir: str, depth: i32, mut out: Vec<Thumb>, mut seen: Set<str>) needs { std.sys.Fs } {
     if depth < 0 || out.len() >= 80 { return }
     for e in (std.sys.Fs.list(dir) ?? Vec.new()) {
@@ -451,7 +453,7 @@ priv fn scan_pictures_dir(dir: str, depth: i32, mut out: Vec<Thumb>, mut seen: S
         let full = std.path.join(dir, e.name)
         let lo = std.text.lower(e.name)
         if e.kind == .Dir { scan_pictures_dir(full, depth - 1, mut out, mut seen) }
-        else if (lo.ends_with(".png") || lo.ends_with(".bmp")) && seen.insert(full.clone()) {
+        else if PICTURE_ENDS.find_index({ e => lo.ends_with(e) }) is .Some(_) && seen.insert(full.clone()) {
             out.push(Thumb { path: full, name: e.name.clone() })
         }
     }

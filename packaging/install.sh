@@ -37,7 +37,7 @@ fi
 [[ -x $pkg/../vampire ]] || die 'no ./vampire binary; run `make build` first'
 missing=()
 for dep in sdl3 sdl3_ttf wayland libxkbcommon libinput systemd-libs pam fontconfig libdrm mesa \
-           dbus noto-fonts greetd; do
+           libjpeg-turbo libwebp libpulse libxcb dbus noto-fonts greetd; do
     pacman -Qq "$dep" >/dev/null 2>&1 || missing+=("$dep")
 done
 ((${#missing[@]} == 0)) || die "install these first: pacman -S --needed ${missing[*]}"

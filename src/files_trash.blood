@@ -40,12 +40,15 @@ priv fn info_name(name: [u8]) -> Vec<u8> {
     out
 }
 
-fn percent_encode(path: [u8]) -> str {
+fn percent_encode(path: [u8]) -> str { percent_encode_keeping(path, "") }
+
+/// Escapes all but letters, digits, "/-_.~" and the bytes in `keep`.
+fn percent_encode_keeping(path: [u8], keep: [u8]) -> str {
     let out = ""
     let digits = "0123456789ABCDEF"
     for b in path {
         if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' {
+            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' || std.bytes.find_byte(keep, 0, keep.len(), b) < keep.len() {
             out.push_byte(b & 127)
         } else {
             out.push("%")

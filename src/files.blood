@@ -4,7 +4,7 @@ namespace vampire
 // reading them, renaming and creating happen in files_names.blood on other tasks, and copies, moves
 // and deletions in files_ops.blood on one more. So a dead network folder never freezes it.
 
-priv const LIST: u64 = 1
+const LIST: u64 = 1
 priv const SIDE: u64 = 2
 priv const BACK: u64 = 3
 priv const FORWARD: u64 = 4
@@ -27,16 +27,16 @@ priv const MENU: u64 = 20
 priv const SIDE_SCROLL: u64 = 21
 priv const FAIL_SCROLL: u64 = 22
 
-priv const ROW: i32 = 32
-priv const TOP: i32 = 48
-priv const HEAD: i32 = 30
-priv const STATUS: i32 = 34
+const ROW: i32 = 32
+const TOP: i32 = 48
+const HEAD: i32 = 30
+const STATUS: i32 = 34
 /// How often, at most, the folder is checked for changes made by others.
 priv const CHECK_MS: u64 = 2000
 /// Opening more files than this at once is more likely a slip than a wish.
 priv const OPEN_MOST: u64 = 12
 /// A folder that takes longer than this to read is said to be opening.
-priv const LATE_MS: u64 = 150
+const LATE_MS: u64 = 150
 /// Tasks reading folders. A dead drive holds one for good, so there are several.
 priv const LISTERS: u64 = 6
 
@@ -76,6 +76,7 @@ enum Dialog {
     Failures
     /// `ticket` is the background count that fills in the size, or 0.
     Properties { lines: Vec<(str, str)>, ticket: u64 }
+    Preview
 }
 
 struct Files {
@@ -122,6 +123,7 @@ struct Files {
     side: u64 = 0
     side_at: i32 = 0
     hand: Hand = Hand {}
+    peek: Peek = Peek {}
     /// The mount points, to tell a move to another drive from one on the same.
     mounts: Vec<Vec<u8>> = []
     message: str = ""
@@ -168,7 +170,7 @@ fn Files.note(f: Files, line: str) needs { std.sys.Stdio } {
 }
 
 fn files(args: Vec<std.bytes.Bytes>) -> u8
-    needs { Host, Dnd, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Dnd, Jobs, Posix, Pictures, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let home = bytes_of(std.sys.Env.var_non_empty("HOME") ?? "/")
     let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
@@ -195,6 +197,8 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
     if terminal.is_empty() {
         terminal = find_terminal()
     }
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? ""
+    let thumbs = join_path(if cache.starts_with("/") { bytes_of(cache) } else { join_path(home, ".cache") }, "thumbnails")
     let f = Files {
         home: home.clone()
         data: if data.starts_with("/") { bytes_of(data) } else { join_path(join_path(home, ".local"), "share") }
@@ -222,6 +226,8 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
     let asks = std.sync.Channel<Ask>.new(0)
     let told = std.sync.Channel<Told>.new(0)
     let tally = Tally.new()
+    let wants = std.sync.Channel<Want>.new(0)
+    let seen = std.sync.Channel<Seen>.new(0)
     scope {
         let worker = fork {
             loop {
@@ -232,50 +238,78 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
         let counter = fork { tally.serve() }
         let listers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         for _ in 0..LISTERS { listers.push(fork { serve(asks, told) }) }
-        browse(mut u, mut f, wire, jobs, tally, asks, told)
+        let readers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..READERS { readers.push(fork { peek(wants, seen, thumbs) }) }
+        browse(mut u, mut f, wire, jobs, tally, asks, told, wants, seen)
         // Closing the window cancels what is running and waits for it to tidy up.
         wire.stop.store(std.u64.MAX, .Relaxed)
         tally.wanted.store(std.u64.MAX, .Relaxed)
         std.sync.Channel.close(wire.answers)
         std.sync.Channel.close(jobs)
+        std.sync.Channel.close(wants)
         Dnd.stop()
-        u.close()
+        // SDL cannot be shut down under a reader that is decoding, so then only the window goes.
+        if f.peek.busy.is_empty() {
+            f.peek.free()
+            u.close()
+        } else {
+            Host.destroy_window(u.win)
+        }
         std.tasks.Task.join_ok(move worker)
         // A reader may be stuck on a dead drive, which only ending the process gets it out of.
         std.os.exit(0)
         // Never reached; tasks have to be accounted for.
         std.tasks.Task.join_ok(move counter)
         for lister in move listers { std.tasks.Task.join_ok(move lister) }
+        for reader in move readers { std.tasks.Task.join_ok(move reader) }
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move told)
+    std.sync.Channel.release(move wants)
+    std.sync.Channel.release(move seen)
     wire.release()
     tally.release()
     0
 }
 
 priv fn browse(mut u: Ui, mut f: Files, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally,
-    asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>)
+    asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, wants: std.sync.Channel<Want>, seen: std.sync.Channel<Seen>)
     needs { Host, Dnd, Jobs, Posix, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     while u.next() {
-        let had = f.dialog is .None
+        // A preview makes way for a question, so it counts as none.
+        let had = f.dialog is .None || f.dialog is .Preview
         let changed = f.poll(mut u, wire, tally, told)
+        if f.glimpse(u, seen) { changed = true }
         let draw = u.kind != 0 || f.redraw || changed
         f.redraw = u.kind != 0
         if draw {
             let began = if f.trace { std.perf.now_ns() } else { 0u64 }
             // A question that has only just appeared must not take the key or click already on its way.
-            let fresh = had && !(f.dialog is .None) && u.kind != 0
+            let fresh = had && !(f.dialog is .None || f.dialog is .Preview) && u.kind != 0
             f.frame(mut u, wire, jobs, tally, fresh)
             u.end()
             // Only these passes reach the screen; the others are redrawn at once by the next.
             if f.trace && (u.kind == 0 || u.kind == MOTION) { f.note("frame ${(std.perf.now_ns() - began) / 1000} us, ${f.shown.len()} rows") }
         }
         while (try f.outbox.pop()) is .Ok(ask) { let _ = asks.try_send(move ask) }
+        f.peek.send(wants)
         u.wake = f.nap(tally)
     }
+}
+
+/// Takes in what the readers of pictures and previews found. True when something on screen changed.
+priv fn Files.glimpse(mut f: Files, u: Ui, seen: std.sync.Channel<Seen>) -> bool needs { Host, std.sys.Stdio } {
+    let changed = false
+    loop {
+        let .Ok(found) = seen.try_recv() else { break }
+        let line = f.peek.take(u.s.canvas.r, move found)
+        if !line.is_empty() { f.note(line) }
+        changed = true
+    }
+    // A preview that is slow to come says so.
+    f.peek.late() || changed
 }
 
 /// How long to sleep without input. Nothing is polled faster than it can change.
@@ -289,6 +323,10 @@ priv fn Files.usual_nap(f: Files, tally: Tally) -> i32 needs { Host } {
     // An answer usually takes a moment. A dead drive takes for ever and need not be watched closely.
     if f.pending is .Some(_) || f.places_due || f.naming != 0 || (!f.checking.is_empty() && age < LATE_MS) {
         return if age < LATE_MS { 8 } else if age < 2000 { 50 } else { 250 }
+    }
+    if !f.peek.busy.is_empty() {
+        let reading = Host.ticks() - f.peek.asked
+        return if reading < LATE_MS { 8 } else if reading < 2000 { 50 } else { 250 }
     }
     if f.finished < f.sent || f.counting(tally) { 100 }
     else if f.active { CHECK_MS.to_i32() }
@@ -333,7 +371,7 @@ priv fn Files.poll(mut f: Files, mut u: Ui, wire: Wire, tally: Tally, told: std.
     }
     if ended {
         f.reload_selecting(std.mem.replace(mut f.made, []))
-        if !f.failures.is_empty() && f.dialog is .None {
+        if !f.failures.is_empty() && (f.dialog is .None || f.dialog is .Preview) {
             f.dialog = .Failures
             f.fail_at = 0
             u.focus = YES
@@ -448,7 +486,7 @@ fn Files.key_of(f: Files, i: u64) -> Vec<u8> {
     if f.spot.trash { f.trashed[i].path() } else { f.entries[i].name.clone() }
 }
 
-priv fn Files.path_of(f: Files, i: u64) -> Vec<u8> {
+fn Files.path_of(f: Files, i: u64) -> Vec<u8> {
     if f.spot.trash { f.trashed[i].path() } else { join_path(f.spot.path, f.entries[i].name) }
 }
 
@@ -939,7 +977,7 @@ priv fn permissions(mode: u32) -> str {
     out
 }
 
-priv fn kind_word(kind: Kind) -> str {
+fn kind_word(kind: Kind) -> str {
     match kind {
         .Folder => "Folder",
         .Image => "Image",
@@ -1064,11 +1102,12 @@ priv fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bo
 
 // ---- a pass over the window ----
 
-priv fn side_width(w: i32) -> i32 { if w < 640 { 130 } else { 176 } }
+fn side_width(w: i32) -> i32 { if w < 640 { 130 } else { 176 } }
 
 priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally, fresh: bool)
     needs { Host, Dnd, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
 {
+    f.peek.begin(f.dialog is .Preview)
     f.drag_pointer(mut u)
     let asking = !(f.dialog is .None)
     u.blocked = asking
@@ -1161,6 +1200,8 @@ priv fn Files.keys(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: 
             if f.picked == 0 && f.cursor < f.shown.len() { f.only(f.cursor) }
             f.open()
         },
+        // With a filter typed, a space is part of it.
+        KEY_SPACE if listing && f.filter.is_empty() => f.open_preview(u),
         KEY_ARROW_UP => if listing && f.cursor > 0 { f.move_cursor(f.cursor - 1, shift, false, u) } else if listing { f.move_cursor(0, shift, false, u) },
         // With nothing selected yet, the first press selects where the cursor already is.
         KEY_ARROW_DOWN => if listing { f.move_cursor(if f.picked == 0 { f.cursor } else { f.cursor + 1 }, shift, false, u) },
@@ -1211,7 +1252,7 @@ priv fn Files.move_cursor(mut f: Files, to: u64, extend: bool, apart: bool, u: U
     f.reveal(u.h - TOP - HEAD - STATUS)
 }
 
-priv fn Files.reveal(mut f: Files, tall: i32) {
+fn Files.reveal(mut f: Files, tall: i32) {
     let top = f.cursor.to_i32() * ROW
     if top < f.at { f.at = top }
     if top + ROW > f.at + tall { f.at = std.num.max(0, top + ROW - tall) }
@@ -1375,57 +1416,82 @@ priv fn Files.heading(mut f: Files, mut u: Ui, id: u64, r: Rect, label: str, col
     }
 }
 
+/// Where a drawing goes and how many times as large as in the list.
+@derive(Copy)
+priv struct Pen { x: i32, y: i32, times: i32 }
+
+priv fn Pen.dot(p: Pen, u: Ui, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } {
+    u.dot(p.x + x * p.times, p.y + y * p.times, w * p.times, h * p.times, rgb)
+}
+
+/// An entry's icon at another size.
+fn kind_icon(u: Ui, x: i32, y: i32, kind: Kind, link: bool, times: i32) needs { Host } { kind_mark(u, x, y, kind, link, false, times) }
+
 /// A small drawing for each kind of entry, in the theme's colours.
-priv fn kind_mark(u: Ui, x: i32, y: i32, kind: Kind, link: bool, faded: bool) needs { Host } {
+priv fn kind_mark(u: Ui, x: i32, y: i32, kind: Kind, link: bool, faded: bool, times: i32) needs { Host } {
     let t = u.theme()
+    let p = Pen { x, y, times }
     let ink = if faded { t.line } else { t.muted }
     let strong = if faded { t.line } else { t.accent }
     if kind == .Folder {
-        u.dot(x, y + 2, 8, 3, strong)
-        u.dot(x, y + 4, 18, 12, strong)
-        u.dot(x + 1, y + 7, 16, 1, t.background)
+        p.dot(u, 0, 2, 8, 3, strong)
+        p.dot(u, 0, 4, 18, 12, strong)
+        p.dot(u, 1, 7, 16, 1, t.background)
     } else if kind == .Program {
-        u.dot(x, y + 2, 18, 14, ink)
-        u.dot(x + 1, y + 5, 16, 10, t.background)
+        p.dot(u, 0, 2, 18, 14, ink)
+        p.dot(u, 1, 5, 16, 10, t.background)
         for i in 0..3i32 {
-            u.dot(x + 3 + i * 2, y + 7 + i * 2, 2, 2, strong)
-            u.dot(x + 5 - i * 2 + 2, y + 9 + i * 2, 2, 2, strong)
+            p.dot(u, 3 + i * 2, 7 + i * 2, 2, 2, strong)
+            p.dot(u, 5 - i * 2 + 2, 9 + i * 2, 2, 2, strong)
         }
-        u.dot(x + 10, y + 12, 5, 2, strong)
+        p.dot(u, 10, 12, 5, 2, strong)
     } else {
         // A page, with what is on it.
-        u.dot(x + 2, y, 14, 18, ink)
-        u.dot(x + 3, y + 1, 12, 16, t.background)
+        p.dot(u, 2, 0, 14, 18, ink)
+        p.dot(u, 3, 1, 12, 16, t.background)
         match kind {
             .Image => {
-                u.dot(x + 5, y + 4, 3, 3, strong)
-                for i in 0..5i32 { u.dot(x + 8 - i, y + 10 + i, 2 * i + 1, 1, strong) }
-                for i in 0..3i32 { u.dot(x + 12 - i, y + 12 + i, 2 * i + 1, 1, strong) }
+                p.dot(u, 5, 4, 3, 3, strong)
+                for i in 0..5i32 { p.dot(u, 8 - i, 10 + i, 2 * i + 1, 1, strong) }
+                for i in 0..3i32 { p.dot(u, 12 - i, 12 + i, 2 * i + 1, 1, strong) }
             },
-            .Video => for i in 0..5i32 { u.dot(x + 6 + i, y + 5 + i, 1, 9 - 2 * i, strong) },
+            .Video => for i in 0..5i32 { p.dot(u, 6 + i, 5 + i, 1, 9 - 2 * i, strong) },
             .Audio => {
-                u.dot(x + 10, y + 4, 2, 9, strong)
-                u.dot(x + 6, y + 11, 6, 4, strong)
-                u.dot(x + 12, y + 4, 2, 3, strong)
+                p.dot(u, 10, 4, 2, 9, strong)
+                p.dot(u, 6, 11, 6, 4, strong)
+                p.dot(u, 12, 4, 2, 3, strong)
             },
-            .Text => for i in 0..4i32 { u.dot(x + 5, y + 4 + i * 3, if i == 3 { 5 } else { 8 }, 1, ink) },
-            .Archive => for i in 0..6i32 { u.dot(x + 7 + 2 * (i % 2), y + 2 + i * 2, 2, 2, strong) },
+            .Text => for i in 0..4i32 { p.dot(u, 5, 4 + i * 3, if i == 3 { 5 } else { 8 }, 1, ink) },
+            .Archive => for i in 0..6i32 { p.dot(u, 7 + 2 * (i % 2), 2 + i * 2, 2, 2, strong) },
             _ => {
-                u.dot(x + 11, y, 5, 5, t.background)
-                u.dot(x + 11, y + 4, 5, 1, ink)
-                u.dot(x + 11, y, 1, 5, ink)
-                for i in 0..4i32 { u.dot(x + 12 + i, y + 1 + i, 1, 1, ink) }
+                p.dot(u, 11, 0, 5, 5, t.background)
+                p.dot(u, 11, 4, 5, 1, ink)
+                p.dot(u, 11, 0, 1, 5, ink)
+                for i in 0..4i32 { p.dot(u, 12 + i, 1 + i, 1, 1, ink) }
             },
         }
     }
-    if link {
-        u.dot(x - 1, y + 10, 9, 9, t.background)
-        u.dot(x, y + 11, 7, 7, t.text)
-        u.dot(x + 1, y + 12, 5, 5, t.background)
-        u.dot(x + 3, y + 13, 3, 1, t.text)
-        u.dot(x + 5, y + 13, 1, 3, t.text)
-        for i in 0..3i32 { u.dot(x + 2 + i, y + 16 - i, 1, 1, t.text) }
-    }
+    if link { link_mark(u, x, y, times) }
+}
+
+priv fn link_mark(u: Ui, x: i32, y: i32, times: i32) needs { Host } {
+    let t = u.theme()
+    let p = Pen { x, y, times }
+    p.dot(u, -1, 10, 9, 9, t.background)
+    p.dot(u, 0, 11, 7, 7, t.text)
+    p.dot(u, 1, 12, 5, 5, t.background)
+    p.dot(u, 3, 13, 3, 1, t.text)
+    p.dot(u, 5, 13, 1, 3, t.text)
+    for i in 0..3i32 { p.dot(u, 2 + i, 16 - i, 1, 1, t.text) }
+}
+
+/// Draws the picture in the row of entry `i` in place of its icon, if there is one.
+priv fn Files.row_picture(mut f: Files, u: Ui, r: Rect, i: u64) -> bool needs { Host } {
+    if f.entries[i].kind != .Image || f.entries[i].cut { return false }
+    let at = Rect { x: r.x + 4, y: r.y + 3, w: 26, h: 26 }
+    let room = u.screen(at)
+    let want = Want { path: f.path_of(i), size: f.entries[i].size, time: f.entries[i].time, w: room.w, h: room.h }
+    f.peek.row(u, at, move want)
 }
 
 priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally, list: Rect)
@@ -1471,7 +1537,8 @@ priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, ta
         if focused && k == f.cursor { u.outline(inset(r, 1), if f.entries[i].chosen { t.accent } else { t.line }) }
         let faded = f.entries[i].cut
         let dim = faded || f.entries[i].name.view_of()[0] == '.'
-        kind_mark(u, r.x + 8, r.y + 7, f.entries[i].kind, f.entries[i].link, faded)
+        if !f.row_picture(u, r, i) { kind_mark(u, r.x + 8, r.y + 7, f.entries[i].kind, f.entries[i].link, faded, 1) }
+        else if f.entries[i].link { link_mark(u, r.x + 8, r.y + 7, 1) }
         u.text(Rect { x: r.x + 34, w: name_w - 42, ..r }, if dim { t.muted } else { t.text }, f.entries[i].label)
         if f.entries[i].kind != .Folder {
             u.text_right(Rect { x: list.x + name_w + 8, w: size_w - 16, ..r }, t.muted, size_text(f.entries[i].size))
@@ -1566,7 +1633,7 @@ priv fn split_shown(path: str) -> (str, str) {
 }
 
 priv fn Files.draw_dialog(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally)
-    needs { Host }
+    needs { Host, Posix, std.sys.Stdio }
 {
     u.blocked = false
     let escape = u.kind == KEY_DOWN && u.key == KEY_ESCAPE
@@ -1584,6 +1651,7 @@ priv fn Files.draw_dialog(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Ch
         .Conflict { name, merge, replace } => f.conflict_dialog(mut u, wire, name, merge, replace, escape),
         .Failures => f.failures_dialog(mut u, escape),
         .Properties { lines, ticket } => properties_dialog(mut u, tally, lines, ticket, escape),
+        .Preview => f.preview_dialog(mut u, escape),
     }
     if open && f.dialog is .None { f.dialog = dialog }
     if !open {

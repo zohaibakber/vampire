@@ -1,5 +1,8 @@
 namespace vampire
 
+/// The longest side of a wallpaper, which every graphics card can hold.
+priv const WALLPAPER_MOST: i32 = 8192
+
 /// How things look: the colours, fonts and wallpaper that the settings name.
 struct Look {
     normal: i32 = 14
@@ -13,7 +16,7 @@ struct Look {
 }
 
 /// Fonts and pictures that the configuration names. Keeps the old ones when new ones fail.
-fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host } {
+fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
         let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return false }
@@ -30,7 +33,7 @@ fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host } {
     if cfg.wallpaper == s.wallpaper { return true }
     let next: Option<Texture> = .None
     if cfg.wallpaper != "none" && cfg.wallpaper != "night" {
-        let .Some(picture) = Host.load_picture("${cfg.wallpaper}\0") else { return false }
+        let .Some(picture) = open_picture(cfg.wallpaper, WALLPAPER_MOST, WALLPAPER_MOST) else { return false }
         defer Host.free_picture(picture)
         next = Host.texture(s.canvas.r, picture)
         if next is .None { return false }

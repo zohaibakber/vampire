@@ -1,6 +1,6 @@
 namespace vampire
 
-// What Host.wait reports. Native code uses the same numbers.
+// What Host.wait reports. native/events.h has the same table, and a test compares the two.
 const QUIT: i32 = 1
 const EXPOSED: i32 = 2
 const KEY_DOWN: i32 = 3
@@ -18,6 +18,7 @@ const WOKE: i32 = 14
 const LOCK_ASKED: i32 = 15
 /// A display came, went or changed size.
 const DISPLAYS: i32 = 16
+const SOUND_NEWS: i32 = 17
 const SHOT_SAVED: i32 = 20
 const TOUCH_DOWN: i32 = 21
 const TOUCH_UP: i32 = 22
@@ -125,26 +126,36 @@ fn Loop.run(mut l: Loop) -> u8
 /// Light what is plugged in, lay it out and tell clients.
 priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
     Outputs.scan()
-    let found = lay_out(plugged(), l.d.cfg.displays, Outputs.lid_closed())
+    let outputs = plugged()
+    let found = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
     // With nothing to show, keep the desktop as it was for whatever comes back.
     if found.is_empty() { return }
     // Whatever was under way was laid out for the displays there were.
     if l.serve && Wayland.dragging() { l.cancel_drag() }
     l.touch.cancel(l.serve)
     l.pointer.release()
+    for slot in 0..SCREENS {
+        if found.find_index({ s => s.slot == slot }) is .None { Outputs.disable(slot) }
+    }
+    // The others take the place of one that cannot be driven.
+    while found.find_index({ s => !Outputs.enable(s.slot, s.mode, s.x, s.y) }) is .Some(i) {
+        l.d.notice = "${found[i].name} could not be turned on."
+        let slot = found[i].slot
+        outputs.retain({ o => o.slot != slot })
+        let rest = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
+        if rest.is_empty() { break }
+        Outputs.disable(slot)
+        found = rest
+    }
     // What went first, so that its slot can be taken again.
     for old in l.d.screens {
         if found.find_index({ s => s.slot == old.slot && s.name == old.name }) is .Some(_) { continue }
         if l.serve { Wayland.screen_gone(old.slot) }
     }
-    for slot in 0..SCREENS {
-        if found.find_index({ s => s.slot == slot }) is .None { Outputs.disable(slot) }
-    }
     l.d.plug(found)
     let wide = 0i32
     let high = 0i32
     for s in l.d.screens {
-        if !Outputs.enable(s.slot, s.mode, s.x, s.y) { l.d.notice = "A display could not be turned on." }
         if l.serve { Wayland.screen(s.slot, s.x, s.y, s.w, s.h, s.mhz, s.mm_w, s.mm_h, s.name, s.about) }
         wide = std.num.max(wide, s.x + s.w)
         high = std.num.max(high, s.y + s.h)
@@ -174,7 +185,7 @@ priv fn Loop.locate(mut l: Loop, mut event: Event) needs { Outputs } {
         // A window's own coordinates may lie outside it while a button is held.
         l.at_x = l.d.screens[i].x + event.x
         l.at_y = l.d.screens[i].y + event.y
-        if l.d.cfg.scale() != 120 { Outputs.cursor(event.on, event.x, event.y) }
+        Outputs.cursor(event.on, event.x, event.y)
     }
     // A drag stays with the display it started on, a choice being made with the focused one.
     let screen = if l.pointer.grab is .Some(t) { t.screen }
@@ -234,12 +245,7 @@ priv fn Loop.sync_drag(mut l: Loop) needs { Wayland } {
         }
         l.negotiate_drag(true)
     } else if l.was_dragging {
-        l.was_dragging = false
-        l.pointer.buttons = 0
-        l.pointer.grab = .None
-        l.touch.clear()
-        l.pointer.route(l.d)
-        l.d.redraw()
+        l.dragged()
     }
 }
 
@@ -433,7 +439,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             l.services.notices.post(if Shots.ok() { "Screenshot copied and saved" } else { "The screenshot was not saved" }, what, Host.ticks())
             l.d.redraw_focused()
         },
-        SOUND_EVENT => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
+        SOUND_NEWS => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
         // Waking locks too, in case the warning before sleep came late.
         SLEEPING | WOKE | LOCK_ASKED => {
             l.lock()
@@ -517,6 +523,11 @@ priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
 
 priv fn Loop.cancel_drag(mut l: Loop) needs { Wayland } {
     Wayland.drag_cancel()
+    l.dragged()
+}
+
+/// The drag is over, so the pointer and the fingers are free again.
+priv fn Loop.dragged(mut l: Loop) needs { Wayland } {
     l.was_dragging = false
     l.pointer.buttons = 0
     l.pointer.grab = .None

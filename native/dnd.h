@@ -21,8 +21,6 @@ enum {
     DRAG_ENDED = 16,   // once: the drag this process started is over
 };
 
-#define DRAG_EVENT 30 // SDL user event: something in DragState changed
-
 // Wayland only; false leaves SDL's own drops in charge.
 bool drag_setup(SDL_Window *win);
 void drag_teardown(void);

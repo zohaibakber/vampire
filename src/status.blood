@@ -1,6 +1,5 @@
 namespace vampire
 
-const SOUND_EVENT: i32 = 17
 
 priv const SOUND_STATE: u32 = 1
 priv const SOUND_DEFAULT_SINK: u32 = 2
@@ -645,19 +644,19 @@ fn slider_percent(bar: Rect, x: i32) -> i32 {
 /// Draws the icon-free on-screen display: label, bar, percentage.
 fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
     let t = c.t
-    let pw = std.num.min(280, w - 40)
-    if pw < 140 || h < 120 { return }
-    let ph = 64
+    let pw = std.num.min(c.px(280), w - c.px(40))
+    if pw < c.px(140) || h < c.px(120) { return }
+    let ph = c.px(64)
     let px = (w - pw) / 2
-    let py = h - ph - 58
-    c.fill(px - 1, py - 1, pw + 2, ph + 2, t.tint(92))
+    let py = h - ph - c.px(58)
+    let edge = c.px(1)
+    let pad = c.px(18)
+    let ink = if osd.muted { t.muted } else { t.accent }
+    c.fill(px - edge, py - edge, pw + 2 * edge, ph + 2 * edge, t.tint(92))
     c.fill(px, py, pw, ph, t.surface)
-    c.label_in(px + 18, py + 12, pw - 90, t.text, osd.label)
-    c.label_right(px + pw - 18, py + 12, if osd.muted { t.muted } else { t.accent }, "${osd.percent}%")
-    let bx = px + 18
-    let by = py + 42
-    let bw = pw - 36
-    c.fill(bx, by, bw, 6, t.line)
-    let fill = bw * osd.percent / 100
-    c.fill(bx, by, fill, 6, if osd.muted { t.muted } else { t.accent })
+    c.label_in(px + pad, py + c.px(12), pw - c.px(90), t.text, osd.label)
+    c.label_right(px + pw - pad, py + c.px(12), ink, "${osd.percent}%")
+    let bar = Rect { x: px + pad, y: py + c.px(42), w: pw - 2 * pad, h: c.px(6) }
+    c.fill(bar.x, bar.y, bar.w, bar.h, t.line)
+    c.fill(bar.x, bar.y, bar.w * osd.percent / 100, bar.h, ink)
 }

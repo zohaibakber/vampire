@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dnd.h"
+#include "events.h"
 #include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
@@ -64,7 +65,7 @@ static struct {
 
 static void changed(void) {
     if (SDL_CompareAndSwapAtomicInt(&d.told, 0, 1))
-        SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = DRAG_EVENT}});
+        SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = EVENT_DRAGGED}});
 }
 
 // ---- the drag over the window ----

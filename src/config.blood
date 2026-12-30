@@ -510,6 +510,11 @@ fn find_program(names: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
     ""
 }
 
+/// What to open a terminal with when the settings name none, or "".
+fn find_terminal() -> str needs { std.sys.Fs, std.sys.Env } {
+    find_program(["xdg-terminal-exec", "foot", "kitty", "alacritty", "ghostty", "konsole", "xterm"])
+}
+
 /// Changes whenever the file is edited, replaced, created or removed.
 fn config_stamp(paths: Vec<str>) -> str needs { std.sys.Fs } {
     let stamp = ""

@@ -93,7 +93,7 @@ timeout 2 pactl set-source-mute src_a 0
 # Build a minimal Blood test harness around the real native/sound.c and src/status.blood.
 mkdir -p "$TMP/pkg/src" "$TMP/pkg/native"
 cp "$ROOT/src/rows.blood" "$ROOT/src/bus.blood" "$ROOT/src/status.blood" "$TMP/pkg/src/"
-cp "$ROOT/native/sound.c" "$ROOT/native/sound.h" "$TMP/pkg/native/"
+cp "$ROOT/native/sound.c" "$ROOT/native/sound.h" "$ROOT/native/events.h" "$TMP/pkg/native/"
 
 cat > "$TMP/pkg/src/stubs.blood" <<'EOF'
 namespace vampire
@@ -125,10 +125,12 @@ struct Canvas { t: Theme = Theme {} }
 fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) {}
 fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) {}
 fn Canvas.label_right(c: Canvas, x: i32, y: i32, rgb: u32, s: str) {}
+fn Canvas.px(c: Canvas, n: i32) -> i32 { n }
 service Host {}
 EOF
 
 cat > "$TMP/pkg/native/stubs.c" <<'EOF'
+#include "events.h"
 #include <SDL3/SDL.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -153,7 +155,7 @@ uint64_t test_now_us(void) {
 bool test_wait_event(int ms) {
     SDL_Event e;
     while (SDL_WaitEventTimeout(&e, ms)) {
-        if (e.type == SDL_EVENT_USER && e.user.code == 17) return true;
+        if (e.type == SDL_EVENT_USER && e.user.code == EVENT_SOUND) return true;
         ms = 0;
     }
     return false;

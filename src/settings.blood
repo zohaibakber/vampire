@@ -357,7 +357,7 @@ fn settings_app(args: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Env, std
         page: start_page
         catalog: setting_catalog()
         thumbs: discover_wallpapers()
-        detected_terminal: find_program(["xdg-terminal-exec", "foot", "kitty", "alacritty", "ghostty", "konsole", "xterm"])
+        detected_terminal: find_terminal()
     }
     app.reload()
 

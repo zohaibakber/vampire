@@ -328,10 +328,12 @@ fn extract_user_keys(doc: toml.Value) -> Vec<UserKeyEntry> {
 }
 
 fn chords_for_command(cfg: Config, cmd: str) -> Vec<str> {
+    let wanted: Option<Action> = if cmd.starts_with("run ") {
+        cfg.commands.find_index({ known => cmd[4..] == known }).map({ move slot => Action.Run { slot } })
+    } else { parse_action(cmd) }
     let out: Vec<str> = []
-    for b in cfg.binds {
-        if b.action != .Ignore && action_to_command(cfg, b.action) == cmd { out.push(b.chord.clone()) }
-    }
+    let .Some(action) = wanted else { return out }
+    for b in cfg.binds { if b.action == action { out.push(b.chord.clone()) } }
     out
 }
 

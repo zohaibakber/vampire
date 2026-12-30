@@ -80,6 +80,17 @@ SDL_Surface *picture_open(const char *path, size_t len) {
     return len && !path[len - 1] ? SDL_LoadSurface(path) : NULL;
 }
 
+// The same picture with neither side longer than `side`.
+SDL_Surface *picture_preview(const char *path, size_t len, int side) {
+    SDL_Surface *full = picture_open(path, len);
+    int longest = full ? SDL_max(full->w, full->h) : 0;
+    if (longest <= side) return full;
+    SDL_Surface *small = SDL_ScaleSurface(full, SDL_max(full->w * (Sint64)side / longest, 1),
+                                          SDL_max(full->h * (Sint64)side / longest, 1), SDL_SCALEMODE_LINEAR);
+    SDL_DestroySurface(full);
+    return small;
+}
+
 static char *family_list;
 
 // Scalable font family names, one per line. Queried once from fontconfig.

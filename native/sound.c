@@ -1,13 +1,13 @@
-// Thin async libpulse adapter. Events cross to the host thread via SDL user event 17.
+// Thin async libpulse adapter. Events cross to the host thread as EVENT_SOUND.
 // No policy here: Blood converts volume, filters monitors, and times reconnects.
 #define _POSIX_C_SOURCE 200809L
 #include "sound.h"
+#include "events.h"
 #include <SDL3/SDL.h>
 #include <pulse/pulseaudio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define EVENT_KIND 17
 #define QUEUE_MAX 128
 #define NAME_MAX 255
 
@@ -94,7 +94,7 @@ static void push_ev(uint32_t kind, uint32_t index, uint32_t raw, uint32_t extra,
     snd.last = &e->next;
     bool first = !snd.count++;
     SDL_UnlockMutex(snd.mu);
-    if (first) SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = EVENT_KIND}});
+    if (first) SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = EVENT_SOUND}});
 }
 
 static void on_server(pa_context *c, const pa_server_info *info, void *data) {

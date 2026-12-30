@@ -640,10 +640,7 @@ void clipboard_drag_drop(void) {
     }
     bool accept = false;
     if (drag.focus && drag.device && drag.offer) {
-        if (wl_resource_get_version(drag.offer->resource) >= 3)
-            accept = drag.offer->accepted && drag.offer->action != WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
-        else
-            accept = drag.offer->action != WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+        accept = drag.offer->accepted && drag.offer->action != WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     }
     if (accept) {
         DragOffer *o = drag.offer;

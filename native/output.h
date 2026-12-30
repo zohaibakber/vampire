@@ -10,10 +10,12 @@
 int out_painting(void);
 // The slot an SDL window shows, when the displays are windows.
 int out_window_slot(SDL_WindowID window);
-// A scaled client cursor replaces the host pointer until focus changes.
-bool vp_draw_cursor(int slot, int x, int y);
+// Off KMS the host draws the arrow. Everything else is drawn here.
+typedef enum { CURSOR_ARROW, CURSOR_HIDDEN, CURSOR_CLIENT } CursorLook;
+void vp_draw_cursor(int slot, int x, int y);
 void vp_cursor_moved(int old, int slot);
-void out_client_cursor(bool active);
+// The pointer looks like this now. Again with CURSOR_CLIENT when its image has changed.
+void out_cursor_look(CursorLook look);
 // Flips finished, cursor moves and VT switches. Called by the host loop before it waits.
 void out_tick(void);
 void out_flips(unsigned slots);

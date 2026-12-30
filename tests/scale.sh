@@ -121,6 +121,22 @@ x.XSync(d,0)
 PY
     await has app "pointer $scale $3 $(($4*256)) $(($5*256))"
 }
+color() { import -window Vampire -crop "1x1+$1+$2" -depth 8 txt:- | grep -q "#$3"; }
+# Whether the host pointer shows: hidden, its image is transparent.
+arrow() {
+    [[ $1 == "$(python3 - <<'PY'
+import ctypes as c
+class Image(c.Structure):
+    _fields_ = [("x", c.c_short), ("y", c.c_short), ("w", c.c_ushort), ("h", c.c_ushort), ("hx", c.c_ushort),
+                ("hy", c.c_ushort), ("serial", c.c_ulong), ("pixels", c.POINTER(c.c_ulong))]
+x, f = c.CDLL("libX11.so.6"), c.CDLL("libXfixes.so.3")
+x.XOpenDisplay.restype = c.c_void_p
+f.XFixesGetCursorImage.restype = c.POINTER(Image)
+i = f.XFixesGetCursorImage(c.c_void_p(x.XOpenDisplay(None))).contents
+print("shown" if any(i.pixels[k] >> 24 & 255 for k in range(i.w * i.h)) else "hidden")
+PY
+    )" ]]
+}
 logical() { echo $(( ($1*120 + scale - 61) / scale )); }
 for pair in '1 120' '1.25 150' '2 240' '1.5 180'; do
     read -r factor scale <<<"$pair"
@@ -131,11 +147,17 @@ for pair in '1 120' '1.25 150' '2 240' '1.5 180'; do
     await has app "panel $(logical 1040) 12"
     await pixels "$scale"
     point $((44*scale/120)) $((36*scale/120)) tile 44 36
+    await arrow shown
     point $((52*scale/120)) $((40*scale/120)) sub 12 8
     point $((132*scale/120)) $((88*scale/120)) menu 12 8
+    await arrow hidden
     point $((80*scale/120-12)) $((8*scale/120-87)) panel 80 4
+    await arrow hidden
+    if ((scale == 120)); then
+        await color 75 3 FFFF00
+        await color 81 9 FFFF00
+    fi
 done
-color() { import -window Vampire -crop "1x1+$1+$2" -depth 8 txt:- | grep -q "#$3"; }
 await color 114 6 FFFF00
 await color 125 17 FFFF00
 kill "$app"

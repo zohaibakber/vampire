@@ -129,11 +129,16 @@ static void motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_f
 static void point(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
     target = s == top ? "tile" : s == sub ? "sub" : s == menu ? "menu" : "panel";
     motion(d, p, serial, x, y);
-    if (scale == 180 && s == panel) {
-        struct wl_surface *cursor = wl_compositor_create_surface(compositor);
+    if (s == menu) wl_pointer_set_cursor(p, serial, NULL, 0, 0);
+    if (s != panel) return;
+    struct wl_surface *cursor = wl_compositor_create_surface(compositor);
+    if (scale == 180) {
         wl_pointer_set_cursor(p, serial, cursor, 6, 6);
         wl_surface_offset(cursor, 2, 2);
         paint(cursor, 8, 8, 0xffff00);
+    } else { // many clients draw it before they set it
+        paint(cursor, 8, 8, 0xffff00);
+        wl_pointer_set_cursor(p, serial, cursor, 6, 6);
     }
 }
 static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {}

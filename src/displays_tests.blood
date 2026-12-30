@@ -159,3 +159,28 @@ test "locking and unlocking repaint every display" {
     d.show(.None)
     assert d.screens.find_index({ s => !s.dirty }) is .None
 }
+
+test "Host.wait and native code agree on what an event is called" {
+    let text = provide { std.sys.SystemFs } { std.sys.Fs.read_text("native/events.h")? }
+    let ours: Vec<(str, i32)> = [
+        ("QUIT", QUIT), ("EXPOSED", EXPOSED), ("KEY_DOWN", KEY_DOWN), ("KEY_UP", KEY_UP),
+        ("BUTTON_DOWN", BUTTON_DOWN), ("BUTTON_UP", BUTTON_UP), ("MOTION", MOTION), ("WHEEL", WHEEL),
+        ("BLURRED", BLURRED), ("FOCUSED", FOCUSED), ("LEFT", LEFT), ("JOB_DONE", JOB_DONE),
+        ("SLEEPING", SLEEPING), ("WOKE", WOKE), ("LOCK_ASKED", LOCK_ASKED), ("DISPLAYS", DISPLAYS),
+        ("SOUND", SOUND_NEWS), ("SHOT_SAVED", SHOT_SAVED), ("TOUCH_DOWN", TOUCH_DOWN), ("TOUCH_UP", TOUCH_UP),
+        ("TOUCH_MOTION", TOUCH_MOTION), ("TOUCH_CANCEL", TOUCH_CANCEL), ("TOUCH_CHANGED", TOUCH_CHANGED),
+        ("TEXT_INPUT", TEXT_INPUT), ("TEXT_EDIT", TEXT_EDIT), ("DRAGGED", DRAGGED),
+    ]
+    let seen: Vec<i32> = []
+    for line in text.split("\n") {
+        let words = line.trim().split(" ")
+        if words.len() < 3 || !words[0].starts_with("EVENT_") || words[1] != "=" { continue }
+        let name = words[0][6..]
+        let number = std.num.parse_i32(words[2].split(",")[0]) ?? -1
+        assert !seen.contains(number)
+        seen.push(number)
+        if ours.find_index({ o => o.0 == name }) is .Some(i) { assert ours[i].1 == number }
+        else { assert name == "NONE" || name == "FLIP" || name == "REPLY" }
+    }
+    assert seen.len() == ours.len() + 3
+}

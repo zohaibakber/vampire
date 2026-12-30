@@ -86,6 +86,7 @@ typedef struct {
 } Surface;
 
 static Surface *cursor;
+static bool cursor_hidden; // by the client under the pointer
 static struct wl_display *display;
 static SDL_Rect usable[SCREENS]; // what layer exclusive zones leave of each display
 static int focused_screen;
@@ -159,12 +160,14 @@ static void drop_texture(Surface *s) {
 }
 
 static Surface *by_id(uint64_t id);
+static void update_cursor(void);
 
 // Repaint the displays that show s.
 static void damage(const Surface *s) {
     for (int i = 0; i < NESTING && s && s->parent; i++) s = by_id(s->parent);
     if (!s) return;
-    if (s == cursor || s->menu || s->drag_active || s->ime_popup) dirty = ALL; // an X menu without a parent may lie across several
+    if (s == cursor) { update_cursor(); return; }
+    if (s->menu || s->drag_active || s->ime_popup) dirty = ALL; // an X menu without a parent may lie across several
     else if ((s->layer || s->shown) && s->screen >= 0) dirty |= 1u << s->screen;
 }
 
@@ -558,8 +561,9 @@ static void popup_configure(Surface *s) {
                         p->adjust & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y,
                         top, placed ? logical(screen.h - parent->host_y, output_scale) : INT_MAX / 2);
     xdg_popup_send_configure(s->popup, s->offset_x, s->offset_y, p->w, p->h);
-    s->configure_serial = wl_display_next_serial(display);
-    xdg_surface_send_configure(s->xdg, s->configure_serial);
+    uint32_t serial = wl_display_next_serial(display);
+    xdg_surface_send_configure(s->xdg, serial);
+    if (!s->configured) s->configure_serial = serial;
     s->configured = true;
 }
 
@@ -598,14 +602,14 @@ static void show(Surface *s) {
     wl_list_init(&c->frames);
     move_input(c, &s->input);
     damage(s);
-    // Discard what will never be shown: surfaces without a role, and popups whose client has
-    // not seen popup_done yet. A reused surface must not inherit a stale attach.
-    bool role = s == cursor || s->xrole || s->sub || s->layer || s->drag_icon || s->ime_popup ||
-                (s->xdg && (s->top || s->popup));
-    if (!role || s->dismissed || (s->layer && s->layer->closed)) {
+    // Discard what will never be shown, such as popups whose client has not seen popup_done yet.
+    if (s->dismissed || (s->layer && s->layer->closed)) {
         discard(c);
         return;
     }
+    // Many clients draw a cursor before they set it, so without a role the content waits for one.
+    if (!s->cursor && !s->xrole && !s->sub && !s->layer && !s->drag_icon && !s->ime_popup &&
+        !(s->xdg && (s->top || s->popup))) return;
     if (!c->buffer && !s->texture) c->attached = false; // nothing to take down
     s->geometry = s->next_geometry;
     if (s->layer && !layer_commit(s->layer)) return;
@@ -670,7 +674,9 @@ static bool synchronized(const Surface *s) {
 }
 
 static void update_cursor(void) {
-    out_client_cursor(cursor && cursor->texture && cursor->w <= 512 && cursor->h <= 512);
+    if (!cursor) out_cursor_look(cursor_hidden ? CURSOR_HIDDEN : CURSOR_ARROW);
+    else if (!cursor->texture) out_cursor_look(CURSOR_HIDDEN);
+    else out_cursor_look(cursor->w <= 512 && cursor->h <= 512 ? CURSOR_CLIENT : CURSOR_ARROW);
 }
 
 static void apply(Surface *s, int depth) {
@@ -877,7 +883,10 @@ static int request(const void *type, void *target, uint32_t op,
             s = wl_resource_get_user_data((Resource *)a[1].o);
             if (!s || has_role(s)) {
                 wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "surface already has a role");
-            } else s->xdg = create(client, &xdg_surface_interface, wl_resource_get_version(r), a[0].n, s);
+            } else {
+                discard(&s->ready); // left from its last use
+                s->xdg = create(client, &xdg_surface_interface, wl_resource_get_version(r), a[0].n, s);
+            }
         }
     } else if (type == &xdg_surface_interface) {
         if (op == 1) {
@@ -889,7 +898,8 @@ static int request(const void *type, void *target, uint32_t op,
         if (op == 3 && a[2].i > 0 && a[3].i > 0)
             
             s->next_geometry = (SDL_Rect){clamped(a[0].i), clamped(a[1].i), clamped(a[2].i), clamped(a[3].i)};
-        if (op == 4 && s->configured && a[0].u == s->configure_serial) s->acked = true;
+        // A popup that is repositioned early has several on their way. Any of them will do.
+        if (op == 4 && s->configured && (int32_t)(a[0].u - s->configure_serial) >= 0) s->acked = true;
     } else if (type == &xdg_positioner_interface) {
         Positioner *p = wl_resource_get_user_data(r);
         if ((op == 1 && (a[0].i <= 0 || a[1].i <= 0)) || (op == 2 && (a[2].i < 0 || a[3].i < 0)))
@@ -1118,25 +1128,23 @@ static void pressed(Resource *surface) {
     on_demand = root && root->layer && root->layer->rule.keyboard ? root->id : 0;
 }
 
-// Keep the host pointer at scale one. At higher densities, use the client's
-// scaled image and hotspot, with a bound on how much of the screen it can cover.
+// The client under the pointer sets its image, or hides it without a surface. Without a client
+// it is the arrow again.
 void vp_cursor(Resource *pointer, Resource *surface, int x, int y) {
     Surface *s = surface ? wl_resource_get_user_data(surface) : NULL;
-    if (s && client_scale(surface) == ONE) return;
     if (s && (is_window(s) || s->drag_icon)) {
         wl_resource_post_error(pointer, WL_POINTER_ERROR_ROLE, "surface already has a role");
         return;
     }
-    if (!s && !cursor) return;
-    if (cursor && cursor != s) unmap(cursor);
     cursor = s;
+    cursor_hidden = pointer && !s;
     if (s) {
         s->cursor = true;
         s->offset_x = -clamped(x);
         s->offset_y = -clamped(y);
+        if (s->ready.attached) show(s);
     }
     update_cursor();
-    dirty = ALL;
 }
 
 void vp_cursor_moved(int old, int slot) {
@@ -1144,14 +1152,12 @@ void vp_cursor_moved(int old, int slot) {
     dirty |= 1u << slot;
 }
 
-bool vp_draw_cursor(int slot, int x, int y) {
+void vp_draw_cursor(int slot, int x, int y) {
     Surface *s = cursor;
-    if (!s || !s->texture) return false;
     put(s, slot);
     render(s, (SDL_FRect){0, 0, s->w, s->h},
            (SDL_FRect){x + pixels(s, s->offset_x), y + pixels(s, s->offset_y), s->w, s->h});
-    s->drawn = true;
-    return true;
+    finish_frames(&s->frames, true);
 }
 
 static bool claim_drag_icon(Resource *icon, bool commit) {
@@ -1617,17 +1623,6 @@ void vp_draw_drag_icon(void) {
     draw_subsurfaces(s, ix, iy, false, 0);
 }
 
-bool vp_dragging(void) { return clipboard_dragging(); }
-bool vp_drag_needs_enter(void) { return clipboard_drag_needs_enter(); }
-bool vp_drag_is_touch(void) { return clipboard_drag_is_touch(); }
-int32_t vp_drag_touch_id(void) { return clipboard_drag_touch_id(); }
-uint32_t vp_drag_button(void) { return clipboard_drag_button(); }
-bool vp_drag_has_icon(void) { return clipboard_drag_has_icon(); }
-
-bool vp_drag_offer_info(bool only_pending, uint32_t *src, uint32_t *dst, uint32_t *pref) {
-    return clipboard_drag_offer_info(only_pending, src, dst, pref);
-}
-
 void vp_drag_set_action(uint32_t action) {
     clipboard_drag_set_action(action);
     flush_clients();
@@ -1773,7 +1768,6 @@ void vp_hide(void) {
 void vp_scale(int scale) {
     if (output_scale == scale) return;
     output_scale = scale;
-    if (scale == ONE) vp_cursor(NULL, NULL, 0, 0);
     screen_rescale();
     x_density();
     Surface *s;

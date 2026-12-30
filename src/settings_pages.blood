@@ -334,7 +334,7 @@ priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Colum
                 if !loaded_one {
                     app.thumbs[i].tried = true
                     loaded_one = true
-                    if Host.load_picture("${app.thumbs[i].path}\0") is .Some(surf) {
+                    if Host.picture_preview("${app.thumbs[i].path}\0", 512) is .Some(surf) {
                         app.thumbs[i].tex = Host.texture(u.s.canvas.r, surf)
                         Host.free_picture(surf)
                     }

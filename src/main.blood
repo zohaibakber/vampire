@@ -124,9 +124,11 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
     if !Outputs.start(win, r) { return host_error() }
     defer Outputs.stop()
 
+    let paths = config_paths()
+    // The session reads the keyboard layout as it starts, before it is known which key is main.
+    keyboard_environment(load_config(paths, SUPER).0.config)
     let d = Desktop { greeter: mode == .Greeter, standalone: Host.standalone() }
     let main = if d.standalone { SUPER } else { ALT }
-    let paths = config_paths()
     let (loaded, _) = load_config(paths, main)
     let cfg = loaded.config.clone()
     // Text is sized for the primary display.
@@ -144,7 +146,6 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
         family: cfg.font.clone(), size: cfg.font_size, wallpaper: "night"
     }
     if !look.dress(cfg) { problems.push("the wallpaper could not be opened") }
-    keyboard_environment(cfg)
     Wayland.repeat(cfg.repeat_rate, cfg.repeat_delay)
     d.configure(move cfg)
     report(mut d, problems)
@@ -208,7 +209,7 @@ fn choose_launcher(mut d: Desktop) needs { Wayland, std.sys.Fs, std.sys.Env } {
         _ => wanted,
     }
     if d.cfg.terminal.is_empty() {
-        d.cfg.terminal = find_program(["xdg-terminal-exec", "foot", "kitty", "alacritty", "ghostty", "konsole", "xterm"])
+        d.cfg.terminal = find_terminal()
     }
 }
 

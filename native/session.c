@@ -4,6 +4,7 @@
 // Vampire itself answers the kernel's VT switch signals, to give up the display first.
 #define _GNU_SOURCE
 #include "session.h"
+#include "events.h"
 #include <drm/drm.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -44,9 +45,6 @@
 // Real-time signals clear of the ones SDL picks, which start at SIGRTMIN + 2.
 #define VT_LEAVE (SIGRTMIN + 12)
 #define VT_ENTER (SIGRTMIN + 13)
-
-enum { EVENT_REDRAW = 2, EVENT_SLEEPING = 13, EVENT_WOKE = 14, EVENT_LOCK = 15, EVENT_DISPLAYS = 16, EVENT_FLIP = 17,
-       EVENT_TOUCH_CHANGED = 25 };
 
 static struct {
     bool started, direct;
@@ -495,7 +493,7 @@ static int on_sleep(sd_bus_message *m, void *data, sd_bus_error *error) {
         atomic_store(&s.remodeset, true);
         push(EVENT_WOKE);
         push(EVENT_DISPLAYS);
-        push(EVENT_REDRAW);
+        push(EVENT_EXPOSED);
     }
     return 0;
 }
@@ -503,7 +501,7 @@ static int on_sleep(sd_bus_message *m, void *data, sd_bus_error *error) {
 static int on_lock(sd_bus_message *m, void *data, sd_bus_error *error) {
     (void)m, (void)data, (void)error;
     atomic_store(&s.stale, true);
-    push(EVENT_LOCK);
+    push(EVENT_LOCK_ASKED);
     return 0;
 }
 
@@ -593,7 +591,7 @@ static void apply_active(void) {
         atomic_store(&s.stale, true);
         atomic_store(&s.remodeset, true);
         push(EVENT_DISPLAYS); // cables may have moved meanwhile
-        push(EVENT_REDRAW);
+        push(EVENT_EXPOSED);
     }
 }
 

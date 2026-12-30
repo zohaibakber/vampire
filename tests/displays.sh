@@ -240,3 +240,13 @@ settings '[display.eDP-1]\noff = true\n'
 await 'a display turned off in the settings' seen b 'gone eDP-1' 2
 kill -0 "$server"
 echo 'PASS: lid and settings choose and order the displays.'
+
+# One that cannot be driven, here for its size, is left out and the others close the gap.
+settings
+plug "$laptop" 'DP-3 99999x720' "$monitor"
+await 'the refusal' grep -q 'cannot drive DP-3' "$tmp/server.log"
+client w window w c000c0
+await 'the outputs without it' has w 'output HDMI-A-1 1280,0 1920x1080@60000 520x290 HDMI-A-1'
+! grep -q DP-3 "$tmp/w.log" || { echo 'FAIL: clients heard of a display that is dark' >&2; exit 1; }
+plug "$laptop" "$monitor"
+echo 'PASS: a display that cannot be driven is left out.'

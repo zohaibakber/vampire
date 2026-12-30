@@ -52,7 +52,8 @@ static struct {
     SDL_Renderer *renderer;
     Screen screens[SCREENS];
     int painting, cursor_slot, cursor_x, cursor_y;
-    bool cursor_dirty[SCREENS], client_cursor;
+    CursorLook cursor;
+    bool cursor_dirty[SCREENS];
     // KMS
     int fd;
     struct gbm_device *gbm;
@@ -194,7 +195,9 @@ static void sized(Screen *s, int w, int h, int mm_w, int mm_h) {
     s->mm_h = mm_h ? mm_h : h * 254 / 960;
 }
 
-// Each line of the test file is "NAME WxH [MMxMM]", or "lid closed".
+// Each line of the test file is "NAME WxH [MMxMM]", or "lid closed". A display wider than this
+// is one that cannot be driven.
+#define TEST_LIMIT 8192
 static void scan_test(bool *seen) {
     FILE *f = fopen(out.file, "r");
     char line[128], name[32];
@@ -204,7 +207,7 @@ static void scan_test(bool *seen) {
         if (!strncmp(line, "lid closed", 10)) out.lid = true;
         else if (sscanf(line, "%31s %dx%d %dx%d", name, &w, &h, &mm_w, &mm_h) >= 3 && w > 0 && h > 0) {
             Screen *s = named(name, seen);
-            if (s) sized(s, SDL_min(w, 8192), SDL_min(h, 8192), mm_w, mm_h);
+            if (s) sized(s, SDL_min(w, TEST_LIMIT + 1), SDL_min(h, TEST_LIMIT), mm_w, mm_h);
         }
     }
     if (f) fclose(f);
@@ -299,7 +302,7 @@ static bool make_buffer(Buffer *b, int w, int h) {
     int planes = SDL_clamp(gbm_bo_get_plane_count(b->bo), 1, DMABUF_PLANES);
     uint64_t modifier = gbm_bo_get_modifier(b->bo);
     for (int i = 0; i < planes; i++) {
-        p.fd[i] = gbm_bo_get_fd(b->bo);
+        p.fd[i] = gbm_bo_get_fd_for_plane(b->bo, i);
         p.offset[i] = fb.offsets[i] = gbm_bo_get_offset(b->bo, i);
         p.stride[i] = fb.pitches[i] = gbm_bo_get_stride_for_plane(b->bo, i);
         p.modifier[i] = fb.modifier[i] = modifier;
@@ -368,7 +371,7 @@ bool out_enable(int slot, int mode, int x, int y) {
     s->h = h;
     s->mode = s->modes[mode];
     s->frame = SDL_CreateTexture(out.renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
-    bool ok = s->frame;
+    bool ok = s->frame && (out.kind != TEST || w <= TEST_LIMIT);
     if (out.kind == KMS) {
         s->crtc = free_crtc(s);
         ok &= s->crtc && make_buffer(&s->buffers[0], w, h) && make_buffer(&s->buffers[1], w, h);
@@ -424,8 +427,10 @@ static void compose(Screen *s) {
     SDL_Renderer *r = out.renderer;
     SDL_SetRenderTarget(r, b->texture);
     SDL_RenderTexture(r, s->frame, NULL, NULL);
-    if (slot == out.cursor_slot && !(out.client_cursor && vp_draw_cursor(slot, out.cursor_x, out.cursor_y)))
-        draw_cursor(r, s->h);
+    if (slot == out.cursor_slot) {
+        if (out.cursor == CURSOR_CLIENT) vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
+        else if (out.cursor == CURSOR_ARROW) draw_cursor(r, s->h);
+    }
     SDL_FlushRenderer(r);
     // Not every driver makes the display wait for the drawing.
     if (finish) finish();
@@ -482,7 +487,7 @@ bool out_end(int slot) {
     if (!s || !s->on) return true;
     s->stale = false;
     s->painted = true;
-    if (out.kind != KMS && out.client_cursor && slot == out.cursor_slot)
+    if (out.kind != KMS && out.cursor == CURSOR_CLIENT && slot == out.cursor_slot)
         vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
     if (out.kind == WINDOW) return s->painted = SDL_RenderPresent(out.renderer);
     if (out.kind == TEST) show_window(s);
@@ -518,13 +523,14 @@ void out_flips(unsigned slots) {
     }
 }
 
-void out_client_cursor(bool active) {
-    if (out.client_cursor == active) return;
-    out.client_cursor = active;
+void out_cursor_look(CursorLook look) {
+    if (look == out.cursor && look != CURSOR_CLIENT) return;
+    out.cursor = look;
     if (out.kind != KMS) {
-        if (active) SDL_HideCursor();
-        else SDL_ShowCursor();
-    }
+        if (look == CURSOR_ARROW) SDL_ShowCursor();
+        else SDL_HideCursor();
+        if (out.cursor_slot >= 0) vp_cursor_moved(out.cursor_slot, out.cursor_slot);
+    } else if (out.cursor_slot >= 0) out.cursor_dirty[out.cursor_slot] = true;
 }
 
 // The pointer is on this display, at this place on it.
@@ -532,7 +538,7 @@ void out_cursor(int slot, int x, int y) {
     if (slot < 0 || slot >= SCREENS || (slot == out.cursor_slot && x == out.cursor_x && y == out.cursor_y)) return;
     if (out.cursor_slot >= 0) out.cursor_dirty[out.cursor_slot] = true;
     out.cursor_dirty[slot] = true;
-    if (out.client_cursor && out.kind != KMS) vp_cursor_moved(out.cursor_slot, slot);
+    if (out.cursor == CURSOR_CLIENT && out.kind != KMS) vp_cursor_moved(out.cursor_slot, slot);
     out.cursor_slot = slot;
     out.cursor_x = x;
     out.cursor_y = y;

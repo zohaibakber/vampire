@@ -10,8 +10,8 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "events.h"
 
-#define EVENT_KIND 12
 #define OUTPUT_LIMIT 65536
 #ifndef LIMIT_MS
 #define LIMIT_MS 60000 // a stuck helper must not leave the lock screen waiting forever
@@ -69,7 +69,7 @@ static int run(void *data) {
     }
     // Zero means a password was accepted, so only a status we really collected may say so.
     j->status = reaped == j->pid && !overdue && WIFEXITED(status) ? WEXITSTATUS(status) : 255;
-    SDL_Event e = {.user = {.type = SDL_EVENT_USER, .code = EVENT_KIND, .data1 = j}};
+    SDL_Event e = {.user = {.type = SDL_EVENT_USER, .code = EVENT_JOB_DONE, .data1 = j}};
     if (!SDL_PushEvent(&e)) free(j);
     return 0;
 }

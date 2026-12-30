@@ -193,7 +193,7 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
     let cfg = load_config(config_paths(), SUPER).0.config.clone()
     let terminal = cfg.terminal.clone()
     if terminal.is_empty() {
-        terminal = find_program(["xdg-terminal-exec", "foot", "kitty", "alacritty", "ghostty", "konsole", "xterm"])
+        terminal = find_terminal()
     }
     let f = Files {
         home: home.clone()

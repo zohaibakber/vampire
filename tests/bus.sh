@@ -61,7 +61,7 @@ extern service Bus {
     fn answer(accept: bool, value: std.ffi.CStr) = "bus_answer"
 }
 EOF
-cp "$ROOT"/native/{bus,link}.[ch] "$TMP/pkg/native/"
+cp "$ROOT"/native/{bus,link}.[ch] "$ROOT/native/events.h" "$TMP/pkg/native/"
 
 cat > "$TMP/pkg/native/test_loop.c" <<'EOF'
 #include <SDL3/SDL.h>

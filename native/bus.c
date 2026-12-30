@@ -1,4 +1,5 @@
 #include "bus.h"
+#include "events.h"
 #include "link.h"
 #include <SDL3/SDL.h>
 #include <errno.h>
@@ -6,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EVENT_KIND 16
 #define DEPTH_LIMIT 24
 
 typedef struct Reply {
@@ -28,7 +28,7 @@ static void queue(uint32_t id, bool ok, char *text) {
     *r = (Reply){.id = id, .ok = ok, .text = text};
     *client.last = r;
     client.last = &r->next;
-    SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = EVENT_KIND}});
+    SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = EVENT_REPLY}});
 }
 
 static void put_string(FILE *out, const char *s) {

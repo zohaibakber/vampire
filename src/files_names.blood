@@ -701,7 +701,7 @@ priv fn read_spot(spot: Spot, data: [u8], table: [u8]) -> std.Result<Listing, st
         match try read_folder(out.spot.path) {
             .Ok(read) => {
                 out.folder = read.0
-                out.entries = read.1.clone()
+                out.entries = read.1
             },
             .Err(e) => return .Err(reason(e)),
         }

@@ -105,6 +105,7 @@ extern service Host {
     fn forget_keys() = "text_reset"
 
     fn load_picture(path: [u8]) -> Option<Surface> = "picture_open"
+    fn picture_preview(path: [u8], side: i32) -> Option<Surface> = "picture_preview"
     fn free_picture(s: Surface) = "SDL_DestroySurface"
     fn texture(r: Renderer, s: Surface) -> Option<Texture> = "SDL_CreateTextureFromSurface"
     /// Something to draw into: 0x16161804 is XRGB8888, access 2 a render target.
@@ -253,13 +254,13 @@ extern service Wayland {
     /// Something on screen, a video perhaps, asks for the screen to stay on.
     fn inhibited() -> bool = "vp_inhibited"
     fn draw_drag_icon() = "vp_draw_drag_icon"
-    fn dragging() -> bool = "vp_dragging"
-    fn drag_needs_enter() -> bool = "vp_drag_needs_enter"
-    fn drag_is_touch() -> bool = "vp_drag_is_touch"
-    fn drag_touch_id() -> i32 = "vp_drag_touch_id"
-    fn drag_button() -> u32 = "vp_drag_button"
-    fn drag_has_icon() -> bool = "vp_drag_has_icon"
-    fn drag_offer_info(only_pending: bool, mut src: u32, mut dst: u32, mut pref: u32) -> bool = "vp_drag_offer_info"
+    fn dragging() -> bool = "clipboard_dragging"
+    fn drag_needs_enter() -> bool = "clipboard_drag_needs_enter"
+    fn drag_is_touch() -> bool = "clipboard_drag_is_touch"
+    fn drag_touch_id() -> i32 = "clipboard_drag_touch_id"
+    fn drag_button() -> u32 = "clipboard_drag_button"
+    fn drag_has_icon() -> bool = "clipboard_drag_has_icon"
+    fn drag_offer_info(only_pending: bool, mut src: u32, mut dst: u32, mut pref: u32) -> bool = "clipboard_drag_offer_info"
     fn drag_set_action(action: u32) = "vp_drag_set_action"
     fn drag_layer(screen: i32, x: i32, y: i32, above: bool) -> bool = "vp_drag_layer"
     fn drag_popup(screen: i32, x: i32, y: i32) -> bool = "vp_drag_popup"

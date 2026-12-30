@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <sys/wait.h>
 #include "dnd.h"
+#include "events.h"
 #include "output.h"
 #include "session.h"
 #include "xwayland.h"
@@ -174,12 +175,14 @@ int vp_wait(int timeout, Event *out) {
     }
     switch (e.type) {
     case SDL_EVENT_USER:
-        if (e.user.code == 12) job_take(e.user.data1);
-        if (e.user.code == 20) shot_take(e.user.data1);
-        if (e.user.code == 17) out_tick(); // a finished flip frees its display for the next frame
-        else if (e.user.code) return e.user.code;
-        if (!e.user.code) woken = true;
-        return 0;
+        switch (e.user.code) {
+        case EVENT_NONE: woken = true; return 0;
+        case EVENT_REPLY: return 0;
+        case EVENT_FLIP: out_tick(); return 0; // its display can take the next frame
+        case EVENT_JOB_DONE: job_take(e.user.data1); break;
+        case EVENT_SHOT_SAVED: shot_take(e.user.data1); break;
+        }
+        return e.user.code;
     case SDL_EVENT_DROP_BEGIN:
     case SDL_EVENT_DROP_POSITION:
     case SDL_EVENT_DROP_FILE:
@@ -187,16 +190,16 @@ int vp_wait(int timeout, Event *out) {
         drag_sdl(&e);
         return 0;
     case SDL_EVENT_QUIT:
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return 1;
-    case SDL_EVENT_WINDOW_EXPOSED: return 2;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return EVENT_QUIT;
+    case SDL_EVENT_WINDOW_EXPOSED: return EVENT_EXPOSED;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
         SDL_Window *window = SDL_GetWindowFromEvent(&e);
         bool was = dense;
         dense = window && SDL_GetWindowPixelDensity(window) != 1.f;
-        return was || dense ? 16 : 0;
+        return was || dense ? EVENT_DISPLAYS : 0;
     }
-    case SDL_EVENT_WINDOW_RESIZED: return 16; // a window is a display, so its mode changed
+    case SDL_EVENT_WINDOW_RESIZED: return EVENT_DISPLAYS; // a window is a display, so its mode changed
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
         if (e.key.repeat && !repeats) return 0;
@@ -211,7 +214,7 @@ int vp_wait(int timeout, Event *out) {
         SDL_Event next;
         out->on = e.key.down && SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0 &&
                   next.type == SDL_EVENT_TEXT_INPUT;
-        return e.key.down ? 3 : 4;
+        return e.key.down ? EVENT_KEY_DOWN : EVENT_KEY_UP;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
         switch (e.button.button) {
@@ -223,19 +226,19 @@ int vp_wait(int timeout, Event *out) {
         out->x = (int)e.button.x;
         out->y = (int)e.button.y;
         out->on = on(e.button.which, e.button.windowID);
-        return e.button.down ? 5 : 6;
+        return e.button.down ? EVENT_BUTTON_DOWN : EVENT_BUTTON_UP;
     case SDL_EVENT_MOUSE_MOTION:
         out->x = (int)e.motion.x;
         out->y = (int)e.motion.y;
         out->on = on(e.motion.which, e.motion.windowID);
-        return 7;
+        return EVENT_MOTION;
     case SDL_EVENT_MOUSE_WHEEL:
         out->x = e.wheel.integer_x;
         out->y = -e.wheel.integer_y;
-        return 8;
-    case SDL_EVENT_WINDOW_FOCUS_LOST: return SDL_GetKeyboardFocus() ? 0 : 9;
-    case SDL_EVENT_WINDOW_FOCUS_GAINED: return 10;
-    case SDL_EVENT_WINDOW_MOUSE_LEAVE: return SDL_GetMouseFocus() ? 0 : 11;
+        return EVENT_WHEEL;
+    case SDL_EVENT_WINDOW_FOCUS_LOST: return SDL_GetKeyboardFocus() ? 0 : EVENT_BLURRED;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: return EVENT_FOCUSED;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: return SDL_GetMouseFocus() ? 0 : EVENT_LEFT;
     case SDL_EVENT_FINGER_DOWN: {
         int slot = touch_claim(e.tfinger.touchID, e.tfinger.fingerID);
         if (slot < 0) return 0;
@@ -243,7 +246,7 @@ int vp_wait(int timeout, Event *out) {
         out->on = on(e.tfinger.touchID == INPUT_ID ? INPUT_ID : 0, e.tfinger.windowID);
         out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
         out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
-        return 21;
+        return EVENT_TOUCH_DOWN;
     }
     case SDL_EVENT_FINGER_UP: {
         int slot = touch_find(e.tfinger.touchID, e.tfinger.fingerID);
@@ -253,7 +256,7 @@ int vp_wait(int timeout, Event *out) {
         out->on = on(e.tfinger.touchID == INPUT_ID ? INPUT_ID : 0, e.tfinger.windowID);
         out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
         out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
-        return 22;
+        return EVENT_TOUCH_UP;
     }
     case SDL_EVENT_FINGER_MOTION: {
         int slot = touch_find(e.tfinger.touchID, e.tfinger.fingerID);
@@ -262,20 +265,20 @@ int vp_wait(int timeout, Event *out) {
         out->on = on(e.tfinger.touchID == INPUT_ID ? INPUT_ID : 0, e.tfinger.windowID);
         out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
         out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
-        return 23;
+        return EVENT_TOUCH_MOTION;
     }
     case SDL_EVENT_FINGER_CANCELED:
         for (int i = 0; i < TOUCH_LIMIT; i++) touch_slots[i].active = false;
         out->code = -1;
-        return 24;
+        return EVENT_TOUCH_CANCEL;
     case SDL_EVENT_TEXT_INPUT:
         SDL_strlcpy(text_buf, e.text.text ? e.text.text : "", sizeof text_buf);
-        return 26;
+        return EVENT_TEXT_INPUT;
     case SDL_EVENT_TEXT_EDITING:
         SDL_strlcpy(text_buf, e.edit.text ? e.edit.text : "", sizeof text_buf);
         out->x = e.edit.start;
         out->y = e.edit.length;
-        return 27;
+        return EVENT_TEXT_EDIT;
     default: return 0;
     }
 }

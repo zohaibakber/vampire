@@ -358,19 +358,6 @@ fn Ui.slider(mut u: Ui, id: u64, r: Rect, mut value: i32, lo: i32, hi: i32, step
     changed
 }
 
-/// A drop-down. The index chosen in this pass, if any.
-fn Ui.choice(mut u: Ui, id: u64, r: Rect, names: Vec<str>, current: u64) -> Option<u64> needs { Host } {
-    let t = u.theme()
-    let focused = u.reach(id, r)
-    u.fill(r, if u.over(r) { t.line } else { t.raised })
-    if focused { u.outline(r, t.accent) }
-    let label = if current < names.len() { names[current].clone() } else { "" }
-    u.text(Rect { x: r.x + 12, w: r.w - 40, ..r }, t.text, label)
-    u.text_right(Rect { w: r.w - 12, ..r }, t.muted, "▾")
-    if u.activated(focused, r) && !names.is_empty() { u.show_menu(id, Rect { y: r.y + r.h, ..r }, names, current) }
-    u.chosen(id)
-}
-
 /// Opens a menu with its corner at the top left of `at`. `chosen` tells what was picked, one pass later.
 fn Ui.show_menu(mut u: Ui, id: u64, at: Rect, names: Vec<str>, choice: u64) needs { Host } {
     let wide = at.w

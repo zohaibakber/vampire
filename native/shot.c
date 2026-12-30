@@ -9,8 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "clipboard.h"
-
-#define EVENT_KIND 20
+#include "events.h"
 
 typedef struct {
     SDL_Surface *frame;
@@ -95,7 +94,7 @@ static int encode(void *data) {
         free(s->path);
         s->path = strdup(s->png ? strerror(errno) : "it could not be encoded");
     }
-    SDL_Event e = {.user = {.type = SDL_EVENT_USER, .code = EVENT_KIND, .data1 = s}};
+    SDL_Event e = {.user = {.type = SDL_EVENT_USER, .code = EVENT_SHOT_SAVED, .data1 = s}};
     if (!SDL_PushEvent(&e)) { SDL_free(s->png); free(s->path); free(s); }
     return 0;
 }

@@ -134,10 +134,12 @@ static void open_popup(Window *w, Window *parent, int x, int y, int width, int h
     xdg_surface_add_listener(w->xdg, &surface_listener, w);
     struct xdg_positioner *p = positioner(x, y, width, height);
     w->popup = xdg_surface_get_popup(w->xdg, parent->xdg, p);
-    xdg_positioner_destroy(p);
     xdg_popup_add_listener(w->popup, &popup_listener, w);
     xdg_popup_grab(w->popup, seat, serial);
     wl_surface_commit(w->surface);
+    // Two configures are on their way now, and the first is drawn for before the second is seen.
+    if (w == &sub) xdg_popup_reposition(w->popup, p, 9);
+    xdg_positioner_destroy(p);
 }
 
 static void keymap(void *d, struct wl_keyboard *k, uint32_t format, int fd, uint32_t size) { close(fd); }

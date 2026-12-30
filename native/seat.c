@@ -152,13 +152,14 @@ void seat_focus(Resource *surface) {
     }
     memset(seat.app_down, 0, sizeof seat.app_down);
     set_focus(&seat.keyboard, surface);
-    ime_focus(surface);
+    ime_focus(NULL); // ends a grab, so what follows is for the app
     clipboard_focus(surface);
     if (surface) {
-        if (!ime_grabbed()) memcpy(seat.app_down, seat.down, sizeof seat.app_down);
+        memcpy(seat.app_down, seat.down, sizeof seat.app_down);
         uint32_t serial = next_serial();
         wl_list_for_each(kb, &seat.keyboards, link)
             if (owns(kb->resource, surface)) keyboard_enter(kb, serial);
+        ime_focus(surface); // apps expect the keyboard first
     }
 }
 

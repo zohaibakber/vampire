@@ -26,6 +26,8 @@ struct Event {
     mods: i32 = 0
     /// What the pointer's x and y are: a place on the display in that slot, or one of these.
     on: i32 = 0
+    /// When a button moved, which can be a while ago if the window was busy.
+    ms: u32 = 0
 }
 
 /// A place on the desktop that the displays share, and a movement across it.

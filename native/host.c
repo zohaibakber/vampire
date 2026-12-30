@@ -9,6 +9,7 @@
 #include "events.h"
 #include "output.h"
 #include "scene.h"
+#include "seat.h"
 #include "session.h"
 #include "xwayland.h"
 extern char **environ;
@@ -152,7 +153,8 @@ void shot_take(void *data);
 // mods: 1 shift, 2 ctrl, 4 left alt, 8 super. on says what x and y of the pointer are:
 // a place on the display in that slot, a place among all displays (-1) or a movement (-2).
 // A finger's are millionths of the display's size; on is -2 for a touchscreen that names no display.
-typedef struct { int key, code, x, y, mods, on; } Event;
+// ms: when a button moved, which can be a while ago if the window was busy.
+typedef struct { int key, code, x, y, mods, on; Uint32 ms; } Event;
 #define INPUT_ID 0x76616d70u // session.c's events
 
 static int on(Uint32 which, SDL_WindowID window) {
@@ -167,6 +169,7 @@ int vp_wait(int timeout, Event *out) {
         SDL_SignalSemaphore(parked);
     }
     bool any = wait_event(&e, timeout);
+    seat_clock(any ? e.common.timestamp : SDL_GetTicksNS());
     out_tick(); // before anything is done about what came
     if (!any) return 0;
     static bool dense;
@@ -229,6 +232,7 @@ int vp_wait(int timeout, Event *out) {
         case SDL_BUTTON_MIDDLE: out->code = BTN_MIDDLE; break;
         default: return 0;
         }
+        out->ms = (Uint32)SDL_NS_TO_MS(e.button.timestamp);
         out->x = (int)e.button.x;
         out->y = (int)e.button.y;
         out->on = on(e.button.which, e.button.windowID);

@@ -50,7 +50,7 @@ struct Ui {
     priv order: Vec<u64> = []
     priv again: bool = true
     priv clip: Rect
-    priv pressed_at: u64 = 0
+    priv pressed_at: Option<u32> = .None
     priv later: Option<(i32, Event)> = .None
     priv preedit: str = ""
     priv field_rect: Option<(Rect, i32)> = .None
@@ -168,10 +168,9 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
             u.x = units(u.s.size, e.x)
             u.y = units(u.s.size, e.y)
             if u.kind == BUTTON_DOWN && e.code == 272 {
-                let now = Host.ticks()
                 u.pressed = true
-                u.double = now - u.pressed_at < 400
-                u.pressed_at = if u.double { 0 } else { now }
+                u.double = u.pressed_at is .Some(before) && e.ms.wrapping_sub(before) < 400
+                u.pressed_at = if u.double { .None } else { .Some(e.ms) }
                 u.held = true
             }
             if u.kind == BUTTON_DOWN && e.code == 273 { u.menu_pressed = true }

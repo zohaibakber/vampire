@@ -1573,10 +1573,11 @@ priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, ta
             f.select_range(f.anchor, k)
         } else {
             // A selection pressed on may be about to be dragged, so it stays until the button is let go.
-            let keep = hit.1 == .Click && f.picked > 1 && f.entries[f.shown[k]].chosen
-            if keep { f.cursor = k } else { f.only(k) }
             // Two quick clicks on different rows are not a double click.
-            if hit.1 == .Double && same_bytes(id, f.clicked) { f.open() }
+            let twice = hit.1 == .Double && same_bytes(id, f.clicked)
+            let keep = !twice && f.picked > 1 && f.entries[f.shown[k]].chosen
+            if keep { f.cursor = k } else { f.only(k) }
+            if twice { f.open() }
             else { f.grip(u, k, keep) }
         }
         if u.mods & (CTRL | SHIFT) != 0 && hit.1 != .Menu { f.grip(u, k, false) }

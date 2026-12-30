@@ -172,6 +172,25 @@ def inside(app, wayland):
     assert app.count(r'drag \d') == 0 and os.path.exists(work + '/a.txt')
     passed(f'{how}: a shaky click drags nothing')
 
+    # Clicks are told apart by when they were made, not by when a busy window gets to them.
+    # SDL only passes that time on from Wayland.
+    if wayland:
+        time.sleep(0.5)
+        app.proc.send_signal(signal.SIGSTOP)
+        app.click(row(0))
+        time.sleep(0.5)
+        app.click(row(0))
+        app.proc.send_signal(signal.SIGCONT)
+        time.sleep(1)
+        assert app.count(rf'at {work}/dest: ') == 0, 'two slow clicks opened a folder'
+        for down in [1, 0, 1, 0]:
+            xt.XTestFakeButtonEvent(display, 1, down, 0)
+        x.XSync(display, 0)
+        app.wait(rf'at {work}/dest: ')
+        app.click((101, 24))  # up
+        app.wait(rf'at {work}: ')
+        passed(f'{how}: two slow clicks are not a double click, however busy the window')
+
     app.lift(row(2))
     app.over(app, row(0), f'move {work}/dest')
     button(0)

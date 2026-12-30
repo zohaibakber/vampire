@@ -54,9 +54,14 @@ static struct {
     bool down[KEY_LIMIT];
     bool app_down[KEY_LIMIT];
     void (*press)(Resource *surface);
+    uint32_t time;
 } seat;
 
-static uint32_t now(void) { return (uint32_t)SDL_GetTicks(); }
+static uint32_t now(void) { return seat.time; }
+void seat_clock(uint64_t ns) {
+    uint32_t ms = (uint32_t)SDL_NS_TO_MS(ns);
+    if ((int32_t)(ms - seat.time) > 0) seat.time = ms;
+}
 static uint32_t next_serial(void) { return wl_display_next_serial(seat.display); }
 
 uint32_t seat_now(void) { return now(); }

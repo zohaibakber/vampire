@@ -48,6 +48,9 @@ bool seat_validate_drag(struct wl_client *client, struct wl_resource *origin, ui
                         bool *is_touch, int32_t *touch_id, uint32_t *button);
 void seat_end_pointer_grab(void);
 uint32_t seat_next_serial(void);
+// When what is being handled came about. Apps tell double clicks and flicks by it, so it must not
+// stretch when there is much to do. It never goes back.
+void seat_clock(uint64_t ns);
 uint32_t seat_now(void);
 
 // Helpers for input-method keyboard grabs and virtual keyboards (ime.c).

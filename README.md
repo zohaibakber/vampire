@@ -89,9 +89,13 @@ Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is 
 
 Install `fcitx5` and your language engine (such as `fcitx5-chinese-addons` or `fcitx5-mozc`), and a font for the language, such as `noto-fonts-cjk`. In a full session, Vampire starts `fcitx5` automatically and sets `XMODIFIERS=@im=fcitx` for X11 apps; native Wayland apps (GTK4, Qt 6, SDL, terminals, Files and Settings) use `text-input-v3` without `GTK_IM_MODULE` or `QT_IM_MODULE`. To use another input method such as IBus, or when running in a window, add it to `autostart` under `[session]` in `vampire.toml`.
 
+### Drag and drop in Files
+
+Drag the selection onto a folder, a place in the sidebar, the Trash or a part of the path bar. Resting on one opens it. A drag moves on the same drive and copies to another. **Shift** moves, **Ctrl** copies and **Escape** cancels. Files also drags to other Wayland apps and takes their drops, which it copies unless you hold **Shift**.
+
 ## Current limits
 
-- Nothing can be dragged to or from X11 apps, or out of Files. The built-in launcher does not use external input methods.
+- Nothing can be dragged to or from X11 apps. Files running in an X11 desktop takes drops, but cannot drag out of its window. The built-in launcher does not use external input methods.
 - Displays share one text size, taken from the primary display. They cannot mirror or overlap, and there is one graphics card.
 - A touchscreen acts on the laptop's own display, or on the primary one.
 - Rotated and flipped Wayland buffers are unsupported.
@@ -100,6 +104,7 @@ Install `fcitx5` and your language engine (such as `fcitx5-chinese-addons` or `f
 - The login screen supports accounts that need only a password.
 - The idle lock is off by default. It waits while an app asks for the screen to stay on, as video players do.
 - Files shows no previews. Copies keep permissions and dates, but not extended attributes or access lists.
+- A drag in Files does not scroll the list: rest it on a folder, the sidebar or the path bar to get elsewhere. Drags out of the Trash only copy.
 
 ## Check the build
 
@@ -121,7 +126,7 @@ Install `fcitx5` and your language engine (such as `fcitx5-chinese-addons` or `f
 | [status](src/status.blood), [notify](src/notify.blood) | Volume, brightness, battery and notifications |
 | [services](src/services.blood) | What the shell sees of all of them |
 | [ui](src/ui.blood) | The toolkit behind Vampire's own apps |
-| [files](src/files.blood), [files_ops](src/files_ops.blood), [files_trash](src/files_trash.blood), [files_names](src/files_names.blood) | The file manager, and everything it does to a disk |
+| [files](src/files.blood), [files_drag](src/files_drag.blood), [files_ops](src/files_ops.blood), [files_trash](src/files_trash.blood), [files_names](src/files_names.blood) | The file manager, and everything it does to a disk |
 | [settings](src/settings.blood), [toml_edit](src/toml_edit.blood) | The settings app, and careful edits to the settings file |
 | [shot](src/shot.blood) | Screenshots |
 | [apps](src/apps.blood) | Finding and searching installed apps |

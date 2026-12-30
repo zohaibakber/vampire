@@ -634,7 +634,7 @@ enum Ask {
 enum Told {
     Opened { ticket: u64, listing: std.Result<Listing, str> }
     Checked { spot: Spot, stamp: Vec<i64> }
-    Found { places: Vec<Side> }
+    Found { places: Vec<Side>, mounts: Vec<Vec<u8>> }
     /// `why` is "" when it was done.
     Changed { ticket: u64, name: Vec<u8>, why: str }
 }
@@ -720,7 +720,7 @@ fn serve(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>)
         let answer: Told = match ask {
             .Open { ticket, spot, data, table } => .Opened { ticket, listing: read_spot(spot, data, table) },
             .Check { spot, data, table } => .Checked { stamp: folder_stamp(watched(spot, data, table)), spot: spot.dup() },
-            .Places { home, config, table } => .Found { places: find_places(home, config, table) },
+            .Places { home, config, table } => .Found { places: find_places(home, config, table), mounts: mounts(table) },
             .Rename { ticket, path, name } => .Changed { ticket, why: rename_item(path, name), name: name.clone() },
             .Make { ticket, folder, name, directory } => .Changed { ticket, why: make_item(folder, name, directory), name: name.clone() },
         }

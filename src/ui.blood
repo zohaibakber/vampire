@@ -117,7 +117,8 @@ fn Ui.next(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
     u.order.clear()
     u.unclip()
     if u.kind == EXPOSED { u.menu = .None }
-    if u.menu is .Some(_) && u.kind != 0 { u.menu_input() }
+    // A drag belongs to another window's pointer, which an open menu has no claim on.
+    if u.menu is .Some(_) && u.kind != 0 && u.kind != DRAGGED { u.menu_input() }
     let t = u.theme()
     u.fill(Rect { x: 0, y: 0, w: u.w, h: u.h }, t.background)
     true

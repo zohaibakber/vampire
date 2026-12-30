@@ -1,5 +1,5 @@
 PROTOCOLS := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
-GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf fractional-scale viewporter wlr-layer-shell ext-data-control wlr-data-control text-input-v3 input-method-v2 virtual-keyboard-v1,native/generated/$(p).c native/generated/$(p).h)
+GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf fractional-scale viewporter wlr-layer-shell ext-data-control wlr-data-control text-input-v3 input-method-v2 virtual-keyboard-v1,native/generated/$(p).c native/generated/$(p).h) native/generated/viewporter-client.h
 
 .PHONY: build prepare check smoke
 build: prepare
@@ -33,13 +33,17 @@ native/generated/%.h:
 	mkdir -p $(@D)
 	wayland-scanner server-header $(XML) $@
 
+native/generated/viewporter-client.h:
+	mkdir -p $(@D)
+	wayland-scanner client-header $(PROTOCOLS)/stable/viewporter/viewporter.xml $@
+
 check: prepare
 	blood check
 	blood test
 	blood lint
 
 # Each runs on its own private display, socket and bus, so they run side by side.
-SMOKE := input popup layer bus greeter job sound shot notify settings files xwayland dnd displays scale ime
+SMOKE := input popup layer bus greeter job sound shot notify settings files files_drag xwayland dnd displays scale ime
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build
 	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)

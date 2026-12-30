@@ -1,0 +1,52 @@
+namespace vampire
+
+test "the URI list carries any name, in both directions" {
+    let odd: Vec<u8> = ['/', 't', '/', 'a', ' ', 0xFF, '\n', '%', '#']
+    let list = uri_list([odd.clone(), bytes_of("/b")])
+    assert same_bytes(list, bytes_of("file:///t/a%20%FF%0A%25%23\r\nfile:///b\r\n"))
+    let back = parse_uri_list(list)
+    assert back.len() == 2 && same_bytes(back[0], odd)
+}
+
+test "only plain local files are taken from another app's list" {
+    let taken = parse_uri_list(bytes_of("# comment\r\nfile://localhost/a\r\nfile:/b\nfile:///c/\r\nfile:///d"))
+    assert taken.len() == 4 && same_bytes(taken[2], bytes_of("/c"))
+    for bad in ["http://h/x", "file://host/etc/x", "file:relative", "file:///", "file:///a/../b", "file:///a/./b",
+        "file:////a", "file:///a%00b", "file:///a/%2E%2E/b", "/etc/passwd", "FILE:///x", ""] {
+        assert parse_uri_list(bytes_of(bad)).is_empty()
+    }
+}
+
+priv fn rule(items: Vec<str>, from: From, offered: u32, into: str) -> (u32, u32) {
+    let paths: Vec<Vec<u8>> = []
+    for item in items { paths.push(bytes_of(item)) }
+    let onto: Dest = if into == "trash" { .Trash } else { .Folder { path: bytes_of(into) } }
+    drop_rule(paths, from, offered, onto, [bytes_of("/"), bytes_of("/usb")])
+}
+
+test "a drag moves on its drive and copies to another" {
+    let both = DND_COPY | DND_MOVE
+    assert rule(["/a/x"], .Here, both, "/a/y") == (both, DND_MOVE)
+    assert rule(["/a/x"], .Files, both, "/usb/y") == (both, DND_COPY)
+    assert rule(["/usb/x"], .Here, both, "/usb/y") == (both, DND_MOVE)
+    assert rule(["/a/x", "/usb/x"], .Here, both, "/a/y") == (both, DND_COPY)
+    // Nothing from another app is moved unless asked to with Shift.
+    assert rule(["/a/x"], .Elsewhere, both, "/a/y") == (both, DND_COPY)
+    // Another window's list may still be on its way.
+    assert rule([], .Files, both, "/a/y") == (both, DND_COPY)
+}
+
+test "a drag refuses what would do nothing, or what was never offered" {
+    let both = DND_COPY | DND_MOVE
+    assert rule(["/a/x"], .Here, both, "/a") == (0, 0)
+    assert rule(["/a/x"], .Here, both, "/a/x") == (0, 0)
+    assert rule(["/a/x"], .Here, both, "/a/x/inside") == (0, 0)
+    assert rule(["/a/x", "/b/y"], .Here, both, "/a") == (both, DND_MOVE)
+    assert rule(["/a/x"], .Elsewhere, DND_MOVE, "/a/y") == (0, 0)
+    assert rule(["/a/x"], .Here, DND_NONE, "/a/y") == (0, 0)
+    // The Trash takes only what may be taken away: not what comes out of the Trash, or is only lent.
+    assert rule(["/a/x"], .Here, both, "trash") == (DND_MOVE, DND_MOVE)
+    assert rule(["/a/x"], .Elsewhere, DND_COPY, "trash") == (0, 0)
+    assert rule(["/t/x"], .Here, DND_COPY, "/a") == (DND_COPY | DND_MOVE, DND_MOVE)
+    assert dnd_choose(DND_COPY, DND_COPY | DND_MOVE, DND_MOVE, SHIFT) == DND_COPY
+}

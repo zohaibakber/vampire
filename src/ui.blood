@@ -243,6 +243,9 @@ fn Ui.unclip(mut u: Ui) needs { Host } {
 
 fn Ui.fill(u: Ui, r: Rect, rgb: u32) needs { Host } { u.s.canvas.box(u.screen(r), rgb) }
 
+/// The same, for drawings made of many small parts.
+fn Ui.dot(u: Ui, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } { u.fill(Rect { x, y, w, h }, rgb) }
+
 /// One line of text, centred on the height of r and shortened to its width.
 fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
     let b = u.screen(r)

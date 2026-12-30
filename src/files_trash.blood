@@ -1,0 +1,427 @@
+namespace vampire
+
+// The trash, as in the freedesktop Trash specification 1.0.
+
+priv const INFO_MAX: u64 = 65536
+
+/// A trash folder, and for one on another drive the folder its paths start from.
+@derive(Eq, Show)
+struct Bin { root: Vec<u8>, top: Vec<u8> }
+
+/// One thing in a trash.
+struct Trashed {
+    bin: Vec<u8>
+    top: Vec<u8>
+    /// Its name under files/.
+    name: Vec<u8>
+    /// Where it came from, or empty when that is unknown or cannot be trusted.
+    origin: Vec<u8>
+    deleted: str
+    /// As it was listed: files/, the item, and its record. Deleting for good checks all three.
+    holder: Meta = Meta {}
+    item: Meta = Meta {}
+    record: Vec<u8> = []
+    noted: Meta = Meta {}
+}
+
+fn Trashed.title(t: Trashed) -> Vec<u8> { if t.origin.is_empty() { t.name.clone() } else { leaf_name(t.origin) } }
+fn Trashed.path(t: Trashed) -> Vec<u8> { join_path(join_path(t.bin, "files"), t.name) }
+
+fn Trashed.dup(t: Trashed) -> Trashed {
+    Trashed {
+        bin: t.bin.clone(), top: t.top.clone(), name: t.name.clone(), origin: t.origin.clone(), deleted: t.deleted.clone()
+        holder: t.holder, item: t.item, record: t.record.clone(), noted: t.noted
+    }
+}
+
+priv fn info_name(name: [u8]) -> Vec<u8> {
+    let out = name.to_vec()
+    out.push_bytes(".trashinfo")
+    out
+}
+
+fn percent_encode(path: [u8]) -> str {
+    let out = ""
+    let digits = "0123456789ABCDEF"
+    for b in path {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b & 127)
+        } else {
+            out.push("%")
+            out.push_byte(digits.byte((b >> 4).to_u64()) & 127)
+            out.push_byte(digits.byte((b & 15).to_u64()) & 127)
+        }
+    }
+    out
+}
+
+priv fn hex(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
+    else { .None }
+}
+
+fn percent_decode(text: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(text.len())
+    let i = 0u64
+    while i < text.len() {
+        if text[i] == '%' && i + 2 < text.len() {
+            if hex(text[i + 1]) is .Some(high) {
+                if hex(text[i + 2]) is .Some(low) {
+                    out.push(high * 16 + low)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push(text[i])
+        i += 1
+    }
+    out
+}
+
+fn info_text(path: [u8], when: str) -> Vec<u8> {
+    bytes_of("[Trash Info]\nPath=${percent_encode(path)}\nDeletionDate=$when\n")
+}
+
+/// Where a trashed item came from and when. `top` is empty for the home trash. A path that would
+/// climb out of its drive is not trusted: the origin comes back empty.
+fn parse_info(text: [u8], top: [u8]) -> (Vec<u8>, str) {
+    let origin: Vec<u8> = []
+    let deleted = ""
+    let at = 0u64
+    let inside = false
+    while at < text.len() {
+        let start = at
+        let end = std.bytes.next_line(text, mut at)
+        let line = text[start..end]
+        if !line.is_empty() && line[0] == '[' {
+            inside = same_bytes(line, "[Trash Info]")
+        } else if inside && line.len() > 5 && same_bytes(line[0..5], "Path=") && origin.is_empty() {
+            origin = percent_decode(line[5..line.len()])
+        } else if inside && line.len() > 13 && same_bytes(line[0..13], "DeletionDate=") && deleted.is_empty() {
+            deleted = std.text.from_utf8_lossy(line[13..std.num.min(line.len(), 40)])
+        }
+    }
+    if origin.is_empty() { return (origin, deleted) }
+    for b in origin { if b == 0 { return ([], deleted) } }
+    for part in parts_of(origin) {
+        if part.len() == 2 && part[0] == '.' && part[1] == '.' { return ([], deleted) }
+    }
+    let absolute = origin[0] == '/'
+    // Only the home trash may name a place anywhere. A drive's trash speaks for that drive alone.
+    if top.is_empty() { return (if absolute { origin } else { [] }, deleted) }
+    (if absolute { [] } else { join_path(top, origin) }, deleted)
+}
+
+priv fn info_date(t: [i32; 6]) -> str { "${t[0]}-${two(t[1])}-${two(t[2])}T${two(t[3])}:${two(t[4])}:${two(t[5])}" }
+
+/// The highest folder above `dir` that is still on its drive.
+priv fn top_of(dir: [u8]) -> Vec<u8> needs { std.os.Libc } {
+    let at = dir.to_vec()
+    let .Some(here) = look_path(at) else { return at }
+    while at.len() > 1 {
+        let up = parent_path(at)
+        let .Some(m) = look_path(up) else { break }
+        if m.dev != here.dev { break }
+        at = up
+    }
+    at
+}
+
+priv fn own_dir(path: [u8]) -> bool needs { Posix, std.os.Libc } {
+    let .Some(m) = look_path(path) else { return false }
+    m.folder() && m.uid == Posix.getuid()
+}
+
+/// $topdir/.Trash/$uid when an administrator set that up, else $topdir/.Trash-$uid.
+priv fn drive_bin(top: [u8]) -> Vec<u8> needs { Posix, std.os.Libc } {
+    let uid = "${Posix.getuid()}"
+    let shared = join_path(top, ".Trash")
+    if look_path(shared) is .Some(m) {
+        // It must be a real folder with the sticky bit, or others could swap files in it.
+        if m.folder() && m.mode & 0o1000 != 0 {
+            let mine = join_path(shared, uid)
+            best_effort(try make_one(mine))
+            if own_dir(mine) { return mine }
+        }
+    }
+    join_path(top, ".Trash-$uid")
+}
+
+priv fn make_one(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_bytes(parent_path(path))?
+    defer std.os.DirFd.close_quiet(move dir)
+    dir.mkdir_at_bytes(leaf_name(path), 0o700u32)?
+}
+
+/// The trash that items in `folder` go to, made ready. Empty root when there is none.
+fn bin_for(folder: [u8], data: [u8]) -> Bin needs { Posix, std.os.Libc } {
+    let none = Bin { root: [], top: [] }
+    best_effort(try make_dirs(data))
+    let .Some(home) = look_path(data) else { return none }
+    let .Some(here) = look_path(folder) else { return none }
+    let bin = if here.dev == home.dev {
+        Bin { root: join_path(data, "Trash"), top: [] }
+    } else {
+        let top = top_of(folder)
+        let root = drive_bin(top)
+        Bin { root, top }
+    }
+    best_effort(try make_one(bin.root))
+    // Someone else's folder or a link here would send files where they should not go.
+    if !own_dir(bin.root) { return none }
+    best_effort(try make_one(join_path(bin.root, "files")))
+    best_effort(try make_one(join_path(bin.root, "info")))
+    if !own_dir(join_path(bin.root, "files")) || !own_dir(join_path(bin.root, "info")) { return none }
+    bin
+}
+
+fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { Posix, std.os.Libc, std.os.FdAtSys } {
+    let folder = parent_path(item)
+    let name = leaf_name(item)
+    let src = match try std.os.DirFd.open_dir_bytes(folder) {
+        .Ok(d) => d,
+        .Err(e) => {
+            run.fail(w, item, reason(e))
+            return
+        },
+    }
+    defer std.os.DirFd.close_quiet(move src)
+    let from = match try look(src, name) {
+        .Ok(m) => m,
+        .Err(e) => {
+            run.fail(w, item, reason(e))
+            return
+        },
+    }
+    let bin = bin_for(folder, data)
+    let no_trash = "there is no Trash on this drive. Press Shift+Delete to delete it for good"
+    if bin.root.is_empty() {
+        run.fail(w, item, no_trash)
+        return
+    }
+    let .Ok(files) = try std.os.DirFd.open_dir_bytes(join_path(bin.root, "files")) else {
+        run.fail(w, item, no_trash)
+        return
+    }
+    defer std.os.DirFd.close_quiet(move files)
+    let .Ok(info) = try std.os.DirFd.open_dir_bytes(join_path(bin.root, "info")) else {
+        run.fail(w, item, no_trash)
+        return
+    }
+    defer std.os.DirFd.close_quiet(move info)
+    if from.folder() && contains(from, files) {
+        run.fail(w, item, "the Trash cannot be moved into itself")
+        return
+    }
+    // Paths in a drive's trash start at the drive, so it can be read wherever it is mounted.
+    let recorded = if bin.top.is_empty() { item.to_vec() }
+        else {
+            let skip = if bin.top.len() == 1 { 1u64 } else { bin.top.len() + 1 }
+            if !within(item, bin.top) || item.len() <= skip {
+                run.fail(w, item, no_trash)
+                return
+            }
+            item[skip..item.len()].to_vec()
+        }
+    let text = info_text(recorded, info_date(local_time(now_seconds())))
+    for n in 1..10000u64 {
+        // The info file, made only if it is new, is what reserves the name.
+        let room = NAME_MAX - 10
+        let kept = if n == 1 { marked_name(name, "", from.folder(), room) } else { marked_name(name, ".$n", from.folder(), room) }
+        let create = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
+        let out = match try info.open_at_bytes(info_name(kept), create, 0o600u32) {
+            .Ok(fd) => fd,
+            .Err(e) => {
+                if e.code == std.os.EEXIST { continue }
+                run.fail(w, item, reason(e))
+                return
+            },
+        }
+        let why = ""
+        match try out.pwrite(text, 0) {
+            .Ok(n) => if n != text.len() { why = "the drive is full" },
+            .Err(e) => why = reason(e),
+        }
+        let record = match try out.fstat() { .Ok(st) => identity(st), .Err(_) => Meta {} }
+        if (try std.os.close(move out)) is .Err(e) {
+            if why.is_empty() { why = reason(e) }
+        }
+        if why.is_empty() {
+            match try move_name(src, name, files, kept, false) {
+                .Ok(_) => {
+                    let _ = w.count.fetch_add(1u64, .Relaxed)
+                    return
+                },
+                .Err(e) => {
+                    if e.code == std.os.EEXIST {
+                        best_effort_str(remove(info, info_name(kept), record, false))
+                        continue
+                    }
+                    why = if e.code == std.os.EXDEV {
+                        "it cannot be moved to the Trash from here. Press Shift+Delete to delete it for good"
+                    } else { reason(e) }
+                },
+            }
+        }
+        best_effort_str(remove(info, info_name(kept), record, false))
+        run.fail(w, item, why)
+        return
+    }
+    run.fail(w, item, "the Trash holds too many items with this name")
+}
+
+fn now_seconds() -> i64 needs { Posix } {
+    let unused = 0i64
+    Posix.time(mut unused)
+}
+
+priv fn read_small(dir: std.os.DirFd, name: [u8]) -> Vec<u8> needs { std.os.Libc, std.os.FdAtSys } {
+    let how = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let .Ok(fd) = try dir.open_at_bytes(name, how, 0u32) else { return [] }
+    defer shut(move fd)
+    let .Ok(st) = try fd.fstat() else { return [] }
+    let size = std.sys.stat_size(st).to_u64()
+    if identity(st).kind != REGULAR || size > INFO_MAX { return [] }
+    let buf = Vec.filled<u8>(size, 0u8)
+    let .Ok(got) = try fd.pread(mut buf, 0) else { return [] }
+    buf.view_of()[0..got].to_vec()
+}
+
+/// What the given trashes hold, newest first.
+fn trash_contents(bins: Vec<Bin>) -> Vec<Trashed> needs { Posix, std.os.Libc, std.os.FdAtSys } {
+    let out: Vec<Trashed> = []
+    for bin in bins {
+        let .Ok(files) = try std.os.DirFd.open_dir_nofollow_bytes(join_path(bin.root, "files")) else { continue }
+        defer std.os.DirFd.close_quiet(move files)
+        let .Ok(info) = try std.os.DirFd.open_dir_nofollow_bytes(join_path(bin.root, "info")) else { continue }
+        defer std.os.DirFd.close_quiet(move info)
+        let .Ok(all) = try names_in(files) else { continue }
+        let holder = held(files)
+        for name in all {
+            let record = read_small(info, info_name(name))
+            let (origin, deleted) = parse_info(record, bin.top)
+            out.push(Trashed {
+                bin: bin.root.clone(), top: bin.top.clone(), name: name.clone(), origin, deleted, holder
+                item: there(files, name) ?? Meta {}, record, noted: there(info, info_name(name)) ?? Meta {}
+            })
+        }
+    }
+    out.sort_by { a, b => std.text.cmp(b.deleted, a.deleted) }
+    out
+}
+
+/// The home trash and the ones on the given mounted drives that exist.
+fn trash_bins(data: [u8], mounts: Vec<Vec<u8>>) -> Vec<Bin> needs { Posix, std.os.Libc } {
+    let home = join_path(data, "Trash")
+    let out: Vec<Bin> = []
+    if own_dir(home) { out.push(Bin { root: home.clone(), top: [] }) }
+    let uid = "${Posix.getuid()}"
+    for top in mounts {
+        for root in [join_path(join_path(top, ".Trash"), uid), join_path(top, ".Trash-$uid")] {
+            if own_dir(root) && out.find_index({ b => same_bytes(b.root, root) }) is .None {
+                out.push(Bin { root: root.clone(), top: top.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// The trash as a folder: names as they were, and when each went.
+fn trash_entries(items: Vec<Trashed>) -> Vec<Entry> {
+    let out = Vec.with_capacity<Entry>(items.len())
+    for i in 0..items.len() {
+        let title = items[i].title()
+        let e = entry_for(title, readable(title), items[i].item, items[i].item)
+        // Sorting by date means by when it was thrown away. They arrive newest first.
+        e.time = items.len().to_i64() - i.to_i64()
+        out.push(e)
+    }
+    out
+}
+
+fn restore_item(mut run: Run, w: Wire, t: Trashed) needs { Posix, std.os.Libc, std.os.FdAtSys } {
+    if t.origin.is_empty() {
+        run.fail(w, t.name, "where it came from is not known. Cut it and paste it where you want it")
+        return
+    }
+    let folder = parent_path(t.origin)
+    if t.top.is_empty() {
+        if (try make_dirs(folder)) is .Err(e) {
+            run.fail(w, t.origin, reason(e))
+            return
+        }
+    } else if !make_dirs_below(t.top, folder) {
+        run.fail(w, t.origin, "its old folder cannot be used")
+        return
+    }
+    let dst = match try std.os.DirFd.open_dir_bytes(folder) {
+        .Ok(d) => d,
+        .Err(e) => {
+            run.fail(w, t.origin, reason(e))
+            return
+        },
+    }
+    defer std.os.DirFd.close_quiet(move dst)
+    let _ = place_path(mut run, w, t.path(), dst, leaf_name(t.origin))
+    // The record goes only once the item has really left the trash.
+    if look_path(t.path()) is .None { forget(t) }
+}
+
+/// Removes the record of an item that has left the trash.
+priv fn forget(t: Trashed) needs { std.os.Libc } {
+    let .Ok(info) = try std.os.DirFd.open_dir_nofollow_bytes(join_path(t.bin, "info")) else { return }
+    defer std.os.DirFd.close_quiet(move info)
+    best_effort_str(remove(info, info_name(t.name), t.noted, true))
+}
+
+/// Makes `folder` inside the drive `top` without following any link, which could lead off it.
+priv fn make_dirs_below(top: [u8], folder: [u8]) -> bool needs { Posix, std.os.Libc } {
+    if !within(folder, top) { return false }
+    let .Ok(at) = try std.os.DirFd.open_dir_bytes(top) else { return false }
+    defer std.os.DirFd.close_quiet(move at)
+    for part in parts_of(folder[top.len()..folder.len()]) {
+        let made = (try at.mkdir_at_bytes(part, 0o777u32)) is .Ok(_)
+        let .Ok(next) = try open_under(at, part) else { return false }
+        // What is about to be moved in must not rest on folders that only memory knows of.
+        if made && ((try flush(next)) is .Err(_) || (try flush(at)) is .Err(_)) {
+            std.os.DirFd.close_quiet(move next)
+            return false
+        }
+        std.os.DirFd.close_quiet(move at)
+        at = next
+    }
+    true
+}
+
+/// Deletes one item for good, if it is still the one the question was about.
+fn purge_item(mut run: Run, w: Wire, t: Trashed) needs { Posix, std.os.Libc, std.os.FdAtSys } {
+    let path = t.path()
+    let .Ok(files) = try std.os.DirFd.open_dir_nofollow_bytes(join_path(t.bin, "files")) else {
+        run.fail(w, path, "the Trash cannot be opened")
+        return
+    }
+    defer std.os.DirFd.close_quiet(move files)
+    let .Ok(info) = try std.os.DirFd.open_dir_nofollow_bytes(join_path(t.bin, "info")) else {
+        run.fail(w, path, "the Trash cannot be opened")
+        return
+    }
+    defer std.os.DirFd.close_quiet(move info)
+    let here = held(files)
+    let found = there(files, t.name)
+    if !here.same(t.holder) || !same_bytes(read_small(info, info_name(t.name)), t.record) {
+        run.fail(w, path, ASKED_BEFORE)
+        return
+    }
+    let .Some(m) = found else { return }
+    if !m.same(t.item) {
+        run.fail(w, path, ASKED_BEFORE)
+        return
+    }
+    if erase(mut run, w, files, here, t.name, m, path, 0, false) {
+        best_effort_str(remove(info, info_name(t.name), t.noted, true))
+    }
+}

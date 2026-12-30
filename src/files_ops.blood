@@ -1,273 +1,55 @@
 namespace vampire
 
-// Everything Files does to the disk and to file names, with no drawing.
+// Everything Files changes on the disk. Changes go through open directory descriptors and never
+// follow a link: the link is the item.
 //
-// Names and paths are raw bytes, because Linux names need not be text. Changes go through open
-// directory descriptors and never follow a link: the link is the item.
+// Other programs work in the same folders. Nothing is removed or given a real name unless the name
+// still means what it did when we last looked: see `still`.
 
-/// The few libc calls that std only offers for names that are text.
-shareable extern service Posix {
-    fn readlinkat(dir: i32, @ptr name: [u8], @ptr mut into: [u8], size: u64) -> i64 fails { std.os.Errno } = "readlinkat"
-    fn symlinkat(@ptr target: [u8], dir: i32, @ptr name: [u8]) -> i32 fails { std.os.Errno } = "symlinkat"
-    fn renameat2(from: i32, @ptr name: [u8], to: i32, @ptr as_name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "renameat2"
-    fn utimensat(dir: i32, @ptr name: [u8], times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat"
-    fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod"
-    fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync"
-    fn getuid() -> u32 = "getuid"
-    fn localtime(mut time: i64, @ptr mut out: [i32]) -> u64 = "localtime_r"
-    fn time(mut out: i64) -> i64 = "time"
-    fn getpid() -> i32 = "getpid"
-}
-
-priv const NOFOLLOW_AT: i32 = 0x100
 priv const REMOVE_DIR: i32 = 0x200
 priv const NOREPLACE: u32 = 1
-priv const TYPE: u32 = 0o170000
-priv const DIR: u32 = 0o040000
-priv const REGULAR: u32 = 0o100000
-priv const LINK: u32 = 0o120000
-const NAME_MAX: u64 = 255
-/// Each level of a tree holds two descriptors, so very deep trees are refused rather than half done.
-priv const DEPTH_MAX: u64 = 200
+priv const SEEK_DATA: i32 = 3
+priv const SEEK_HOLE: i32 = 4
+priv const ENXIO: i32 = 6
 priv const CHUNK: u64 = 1048576
-priv const INFO_MAX: u64 = 65536
 /// Failures listed by name. Any further ones are only counted.
 const FAILURES_KEPT: u64 = 500
+priv const CHANGED: str = "something else changed it"
+const ASKED_BEFORE: str = "it changed after you were asked, so it was left"
 
-// ---- names and paths ----
+// ---- the guard ----
 
-fn bytes_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
-
-/// `b` with the NUL that C wants.
-priv fn z(b: [u8]) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(b.len() + 1)
-    out.push_bytes(b)
-    out.push(0u8)
-    out
+/// True while `name` still means what `was` describes: the same object, and with `untouched` one
+/// that nothing has written to or altered since.
+priv fn still(dir: std.os.DirFd, name: [u8], was: Meta, untouched: bool) -> bool needs { std.os.Libc } {
+    let .Some(now) = there(dir, name) else { return false }
+    if untouched { now.unchanged(was) } else { now.same(was) }
 }
 
-fn join_path(dir: [u8], name: [u8]) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(dir.len() + name.len() + 1)
-    out.push_bytes(dir)
-    if dir.is_empty() || dir[dir.len() - 1] != '/' { out.push('/') }
-    out.push_bytes(name)
-    out
-}
-
-priv fn last_slash(path: [u8]) -> u64 {
-    let i = path.len()
-    while i > 0 && path[i - 1] != '/' { i -= 1 }
-    i
-}
-
-/// The folder holding `path`. "/" holds itself.
-fn parent_path(path: [u8]) -> Vec<u8> {
-    let i = last_slash(path)
-    if i <= 1 { return bytes_of("/") }
-    path[0..i - 1].to_vec()
-}
-
-fn leaf_name(path: [u8]) -> Vec<u8> { path[last_slash(path)..path.len()].to_vec() }
-
-/// True when `path` is `dir` or lies inside it.
-fn within(path: [u8], dir: [u8]) -> bool {
-    if path.len() < dir.len() || std.bytes.cmp(path[0..dir.len()], dir) != .Equal { return false }
-    path.len() == dir.len() || dir[dir.len() - 1] == '/' || path[dir.len()] == '/'
-}
-
-/// The absolute path that typed text means, seen from `from`. "." and ".." are folded away.
-fn typed_path(text: [u8], from: [u8], home: [u8]) -> Vec<u8> {
-    let whole = if text.len() == 1 && text[0] == '~' { home.to_vec() }
-        else if text.len() > 1 && text[0] == '~' && text[1] == '/' { join_path(home, text[2..text.len()]) }
-        else if !text.is_empty() && text[0] == '/' { text.to_vec() }
-        else { join_path(from, text) }
-    let out = bytes_of("/")
-    for part in parts_of(whole) {
-        if part.len() == 1 && part[0] == '.' { continue }
-        if part.len() == 2 && part[0] == '.' && part[1] == '.' {
-            out = parent_path(out)
-        } else {
-            out = join_path(out, part)
-        }
-    }
-    out
-}
-
-/// The non-empty pieces between slashes.
-fn parts_of(path: [u8]) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = []
-    let start = 0u64
-    for i in 0..=path.len() {
-        if i == path.len() || path[i] == '/' {
-            if i > start { out.push(path[start..i].to_vec()) }
-            start = i + 1
-        }
-    }
-    out
-}
-
-/// Invisible marks that reorder text can make "gpj.exe" read as "exe.jpg".
-priv fn hides(c: u32) -> bool {
-    c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E)
-        || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF
-}
-
-/// True when the bytes read as exactly the text that is shown.
-fn plain_name(name: [u8]) -> bool {
-    let .Ok(text) = try std.text.from_utf8_slice(name) else { return false }
-    for c in text.chars() { if hides(c) { return false } }
-    true
-}
-
-/// A name or path made safe to show: what cannot be read becomes a mark.
-fn readable(name: [u8]) -> str {
-    let text = std.text.from_utf8_lossy(name)
-    let odd = false
-    for c in text.chars() { if hides(c) { odd = true } }
-    if !odd { return text }
-    let out = ""
-    for c in text.chars() {
-        if hides(c) { out.push("\u{FFFD}") } else { out.push_char(std.text.Char(c)) }
-    }
-    out
-}
-
-/// A path as text to paste. An odd one is quoted so that a shell reads back the same bytes and
-/// nothing in it runs.
-fn pasteable(path: [u8]) -> str {
-    if plain_name(path) { return std.text.from_utf8_lossy(path) }
-    let out = "$'"
-    let digits = "0123456789abcdef"
-    for b in path {
-        if b >= 32 && b < 127 && b != '\'' && b != '\\' {
-            out.push_byte(b & 127)
-        } else {
-            out.push("\\x")
-            out.push_byte(digits.byte((b >> 4).to_u64()) & 127)
-            out.push_byte(digits.byte((b & 15).to_u64()) & 127)
-        }
-    }
-    out.push("'")
-    out
-}
-
-/// Why `name` cannot name a file, or "".
-fn bad_name(name: [u8]) -> str {
-    if name.is_empty() { return "Type a name." }
-    if name.len() > NAME_MAX { return "That name is too long." }
-    if (name.len() == 1 && name[0] == '.') || (name.len() == 2 && name[0] == '.' && name[1] == '.') {
-        return "That name is reserved."
-    }
-    for b in name { if b == '/' || b == 0 { return "A name cannot contain /." } }
+/// The only way anything is removed. "" when it was, else why not.
+///
+/// Linux cannot check and remove in one step, so something could still slip in between. The two
+/// calls are kept consecutive, here and in `publish`, to keep that moment as small as it gets.
+fn remove(dir: std.os.DirFd, name: [u8], was: Meta, untouched: bool) -> str needs { std.os.Libc } {
+    let flags = if was.folder() { REMOVE_DIR } else { 0 }
+    if !still(dir, name, was, untouched) { return CHANGED }
+    if (try dir.unlink_at_bytes(name, flags)) is .Err(e) { return reason(e) }
     ""
 }
 
-/// How many bytes come before the extension. Folders have none, and ".tar.gz" counts as one.
-fn stem_len(name: [u8], folder: bool) -> u64 {
-    if folder { return name.len() }
-    let i = name.len()
-    while i > 1 && name[i - 1] != '.' { i -= 1 }
-    // A leading dot hides a file, it does not start an extension.
-    if i <= 1 || name.len() - i > 16 { return name.len() }
-    let dot = i - 1
-    if dot > 4 && std.bytes.cmp(name[dot - 4..dot], ".tar") == .Equal { return dot - 4 }
-    dot
-}
-
-/// `name` with `extra` before its extension, cut so that it still fits in a directory.
-fn marked_name(name: [u8], extra: [u8], folder: bool, room: u64) -> Vec<u8> {
-    let stem = stem_len(name, folder)
-    let tail = name.len() - stem
-    let most = room - std.num.min(room, extra.len() + tail)
-    let cut = std.num.min(stem, most)
-    // Do not cut a character in two.
-    while cut > 0 && cut < stem && name[cut] & 0xC0 == 0x80 { cut -= 1 }
-    let out = name[0..cut].to_vec()
-    out.push_bytes(extra)
-    out.push_bytes(name[stem..name.len()])
-    if out.len() > room { return out[0..room].to_vec() }
-    out
-}
-
-/// How a second item of a name is told apart: "a (2)" or "a (copy)".
-@derive(Copy, Eq)
-enum Second { Numbered, Copied }
-
-/// The n-th choice for a second item of this name, from 1.
-fn spare_name(name: [u8], n: u64, second: Second, folder: bool) -> Vec<u8> {
-    let extra = if second == .Numbered { " (${n + 1})" } else if n == 1 { " (copy)" } else { " (copy $n)" }
-    marked_name(name, extra, folder, NAME_MAX)
-}
-
-// ---- one directory at a time ----
-
-@derive(Copy)
-struct Meta { kind: u32, mode: u32, size: u64, sec: i64, nsec: i64, dev: u64, ino: u64, uid: u32 }
-
-fn Meta.folder(m: Meta) -> bool { m.kind == DIR }
-priv fn Meta.same(m: Meta, o: Meta) -> bool { m.dev == o.dev && m.ino == o.ino }
-
-priv fn meta_of(st: std.sys.CStat) -> Meta {
-    let mode = std.sys.stat_mode(st).to_u32()
-    let at = std.sys.stat_mtime(st)
-    Meta {
-        kind: mode & TYPE, mode: mode & 0o7777, size: std.sys.stat_size(st).to_u64(), sec: at.sec, nsec: at.nsec,
-        dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st), uid: std.sys.stat_uid(st)
-    }
-}
-
-/// The entry itself, not what a link points to.
-priv fn look(dir: std.os.DirFd, name: [u8]) -> Meta needs { std.os.Libc } fails { std.os.Errno } {
-    meta_of(dir.fstatat_bytes(name, NOFOLLOW_AT)?)
-}
-
-priv fn there(dir: std.os.DirFd, name: [u8]) -> Option<Meta> needs { std.os.Libc } {
-    let .Ok(m) = try look(dir, name) else { return .None }
-    .Some(m)
-}
-
-fn look_path(path: [u8]) -> Option<Meta> needs { std.os.Libc } {
-    let .Ok(dir) = try std.os.DirFd.open_dir_bytes(parent_path(path)) else { return .None }
-    defer std.os.DirFd.close_quiet(move dir)
-    let name = leaf_name(path)
-    if name.is_empty() {
-        let .Ok(st) = try dir.fstatat_bytes(".", 0) else { return .None }
-        return .Some(meta_of(st))
-    }
-    there(dir, name)
-}
-
-/// For what is only tidying, or a nicety some drives cannot hold, where nothing is lost when it fails.
-priv fn best_effort<T, E>(move _outcome: Result<T, E>) {}
-
-priv fn raw(dir: std.os.DirFd) -> i32 { dir.borrow_dir().raw_fd() }
-
-priv fn shut(move fd: std.os.Fd) needs { std.os.Libc } { best_effort(try std.os.close(move fd)) }
-
-/// Every name in a directory that was just opened, except "." and "..".
-priv fn names_in(dir: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.FdAtSys } fails { std.os.Errno } {
-    let out: Vec<Vec<u8>> = []
-    let buf = Vec.filled<u8>(32768, 0u8)
-    loop {
-        let got = std.os.getdents64(raw(dir), mut buf)?
-        if got <= 0 { break }
-        let at = 0u64
-        while at < got.to_u64() {
-            // struct linux_dirent64: ino, off, u16 length, u8 type, then the name.
-            let length = buf[at + 16].to_u64() + buf[at + 17].to_u64() * 256
-            let end = at + 19
-            while buf[end] != 0 { end += 1 }
-            let name = buf.view_of()[at + 19..end]
-            let dots = (name.len() == 1 && name[0] == '.') || (name.len() == 2 && name[0] == '.' && name[1] == '.')
-            if !dots { out.push(name.to_vec()) }
-            at += length
-        }
-    }
-    out
+/// Gives what was built under `stage` its real name: only while the hidden name holds what we made,
+/// and only over the item `over` that the user agreed to replace. "" or why not.
+priv fn publish(dir: std.os.DirFd, stage: [u8], made: Meta, target: [u8], over: Option<Meta>) -> str
+    needs { Posix, std.os.Libc }
+{
+    if over is .Some(was) && !still(dir, target, was, true) { return "what it would replace has changed, so both were left" }
+    if !still(dir, stage, made, false) { return "something else took the place of its unfinished copy" }
+    if (try move_name(dir, stage, dir, target, over is .Some(_))) is .Err(e) { return reason(e) }
+    ""
 }
 
 /// Renames without taking another item's place, unless `over` says to.
-priv fn move_name(from: std.os.DirFd, name: [u8], to: std.os.DirFd, as_name: [u8], over: bool)
+fn move_name(from: std.os.DirFd, name: [u8], to: std.os.DirFd, as_name: [u8], over: bool)
     needs { Posix, std.os.Libc } fails { std.os.Errno }
 {
     if over {
@@ -282,40 +64,46 @@ priv fn move_name(from: std.os.DirFd, name: [u8], to: std.os.DirFd, as_name: [u8
     }
 }
 
-priv fn open_under(dir: std.os.DirFd, name: [u8]) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
-    dir.open_dir_at_nofollow_bytes(name)?
-}
-
-/// mkdir -p, for bytes. New folders are private.
-priv fn make_dirs(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    let at = std.os.DirFd.open_dir("/")?
-    defer std.os.DirFd.close_quiet(move at)
-    for part in parts_of(path) {
-        if (try at.mkdir_at_bytes(part, 0o700u32)) is .Err(e) {
-            if e.code != std.os.EEXIST { fail e }
-        }
-        let next = at.open_dir_at_bytes(part)?
-        std.os.DirFd.close_quiet(move at)
-        at = next
+/// Puts a folder's entries on the drive. Some file systems cannot flush one folder, and then the
+/// whole drive is flushed.
+fn flush(dir: std.os.DirFd) needs { Posix, std.os.Libc } fails { std.os.Errno } {
+    if (try Posix.fsync(raw(dir))) is .Err(e) {
+        if e.code != std.os.EINVAL { fail e }
+        let _ = Posix.syncfs(raw(dir))?
     }
 }
 
-/// A plain sentence for what the system said.
-fn reason(e: std.os.Errno) -> str {
-    match e.code {
-        1 | 13 => "you do not have permission",
-        2 => "it is no longer there",
-        5 => "the drive reported a read or write error",
-        16 => "it is in use",
-        17 => "something with that name is already there",
-        18 => "it is on another drive",
-        27 => "it is too large for this drive",
-        28 | 122 => "the drive is full",
-        30 => "the drive is read-only",
-        36 => "the name is too long",
-        39 => "the folder is not empty",
-        40 => "it is a link, not a folder",
-        _ => e.message(),
+/// For what is only tidying, or a nicety some drives cannot hold, where nothing is lost when it fails.
+fn best_effort<T, E>(move _outcome: Result<T, E>) {}
+
+/// The same for a removal whose refusal means the thing is no longer ours to tidy.
+fn best_effort_str(_why: str) {}
+
+fn shut(move fd: std.os.Fd) needs { std.os.Libc } { best_effort(try std.os.close(move fd)) }
+
+/// mkdir -p, for bytes. New folders are private, and on the drive before anything goes into them.
+fn make_dirs(path: [u8]) needs { Posix, std.os.Libc } fails { std.os.Errno } {
+    let at = std.os.DirFd.open_dir("/")?
+    defer std.os.DirFd.close_quiet(move at)
+    for part in parts_of(path) {
+        let made = true
+        if (try at.mkdir_at_bytes(part, 0o700u32)) is .Err(e) {
+            if e.code != std.os.EEXIST { fail e }
+            made = false
+        }
+        let next = at.open_dir_at_bytes(part)?
+        if made {
+            let flushed = try {
+                flush(next)?
+                flush(at)?
+            }
+            if flushed is .Err(e) {
+                std.os.DirFd.close_quiet(move next)
+                fail e
+            }
+        }
+        std.os.DirFd.close_quiet(move at)
+        at = next
     }
 }
 
@@ -365,10 +153,13 @@ fn Wire.release(move w: Wire) {
 
 fn Wire.say(w: Wire, move r: Report) { let _ = w.reports.try_send(r) }
 
+/// What a question about deleting was about: the path, the folder it was in and the thing itself.
+struct Sighted { path: Vec<u8>, folder: Meta, item: Meta }
+
 enum Work {
     Copy { items: Vec<Vec<u8>>, into: Vec<u8> }
     Move { items: Vec<Vec<u8>>, into: Vec<u8> }
-    Delete { items: Vec<Vec<u8>> }
+    Delete { items: Vec<Sighted> }
     Trash { items: Vec<Vec<u8>>, data: Vec<u8> }
     Restore { items: Vec<Trashed> }
     /// Delete for good from the trash.
@@ -395,9 +186,9 @@ struct Run {
     placed: Vec<u8> = []
 }
 
-priv fn Run.halted(run: Run, w: Wire) -> bool { run.stopped || w.stop.load(.Relaxed) >= run.id }
+fn Run.halted(run: Run, w: Wire) -> bool { run.stopped || w.stop.load(.Relaxed) >= run.id }
 
-priv fn Run.fail(mut run: Run, w: Wire, path: [u8], why: str) {
+fn Run.fail(mut run: Run, w: Wire, path: [u8], why: str) {
     run.failures += 1
     if run.failures <= FAILURES_KEPT { w.say(.Failed { name: readable(path), why: why.clone() }) }
 }
@@ -444,51 +235,42 @@ priv fn Run.part_name(mut run: Run) -> Vec<u8> needs { Posix } {
     bytes_of(".vampire-part-${Posix.getpid()}-${run.id}-${run.seq}")
 }
 
-/// Bytes of file content at and under `name`.
-priv fn measure(run: Run, w: Wire, dir: std.os.DirFd, name: [u8], depth: u64) -> u64 needs { std.os.Libc, std.os.FdAtSys } {
-    let .Some(m) = there(dir, name) else { return 0 }
-    if m.kind == REGULAR { return m.size }
-    if !m.folder() || depth >= DEPTH_MAX || run.halted(w) { return 0 }
-    let .Ok(inside) = try open_under(dir, name) else { return 0 }
-    defer std.os.DirFd.close_quiet(move inside)
-    let total = 0u64
-    let .Ok(all) = try names_in(inside) else { return 0 }
-    for child in all { total += measure(run, w, inside, child, depth + 1) }
-    total
-}
+// ---- delete ----
 
-/// Removes `name` and everything under it. `dev` is the drive it must stay on. `ours` marks a
-/// copy this job made, whose folders may be read-only.
-priv fn erase(mut run: Run, w: Wire, dir: std.os.DirFd, name: [u8], path: [u8], dev: u64, depth: u64, ours: bool) -> bool
+/// True when `m`, found in the folder `here`, is reached through another mount, or could be.
+priv fn mounted(here: Meta, m: Meta) -> bool { here.mnt == 0 || m.mnt != here.mnt }
+
+/// Removes `name` in the folder `here`, which was seen to be `was`, and all under it. Nothing
+/// mounted inside is entered. `ours` marks a copy this job made, whose folders may be read-only and
+/// are cleared even after Cancel.
+fn erase(mut run: Run, w: Wire, dir: std.os.DirFd, here: Meta, name: [u8], was: Meta, path: [u8], depth: u64, ours: bool) -> bool
     needs { Posix, std.os.Libc, std.os.FdAtSys }
 {
     if !ours && run.halted(w) { return false }
-    let m = match try look(dir, name) {
-        .Ok(m) => m,
-        .Err(e) => {
-            if e.code == std.os.ENOENT { return true }
-            run.fail(w, path, reason(e))
-            return false
-        },
+    if mounted(here, was) {
+        run.fail(w, path, if here.mnt == 0 { "this system cannot tell mounted drives apart" }
+            else { "it is a separate drive or volume. Unmount it first" })
+        return false
     }
-    let flags = 0i32
-    if m.folder() {
-        if m.dev != dev {
-            run.fail(w, path, "it is a separate drive or volume. Unmount it first")
-            return false
-        }
+    if was.folder() {
         if depth >= DEPTH_MAX {
             run.fail(w, path, "folders are nested too deeply")
             return false
         }
-        flags = REMOVE_DIR
         if (try open_under(dir, name)) is .Ok(inside) {
             defer std.os.DirFd.close_quiet(move inside)
+            // What was opened is what gets emptied, so it is what must be right.
+            let opened = held(inside)
+            if !opened.same(was) || mounted(here, opened) {
+                run.fail(w, path, CHANGED)
+                return false
+            }
             if ours { best_effort(try Posix.fchmod(raw(inside), 0o700u32)) }
             let whole = true
             match try names_in(inside) {
                 .Ok(all) => for child in all {
-                    whole = erase(mut run, w, inside, child, join_path(path, child), dev, depth + 1, ours) && whole
+                    let .Some(m) = there(inside, child) else { continue }
+                    whole = erase(mut run, w, inside, opened, child, m, join_path(path, child), depth + 1, ours) && whole
                 },
                 .Err(e) => {
                     run.fail(w, path, reason(e))
@@ -499,100 +281,213 @@ priv fn erase(mut run: Run, w: Wire, dir: std.os.DirFd, name: [u8], path: [u8], 
             if !whole { return false }
         }
     }
-    if (try dir.unlink_at_bytes(name, flags)) is .Err(e) {
-        run.fail(w, path, reason(e))
+    let why = remove(dir, name, was, false)
+    if !why.is_empty() {
+        run.fail(w, path, why)
         return false
     }
     if !ours { let _ = w.count.fetch_add(1u64, .Relaxed) }
     true
 }
 
-/// Copies the content, mode and time of one regular file to the new name `as_name`.
-/// `keep` waits until it is on the drive, for when the original is about to go.
-priv fn copy_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.DirFd, as_name: [u8], path: [u8], keep: bool) -> bool
-    needs { Posix, std.os.Libc, std.os.FdAtSys }
+/// Deletes for good what a question was about, and nothing that has since taken its place.
+priv fn delete_path(mut run: Run, w: Wire, s: Sighted) needs { Posix, std.os.Libc, std.os.FdAtSys } {
+    let dir = match try std.os.DirFd.open_dir_bytes(parent_path(s.path)) {
+        .Ok(d) => d,
+        .Err(e) => {
+            run.fail(w, s.path, reason(e))
+            return
+        },
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = leaf_name(s.path)
+    if name.is_empty() {
+        run.fail(w, s.path, "the whole file system cannot be deleted")
+        return
+    }
+    // The folder is told by identity, not spelling: a link put in its place leads somewhere else.
+    let here = held(dir)
+    let found = there(dir, name)
+    if !here.same(s.folder) {
+        run.fail(w, s.path, ASKED_BEFORE)
+        return
+    }
+    // Already gone, so there is nothing to do.
+    let .Some(m) = found else { return }
+    if !m.same(s.item) {
+        run.fail(w, s.path, ASKED_BEFORE)
+        return
+    }
+    let _ = erase(mut run, w, dir, here, name, m, s.path, 0, false)
+}
+
+// ---- copy and move ----
+
+/// Copies one regular file, seen as `from`, to the new name `stage`. It comes back still open, so
+/// that publishing can tell it is the file that was written. `keep` waits until it is on the drive,
+/// for when another copy is about to go.
+priv fn copy_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.DirFd, stage: [u8], path: [u8], from: Meta, keep: bool)
+    -> Option<std.os.Fd> needs { Posix, std.os.Libc, std.os.FdAtSys }
 {
     let read = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
     let input = match try src.open_at_bytes(name, read, 0u32) {
         .Ok(fd) => fd,
         .Err(e) => {
             run.fail(w, path, reason(e))
-            return false
+            return .None
         },
     }
     defer shut(move input)
-    let .Ok(st) = try input.fstat() else {
-        run.fail(w, path, "it cannot be read")
-        return false
-    }
-    let before = meta_of(st)
-    if before.kind != REGULAR {
+    let opened = match try input.fstat() { .Ok(st) => identity(st), .Err(_) => Meta {} }
+    if !opened.same(from) {
         run.fail(w, path, "it changed while being copied")
-        return false
+        return .None
     }
     let create = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
-    let output = match try dst.open_at_bytes(as_name, create, 0o600u32) {
+    let output = match try dst.open_at_bytes(stage, create, 0o600u32) {
         .Ok(fd) => fd,
         .Err(e) => {
             run.fail(w, path, reason(e))
-            return false
+            return .None
         },
     }
-    let why = pump(mut run, w, input, output, before)
+    let why = pump(mut run, w, input, mut output, from)
     if why.is_empty() {
         // Some drives cannot hold modes or times. The content is what matters.
-        best_effort(try Posix.fchmod(output.borrow().raw_fd(), before.mode))
+        best_effort(try Posix.fchmod(output.borrow().raw_fd(), from.rights(Posix.getuid())))
         let times = std.os.FileTimes {
             access: std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT }
-            modified: std.os.Timespec { sec: before.sec, nsec: before.nsec }
+            modified: std.os.Timespec { sec: from.sec, nsec: from.nsec.to_i64() }
         }
         best_effort(try std.os.futimens(output.borrow().raw_fd(), times))
         if keep {
             if (try Posix.fsync(output.borrow().raw_fd())) is .Err(e) { why = reason(e) }
         }
     }
-    // Network drives may only say at close that there was no room.
-    if (try std.os.close(move output)) is .Err(e) {
-        if why.is_empty() { why = reason(e) }
+    if why.is_empty() {
+        // Network drives may only say at close that there was no room. Closing a second descriptor
+        // asks now, and leaves the first to compare with.
+        match try Posix.dup(output.borrow().raw_fd()) {
+            .Ok(twin) => if (try Posix.close(twin)) is .Err(e) { why = reason(e) },
+            .Err(e) => why = reason(e),
+        }
     }
-    if why.is_empty() { return true }
-    best_effort(try dst.unlink_at_bytes(as_name, 0))
+    if why.is_empty() { return .Some(output) }
+    if (try output.fstat()) is .Ok(st) { best_effort_str(remove(dst, stage, identity(st), false)) }
+    shut(move output)
     if why != "cancelled" { run.fail(w, path, why) }
-    false
+    .None
 }
 
-/// Moves the bytes. "" on success, "cancelled", or why it failed.
-priv fn pump(mut run: Run, w: Wire, input: std.os.Fd, output: std.os.Fd, before: Meta) -> str
+/// Moves the data, leaving holes as holes. "" on success, "cancelled", or why it failed.
+priv fn pump(mut run: Run, w: Wire, input: std.os.Fd, mut output: std.os.Fd, from: Meta) -> str
     needs { std.os.Libc }
 {
     if run.buffer.is_empty() { run.buffer = Vec.filled<u8>(CHUNK, 0u8) }
-    let done = 0u64
-    loop {
-        if run.halted(w) { return "cancelled" }
-        let got = match try input.pread(mut run.buffer, done) {
-            .Ok(n) => n,
-            .Err(e) => return reason(e),
+    let at = 0u64
+    while at < from.size {
+        // ENXIO: only a hole is left. A file system that cannot tell calls it all data.
+        let data = match try input.lseek(at.to_i64(), SEEK_DATA) {
+            .Ok(n) => std.num.min(n, from.size),
+            .Err(e) => if e.code == ENXIO { break } else { at },
         }
-        if got == 0 { break }
-        let at = 0u64
-        while at < got {
-            match try output.pwrite(run.buffer.view_of()[at..got], done + at) {
-                .Ok(n) => {
-                    if n == 0 { return "the drive took no more data" }
-                    at += n
-                },
+        let end = match try input.lseek(data.to_i64(), SEEK_HOLE) {
+            .Ok(n) => std.num.min(n, from.size),
+            .Err(_) => from.size,
+        }
+        let _ = w.bytes.fetch_add(data - at, .Relaxed)
+        at = data
+        while at < end {
+            if run.halted(w) { return "cancelled" }
+            let got = match try input.pread(mut run.buffer, at) {
+                .Ok(n) => std.num.min(n, end - at),
                 .Err(e) => return reason(e),
             }
+            if got == 0 { return "it changed while being copied" }
+            let put = 0u64
+            while put < got {
+                match try output.pwrite(run.buffer.view_of()[put..got], at + put) {
+                    .Ok(n) => {
+                        if n == 0 { return "the drive took no more data" }
+                        put += n
+                    },
+                    .Err(e) => return reason(e),
+                }
+            }
+            at += got
+            let _ = w.bytes.fetch_add(got, .Relaxed)
         }
-        done += got
-        let _ = w.bytes.fetch_add(got, .Relaxed)
     }
+    let _ = w.bytes.fetch_add(from.size - std.num.min(at, from.size), .Relaxed)
+    if (try std.os.ftruncate(mut output, from.size)) is .Err(e) { return reason(e) }
+    // It must have stayed the size it was, with nothing past the end, and not been written to.
     let .Ok(st) = try input.fstat() else { return "it cannot be read" }
-    let after = meta_of(st)
-    if after.size != done || after.sec != before.sec || after.nsec != before.nsec {
+    let when = std.sys.stat_mtime(st)
+    let grown = match try input.pread(mut run.buffer, from.size) { .Ok(n) => n > 0, .Err(_) => true }
+    if grown || std.sys.stat_size(st).to_u64() != from.size || when.sec != from.sec || when.nsec != from.nsec.to_i64() {
         return "it changed while being copied"
     }
     ""
+}
+
+/// Removes the original of a finished copy: once the copy is surely on the drive, and only if the
+/// original is still exactly what was copied.
+priv fn drop_source(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.DirFd, from: Meta, path: [u8]) -> bool
+    needs { Posix, std.os.Libc }
+{
+    if (try flush(dst)) is .Err(e) {
+        run.fail(w, path, "the drive could not confirm the copy, so the original was kept: ${reason(e)}")
+        return false
+    }
+    let why = remove(src, name, from, true)
+    if why.is_empty() { return true }
+    run.fail(w, path, if why == CHANGED { "it changed while it was being moved, so the original was kept" }
+        else { "it was copied, but the original could not be removed: $why" })
+    false
+}
+
+/// What to do with one item, given what is already under its name.
+priv enum Aim {
+    /// Nothing to do: it is being moved onto itself.
+    Done
+    /// Left out, by choice or because no name was free.
+    Skip
+    /// `over` is the item to replace.
+    Go { name: Vec<u8>, merge: bool, over: Option<Meta> }
+}
+
+priv fn aim(mut run: Run, w: Wire, dst: std.os.DirFd, as_name: [u8], from: Meta, path: [u8]) -> Aim needs { std.os.Libc } {
+    let .Some(here) = there(dst, as_name) else { return .Go { name: as_name.to_vec(), merge: false, over: .None } }
+    // Moving something onto itself changes nothing. Copying it makes a second one.
+    let itself = here.same(from)
+    if itself && run.moving { return .Done }
+    let merge = here.folder() && from.folder()
+    let replace = !here.folder() && !from.folder()
+    let choice: Choice = if itself { .KeepBoth } else { run.decide(w, join_path(parent_path(path), as_name), merge, replace) }
+    match choice {
+        .Replace => .Go { name: as_name.to_vec(), merge, over: if replace { .Some(here) } else { .None } },
+        .KeepBoth => {
+            let second: Second = if itself { .Copied } else { .Numbered }
+            let .Some(next) = free_name(dst, as_name, second, from.folder()) else {
+                run.fail(w, path, "no free name was found")
+                return .Skip
+            }
+            .Go { name: next, merge: false, over: .None }
+        },
+        _ => .Skip,
+    }
+}
+
+/// Whether this item may be taken at all.
+priv fn Run.may_take(mut run: Run, w: Wire, src: std.os.DirFd, from: Meta, path: [u8], depth: u64) -> bool needs { std.os.Libc } {
+    let why = if from.folder() && depth >= DEPTH_MAX { "folders are nested too deeply" }
+        else if from.folder() && run.made.find_index({ m => m.same(from) }) is .Some(_) { "a folder cannot be copied into itself" }
+        // Moving out of a mounted drive would empty it; only its owner should ask for that.
+        else if run.moving && mounted(held(src), from) { "it is a separate drive or volume. Copy it instead" }
+        else { "" }
+    if why.is_empty() { return true }
+    run.fail(w, path, why)
+    false
 }
 
 /// Puts `name` of `src` into `dst` under `as_name`, asking about conflicts. True when all of it
@@ -608,52 +503,20 @@ priv fn place(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.
             return false
         },
     }
-    if from.folder() {
-        if depth >= DEPTH_MAX {
-            run.fail(w, path, "folders are nested too deeply")
-            return false
-        }
-        if run.made.find_index({ m => m.same(from) }) is .Some(_) {
-            run.fail(w, path, "a folder cannot be copied into itself")
-            return false
-        }
-    }
-    let target = as_name.to_vec()
-    let merge = false
-    let over = false
-    if there(dst, target) is .Some(here) {
-        let pick = true
-        if here.same(from) {
-            // Moving something onto itself changes nothing. Copying it makes a second one.
-            if run.moving { return true }
-            let .Some(next) = free_name(dst, as_name, .Copied, from.folder()) else {
-                run.fail(w, path, "no free name was found")
-                return false
-            }
-            target = next
-            pick = false
-        }
-        if pick {
-            merge = here.folder() && from.folder()
-            over = !here.folder() && !from.folder()
-            match run.decide(w, join_path(parent_path(path), as_name), merge, over) {
-                .Replace => {},
-                .KeepBoth => {
-                    merge = false
-                    over = false
-                    let .Some(next) = free_name(dst, as_name, .Numbered, from.folder()) else {
-                        run.fail(w, path, "no free name was found")
-                        return false
-                    }
-                    target = next
-                },
-                _ => return false,
-            }
-        }
+    if !run.may_take(w, src, from, path, depth) { return false }
+    let (target, merge, over) = match aim(mut run, w, dst, as_name, from, path) {
+        .Done => return true,
+        .Skip => return false,
+        .Go { name: chosen, merge, over } => (chosen.clone(), merge, over),
     }
     if depth == 0 { run.placed = target.clone() }
     if run.moving && !merge {
-        match try move_name(src, name, dst, target, over) {
+        // On one drive a rename is the whole move.
+        if over is .Some(was) && !still(dst, target, was, true) {
+            run.fail(w, path, "what it would replace has changed, so both were left")
+            return false
+        }
+        match try move_name(src, name, dst, target, over is .Some(_)) {
             .Ok(_) => return true,
             .Err(e) => if e.code != std.os.EXDEV {
                 run.fail(w, path, reason(e))
@@ -662,9 +525,22 @@ priv fn place(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.
         }
     }
     if from.folder() { return place_folder(mut run, w, src, name, dst, target, path, depth, from, merge) }
-    let part = run.part_name()
+    if !place_file(mut run, w, src, name, dst, target, path, from, over) { return false }
+    !run.moving || drop_source(mut run, w, src, name, dst, from, path)
+}
+
+/// Builds a copy of a file or link under a hidden name, then gives it the real one.
+priv fn place_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.DirFd, target: [u8], path: [u8], from: Meta, over: Option<Meta>)
+    -> bool needs { Posix, std.os.Libc, std.os.FdAtSys }
+{
+    let stage = run.part_name()
+    let why = ""
+    let made = Meta {}
     if from.kind == REGULAR {
-        if !copy_file(mut run, w, src, name, dst, part, path, run.moving || over) { return false }
+        let .Some(written) = copy_file(mut run, w, src, name, dst, stage, path, from, run.moving || over is .Some(_)) else { return false }
+        defer shut(move written)
+        if (try written.fstat()) is .Ok(st) { made = identity(st) }
+        why = publish(dst, stage, made, target, over)
     } else if from.kind == LINK {
         let link = Vec.filled<u8>(4096, 0u8)
         let room = link.len()
@@ -679,36 +555,24 @@ priv fn place(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std.os.
             run.fail(w, path, "the link is too long")
             return false
         }
-        if (try Posix.symlinkat(z(link.view_of()[0..got]), raw(dst), z(part))) is .Err(e) {
+        if (try Posix.symlinkat(z(link.view_of()[0..got]), raw(dst), z(stage))) is .Err(e) {
             run.fail(w, path, if e.code == 1 { "this drive cannot hold links" } else { reason(e) })
             return false
         }
+        made = there(dst, stage) ?? made
         let times = std.os.FileTimes {
             access: std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT }
-            modified: std.os.Timespec { sec: from.sec, nsec: from.nsec }
+            modified: std.os.Timespec { sec: from.sec, nsec: from.nsec.to_i64() }
         }
-        best_effort(try Posix.utimensat(raw(dst), z(part), times, NOFOLLOW_AT))
+        best_effort(try Posix.utimensat(raw(dst), z(stage), times, NOFOLLOW_AT))
+        why = publish(dst, stage, made, target, over)
     } else {
-        run.fail(w, path, "devices and pipes cannot be copied")
-        return false
+        why = "devices and pipes cannot be copied"
     }
-    if (try move_name(dst, part, dst, target, over)) is .Err(e) {
-        best_effort(try dst.unlink_at_bytes(part, 0))
-        run.fail(w, path, reason(e))
-        return false
-    }
-    if run.moving {
-        // The new name must be on the drive before the old one goes. Some file systems cannot flush a folder.
-        if (try Posix.fsync(raw(dst))) is .Err(e) && e.code != std.os.EINVAL {
-            run.fail(w, path, reason(e))
-            return false
-        }
-        if (try src.unlink_at_bytes(name, 0)) is .Err(e) {
-            run.fail(w, path, "it was copied, but the original could not be removed: ${reason(e)}")
-            return false
-        }
-    }
-    true
+    if why.is_empty() { return true }
+    best_effort_str(remove(dst, stage, made, false))
+    run.fail(w, path, why)
+    false
 }
 
 /// The folder part of `place`. A copy is built under a hidden name and renamed when finished.
@@ -724,20 +588,16 @@ priv fn place_folder(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: 
         },
     }
     defer std.os.DirFd.close_quiet(move inside)
+    if !held(inside).same(from) {
+        run.fail(w, path, CHANGED)
+        return false
+    }
     let all = match try names_in(inside) {
         .Ok(a) => a,
         .Err(e) => {
             run.fail(w, path, reason(e))
             return false
         },
-    }
-    if run.moving {
-        // Moving out of a mounted drive would empty it; only its owner should ask for that.
-        let .Ok(up) = try src.fstatat_bytes(".", 0) else { return false }
-        if meta_of(up).dev != from.dev {
-            run.fail(w, path, "it is a separate drive or volume. Copy it instead")
-            return false
-        }
     }
     let staged = !merge && !run.moving
     let stage = if staged { run.part_name() } else { target.to_vec() }
@@ -755,9 +615,20 @@ priv fn place_folder(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: 
         },
     }
     defer std.os.DirFd.close_quiet(move out)
-    if depth == 0 {
-        if there(out, ".") is .Some(m) { run.made.push(m) }
+    let made = held(out)
+    // A move must have the new folder on the drive before anything leaves the old one.
+    if run.moving && !merge {
+        let flushed = try {
+            flush(out)?
+            flush(dst)?
+        }
+        if flushed is .Err(e) {
+            run.fail(w, path, "the drive could not confirm the new folder, so the originals were kept: ${reason(e)}")
+            best_effort_str(remove(dst, stage, made, false))
+            return false
+        }
     }
+    if depth == 0 { run.made.push(made) }
     let whole = true
     for child in all {
         whole = place(mut run, w, inside, child, out, child, join_path(path, child), depth + 1) && whole
@@ -767,27 +638,28 @@ priv fn place_folder(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: 
         }
     }
     if !merge {
-        best_effort(try Posix.fchmod(raw(out), from.mode))
+        best_effort(try Posix.fchmod(raw(out), from.rights(Posix.getuid())))
         let times = std.os.FileTimes {
             access: std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT }
-            modified: std.os.Timespec { sec: from.sec, nsec: from.nsec }
+            modified: std.os.Timespec { sec: from.sec, nsec: from.nsec.to_i64() }
         }
         best_effort(try std.os.futimens(raw(out), times))
     }
     if staged {
         if run.halted(w) {
-            let .Ok(st) = try dst.fstatat_bytes(stage, NOFOLLOW_AT) else { return false }
-            let _ = erase(mut run, w, dst, stage, path, meta_of(st).dev, depth, true)
+            let _ = erase(mut run, w, dst, held(dst), stage, made, path, depth, true)
             return false
         }
-        if (try move_name(dst, stage, dst, target, false)) is .Err(e) {
-            run.fail(w, path, "the copy was left as ${readable(stage)}: ${reason(e)}")
+        let why = publish(dst, stage, made, target, .None)
+        if !why.is_empty() {
+            run.fail(w, path, "$why. The copy was left as ${readable(stage)}")
             return false
         }
     }
     if run.moving && whole {
-        if (try src.unlink_at_bytes(name, REMOVE_DIR)) is .Err(e) {
-            run.fail(w, path, reason(e))
+        let why = remove(src, name, from, false)
+        if !why.is_empty() {
+            run.fail(w, path, why)
             return false
         }
     }
@@ -795,23 +667,21 @@ priv fn place_folder(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: 
 }
 
 /// True when the folder `inner` is `outer` or lies inside it, however it was reached.
-priv fn contains(outer: Meta, inner: std.os.DirFd) -> bool needs { std.os.Libc } {
+fn contains(outer: Meta, inner: std.os.DirFd) -> bool needs { std.os.Libc } {
     let .Ok(at) = try inner.open_dir_at(".") else { return true }
     defer std.os.DirFd.close_quiet(move at)
     loop {
-        let .Ok(st) = try at.fstatat_bytes(".", 0) else { return true }
-        let here = meta_of(st)
+        let here = held(at)
         if here.same(outer) { return true }
         let .Ok(up) = try at.open_dir_at("..") else { return true }
         std.os.DirFd.close_quiet(move at)
         at = up
-        let .Ok(above) = try at.fstatat_bytes(".", 0) else { return true }
-        if meta_of(above).same(here) { return false }
+        if held(at).same(here) { return false }
     }
 }
 
 /// One item of a copy or move, by path.
-priv fn place_path(mut run: Run, w: Wire, item: [u8], dst: std.os.DirFd, as_name: [u8]) -> bool
+fn place_path(mut run: Run, w: Wire, item: [u8], dst: std.os.DirFd, as_name: [u8]) -> bool
     needs { Posix, std.os.Libc, std.os.FdAtSys }
 {
     w.say(.Step { name: readable(as_name) })
@@ -851,16 +721,20 @@ priv fn bring(mut run: Run, w: Wire, items: Vec<Vec<u8>>, into: [u8])
         },
     }
     defer std.os.DirFd.close_quiet(move dst)
-    let .Ok(st) = try dst.fstatat_bytes(".", 0) else { return }
-    let dev = meta_of(st).dev
+    let mnt = held(dst).mnt
     // Count first, so the progress line can show how far along this is.
     for item in items {
         let .Ok(src) = try std.os.DirFd.open_dir_bytes(parent_path(item)) else { continue }
         defer std.os.DirFd.close_quiet(move src)
         let name = leaf_name(item)
         let .Some(m) = there(src, name) else { continue }
-        if m.folder() && contains(m, dst) { continue }
-        if !run.moving || m.dev != dev { let _ = w.total.fetch_add(measure(run, w, src, name, 0), .Relaxed) }
+        if (m.folder() && contains(m, dst)) || (run.moving && m.mnt == mnt) { continue }
+        let total = 0u64
+        walk(src, name, 0, { m, _ => {
+            if m.kind == REGULAR { total += m.size }
+            !run.halted(w)
+        } })
+        let _ = w.total.fetch_add(total, .Relaxed)
     }
     for item in items {
         if run.halted(w) { break }
@@ -883,7 +757,7 @@ fn run_job(move job: Job, w: Wire) needs { Posix, std.os.Libc, std.os.FdAtSys } 
         },
         .Delete { items } => for item in items {
             if run.halted(w) { break }
-            w.say(.Step { name: readable(leaf_name(item)) })
+            w.say(.Step { name: readable(leaf_name(item.path)) })
             delete_path(mut run, w, item)
         },
         .Trash { items, data } => for item in items {
@@ -908,591 +782,6 @@ fn run_job(move job: Job, w: Wire) needs { Posix, std.os.Libc, std.os.FdAtSys } 
         w.say(.Failed { name: "${run.failures - FAILURES_KEPT} more", why: "not listed" })
     }
     w.say(.Done { id, cancelled: run.halted(w) })
-}
-
-priv fn delete_path(mut run: Run, w: Wire, item: [u8]) needs { Posix, std.os.Libc, std.os.FdAtSys } {
-    let dir = match try std.os.DirFd.open_dir_bytes(parent_path(item)) {
-        .Ok(d) => d,
-        .Err(e) => {
-            run.fail(w, item, reason(e))
-            return
-        },
-    }
-    defer std.os.DirFd.close_quiet(move dir)
-    let name = leaf_name(item)
-    let .Ok(st) = try dir.fstatat_bytes(".", 0) else { return }
-    if name.is_empty() {
-        run.fail(w, item, "the whole file system cannot be deleted")
-        return
-    }
-    let _ = erase(mut run, w, dir, name, item, meta_of(st).dev, 0, false)
-}
-
-// ---- trash, as in the freedesktop Trash specification 1.0 ----
-
-/// A trash folder, and for one on another drive the folder its paths start from.
-@derive(Eq, Show)
-struct Bin { root: Vec<u8>, top: Vec<u8> }
-
-/// One thing in a trash.
-struct Trashed {
-    bin: Vec<u8>
-    top: Vec<u8>
-    /// Its name under files/.
-    name: Vec<u8>
-    /// Where it came from, or empty when that is unknown or cannot be trusted.
-    origin: Vec<u8>
-    deleted: str
-}
-
-fn Trashed.title(t: Trashed) -> Vec<u8> { if t.origin.is_empty() { t.name.clone() } else { leaf_name(t.origin) } }
-fn Trashed.path(t: Trashed) -> Vec<u8> { join_path(join_path(t.bin, "files"), t.name) }
-fn Trashed.info_path(t: Trashed) -> Vec<u8> { join_path(join_path(t.bin, "info"), info_name(t.name)) }
-
-fn Trashed.dup(t: Trashed) -> Trashed {
-    Trashed { bin: t.bin.clone(), top: t.top.clone(), name: t.name.clone(), origin: t.origin.clone(), deleted: t.deleted.clone() }
-}
-
-priv fn info_name(name: [u8]) -> Vec<u8> {
-    let out = name.to_vec()
-    out.push_bytes(".trashinfo")
-    out
-}
-
-fn percent_encode(path: [u8]) -> str {
-    let out = ""
-    let digits = "0123456789ABCDEF"
-    for b in path {
-        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' {
-            out.push_byte(b & 127)
-        } else {
-            out.push("%")
-            out.push_byte(digits.byte((b >> 4).to_u64()) & 127)
-            out.push_byte(digits.byte((b & 15).to_u64()) & 127)
-        }
-    }
-    out
-}
-
-priv fn hex(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' { .Some(b - '0') }
-    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
-    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
-    else { .None }
-}
-
-fn percent_decode(text: [u8]) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(text.len())
-    let i = 0u64
-    while i < text.len() {
-        if text[i] == '%' && i + 2 < text.len() {
-            if hex(text[i + 1]) is .Some(high) {
-                if hex(text[i + 2]) is .Some(low) {
-                    out.push(high * 16 + low)
-                    i += 3
-                    continue
-                }
-            }
-        }
-        out.push(text[i])
-        i += 1
-    }
-    out
-}
-
-fn info_text(path: [u8], when: str) -> Vec<u8> {
-    bytes_of("[Trash Info]\nPath=${percent_encode(path)}\nDeletionDate=$when\n")
-}
-
-/// Where a trashed item came from and when. `top` is empty for the home trash. A path that would
-/// climb out of its drive is not trusted: the origin comes back empty.
-fn parse_info(text: [u8], top: [u8]) -> (Vec<u8>, str) {
-    let origin: Vec<u8> = []
-    let deleted = ""
-    let at = 0u64
-    let inside = false
-    while at < text.len() {
-        let start = at
-        let end = std.bytes.next_line(text, mut at)
-        let line = text[start..end]
-        if !line.is_empty() && line[0] == '[' {
-            inside = std.bytes.cmp(line, "[Trash Info]") == .Equal
-        } else if inside && line.len() > 5 && std.bytes.cmp(line[0..5], "Path=") == .Equal && origin.is_empty() {
-            origin = percent_decode(line[5..line.len()])
-        } else if inside && line.len() > 13 && std.bytes.cmp(line[0..13], "DeletionDate=") == .Equal && deleted.is_empty() {
-            deleted = std.text.from_utf8_lossy(line[13..std.num.min(line.len(), 40)])
-        }
-    }
-    if origin.is_empty() { return (origin, deleted) }
-    for b in origin { if b == 0 { return ([], deleted) } }
-    for part in parts_of(origin) {
-        if part.len() == 2 && part[0] == '.' && part[1] == '.' { return ([], deleted) }
-    }
-    let absolute = origin[0] == '/'
-    // Only the home trash may name a place anywhere. A drive's trash speaks for that drive alone.
-    if top.is_empty() { return (if absolute { origin } else { [] }, deleted) }
-    (if absolute { [] } else { join_path(top, origin) }, deleted)
-}
-
-/// Local time as year, month, day, hour, minute, second.
-fn local_time(seconds: i64) -> [i32; 6] needs { Posix } {
-    let tm = Vec.filled<i32>(16, 0i32)
-    let time = seconds
-    let _ = Posix.localtime(mut time, mut tm)
-    [tm[5] + 1900, tm[4] + 1, tm[3], tm[2], tm[1], tm[0]]
-}
-
-fn now_seconds() -> i64 needs { Posix } {
-    let unused = 0i64
-    Posix.time(mut unused)
-}
-
-priv fn two(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
-
-fn date_text(t: [i32; 6]) -> str { "${t[0]}-${two(t[1])}-${two(t[2])} ${two(t[3])}:${two(t[4])}" }
-
-priv fn info_date(t: [i32; 6]) -> str { "${t[0]}-${two(t[1])}-${two(t[2])}T${two(t[3])}:${two(t[4])}:${two(t[5])}" }
-
-/// The highest folder above `dir` that is still on its drive.
-priv fn top_of(dir: [u8]) -> Vec<u8> needs { std.os.Libc } {
-    let at = dir.to_vec()
-    let .Some(here) = look_path(at) else { return at }
-    while at.len() > 1 {
-        let up = parent_path(at)
-        let .Some(m) = look_path(up) else { break }
-        if m.dev != here.dev { break }
-        at = up
-    }
-    at
-}
-
-priv fn own_dir(path: [u8]) -> bool needs { Posix, std.os.Libc } {
-    let .Some(m) = look_path(path) else { return false }
-    m.folder() && m.uid == Posix.getuid()
-}
-
-/// $topdir/.Trash/$uid when an administrator set that up, else $topdir/.Trash-$uid.
-priv fn drive_bin(top: [u8]) -> Vec<u8> needs { Posix, std.os.Libc } {
-    let uid = "${Posix.getuid()}"
-    let shared = join_path(top, ".Trash")
-    if look_path(shared) is .Some(m) {
-        // It must be a real folder with the sticky bit, or others could swap files in it.
-        if m.folder() && m.mode & 0o1000 != 0 {
-            let mine = join_path(shared, uid)
-            best_effort(try make_one(mine))
-            if own_dir(mine) { return mine }
-        }
-    }
-    join_path(top, ".Trash-$uid")
-}
-
-priv fn make_one(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    let dir = std.os.DirFd.open_dir_bytes(parent_path(path))?
-    defer std.os.DirFd.close_quiet(move dir)
-    dir.mkdir_at_bytes(leaf_name(path), 0o700u32)?
-}
-
-/// The trash that items in `folder` go to, made ready. Empty root when there is none.
-fn bin_for(folder: [u8], data: [u8]) -> Bin needs { Posix, std.os.Libc } {
-    let none = Bin { root: [], top: [] }
-    best_effort(try make_dirs(data))
-    let .Some(home) = look_path(data) else { return none }
-    let .Some(here) = look_path(folder) else { return none }
-    let bin = if here.dev == home.dev {
-        Bin { root: join_path(data, "Trash"), top: [] }
-    } else {
-        let top = top_of(folder)
-        let root = drive_bin(top)
-        Bin { root, top }
-    }
-    best_effort(try make_one(bin.root))
-    // Someone else's folder or a link here would send files where they should not go.
-    if !own_dir(bin.root) { return none }
-    best_effort(try make_one(join_path(bin.root, "files")))
-    best_effort(try make_one(join_path(bin.root, "info")))
-    if !own_dir(join_path(bin.root, "files")) || !own_dir(join_path(bin.root, "info")) { return none }
-    bin
-}
-
-priv fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { Posix, std.os.Libc, std.os.FdAtSys } {
-    let folder = parent_path(item)
-    let name = leaf_name(item)
-    let src = match try std.os.DirFd.open_dir_bytes(folder) {
-        .Ok(d) => d,
-        .Err(e) => {
-            run.fail(w, item, reason(e))
-            return
-        },
-    }
-    defer std.os.DirFd.close_quiet(move src)
-    let from = match try look(src, name) {
-        .Ok(m) => m,
-        .Err(e) => {
-            run.fail(w, item, reason(e))
-            return
-        },
-    }
-    let bin = bin_for(folder, data)
-    let no_trash = "there is no Trash on this drive. Press Shift+Delete to delete it for good"
-    if bin.root.is_empty() {
-        run.fail(w, item, no_trash)
-        return
-    }
-    let .Ok(files) = try std.os.DirFd.open_dir_bytes(join_path(bin.root, "files")) else {
-        run.fail(w, item, no_trash)
-        return
-    }
-    defer std.os.DirFd.close_quiet(move files)
-    let .Ok(info) = try std.os.DirFd.open_dir_bytes(join_path(bin.root, "info")) else {
-        run.fail(w, item, no_trash)
-        return
-    }
-    defer std.os.DirFd.close_quiet(move info)
-    if from.folder() && contains(from, files) {
-        run.fail(w, item, "the Trash cannot be moved into itself")
-        return
-    }
-    // Paths in a drive's trash start at the drive, so it can be read wherever it is mounted.
-    let recorded = if bin.top.is_empty() { item.to_vec() }
-        else {
-            let skip = if bin.top.len() == 1 { 1u64 } else { bin.top.len() + 1 }
-            if !within(item, bin.top) || item.len() <= skip {
-                run.fail(w, item, no_trash)
-                return
-            }
-            item[skip..item.len()].to_vec()
-        }
-    let text = info_text(recorded, info_date(local_time(now_seconds())))
-    for n in 1..10000u64 {
-        // The info file, made only if it is new, is what reserves the name.
-        let room = NAME_MAX - 10
-        let kept = if n == 1 { marked_name(name, "", from.folder(), room) } else { marked_name(name, ".$n", from.folder(), room) }
-        let create = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
-        let out = match try info.open_at_bytes(info_name(kept), create, 0o600u32) {
-            .Ok(fd) => fd,
-            .Err(e) => {
-                if e.code == std.os.EEXIST { continue }
-                run.fail(w, item, reason(e))
-                return
-            },
-        }
-        let why = ""
-        match try out.pwrite(text, 0) {
-            .Ok(n) => if n != text.len() { why = "the drive is full" },
-            .Err(e) => why = reason(e),
-        }
-        if (try std.os.close(move out)) is .Err(e) {
-            if why.is_empty() { why = reason(e) }
-        }
-        if why.is_empty() {
-            match try move_name(src, name, files, kept, false) {
-                .Ok(_) => {
-                    let _ = w.count.fetch_add(1u64, .Relaxed)
-                    return
-                },
-                .Err(e) => {
-                    if e.code == std.os.EEXIST {
-                        best_effort(try info.unlink_at_bytes(info_name(kept), 0))
-                        continue
-                    }
-                    why = if e.code == std.os.EXDEV {
-                        "it cannot be moved to the Trash from here. Press Shift+Delete to delete it for good"
-                    } else { reason(e) }
-                },
-            }
-        }
-        best_effort(try info.unlink_at_bytes(info_name(kept), 0))
-        run.fail(w, item, why)
-        return
-    }
-    run.fail(w, item, "the Trash holds too many items with this name")
-}
-
-priv fn read_small(dir: std.os.DirFd, name: [u8]) -> Vec<u8> needs { std.os.Libc, std.os.FdAtSys } {
-    let how = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
-    let .Ok(fd) = try dir.open_at_bytes(name, how, 0u32) else { return [] }
-    defer shut(move fd)
-    let .Ok(st) = try fd.fstat() else { return [] }
-    let m = meta_of(st)
-    if m.kind != REGULAR || m.size > INFO_MAX { return [] }
-    let buf = Vec.filled<u8>(m.size, 0u8)
-    let .Ok(got) = try fd.pread(mut buf, 0) else { return [] }
-    buf.view_of()[0..got].to_vec()
-}
-
-/// What the given trashes hold, newest first.
-fn trash_contents(bins: Vec<Bin>) -> Vec<Trashed> needs { Posix, std.os.Libc, std.os.FdAtSys } {
-    let out: Vec<Trashed> = []
-    for bin in bins {
-        let .Ok(files) = try std.os.DirFd.open_dir_nofollow_bytes(join_path(bin.root, "files")) else { continue }
-        defer std.os.DirFd.close_quiet(move files)
-        let .Ok(info) = try std.os.DirFd.open_dir_nofollow_bytes(join_path(bin.root, "info")) else { continue }
-        defer std.os.DirFd.close_quiet(move info)
-        let .Ok(all) = try names_in(files) else { continue }
-        for name in all {
-            let (origin, deleted) = parse_info(read_small(info, info_name(name)), bin.top)
-            out.push(Trashed { bin: bin.root.clone(), top: bin.top.clone(), name: name.clone(), origin, deleted })
-        }
-    }
-    out.sort_by { a, b => std.text.cmp(b.deleted, a.deleted) }
-    out
-}
-
-/// The home trash and the ones on the given mounted drives that exist.
-fn trash_bins(data: [u8], mounts: Vec<Vec<u8>>) -> Vec<Bin> needs { Posix, std.os.Libc } {
-    let home = join_path(data, "Trash")
-    let out: Vec<Bin> = []
-    if own_dir(home) { out.push(Bin { root: home.clone(), top: [] }) }
-    let uid = "${Posix.getuid()}"
-    for top in mounts {
-        for root in [join_path(join_path(top, ".Trash"), uid), join_path(top, ".Trash-$uid")] {
-            if own_dir(root) && out.find_index({ b => same_bytes(b.root, root) }) is .None {
-                out.push(Bin { root: root.clone(), top: top.clone() })
-            }
-        }
-    }
-    out
-}
-
-fn same_bytes(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) == .Equal }
-
-priv fn restore_item(mut run: Run, w: Wire, t: Trashed) needs { Posix, std.os.Libc, std.os.FdAtSys } {
-    if t.origin.is_empty() {
-        run.fail(w, t.name, "where it came from is not known. Cut it and paste it where you want it")
-        return
-    }
-    let folder = parent_path(t.origin)
-    if t.top.is_empty() {
-        if (try make_dirs(folder)) is .Err(e) {
-            run.fail(w, t.origin, reason(e))
-            return
-        }
-    } else if !make_dirs_below(t.top, folder) {
-        run.fail(w, t.origin, "its old folder cannot be used")
-        return
-    }
-    let dst = match try std.os.DirFd.open_dir_bytes(folder) {
-        .Ok(d) => d,
-        .Err(e) => {
-            run.fail(w, t.origin, reason(e))
-            return
-        },
-    }
-    defer std.os.DirFd.close_quiet(move dst)
-    let _ = place_path(mut run, w, t.path(), dst, leaf_name(t.origin))
-    // The record goes only once the item has really left the trash.
-    if look_path(t.path()) is .None { remove_file(t.info_path()) }
-}
-
-priv fn remove_file(path: [u8]) needs { std.os.Libc } {
-    let .Ok(dir) = try std.os.DirFd.open_dir_bytes(parent_path(path)) else { return }
-    defer std.os.DirFd.close_quiet(move dir)
-    best_effort(try dir.unlink_at_bytes(leaf_name(path), 0))
-}
-
-/// Makes `folder` inside the drive `top` without following any link, which could lead off it.
-priv fn make_dirs_below(top: [u8], folder: [u8]) -> bool needs { std.os.Libc } {
-    if !within(folder, top) { return false }
-    let .Ok(at) = try std.os.DirFd.open_dir_bytes(top) else { return false }
-    defer std.os.DirFd.close_quiet(move at)
-    for part in parts_of(folder[top.len()..folder.len()]) {
-        best_effort(try at.mkdir_at_bytes(part, 0o777u32))
-        let .Ok(next) = try open_under(at, part) else { return false }
-        std.os.DirFd.close_quiet(move at)
-        at = next
-    }
-    true
-}
-
-priv fn purge_item(mut run: Run, w: Wire, t: Trashed) needs { Posix, std.os.Libc, std.os.FdAtSys } {
-    delete_path(mut run, w, t.path())
-    if look_path(t.path()) is .None { remove_file(t.info_path()) }
-}
-
-/// Mount points from /proc/self/mounts, with the kernel's octal escapes undone.
-fn mount_points(table: [u8]) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = []
-    let at = 0u64
-    while at < table.len() {
-        let start = at
-        let end = std.bytes.next_line(table, mut at)
-        let line = table[start..end]
-        let from = std.bytes.find_byte(line, 0, line.len(), ' ') + 1
-        if from >= line.len() { continue }
-        let to = std.bytes.find_byte(line, from, line.len(), ' ')
-        let kind_at = std.num.min(to + 1, line.len())
-        let kind = line[kind_at..std.bytes.find_byte(line, kind_at, line.len(), ' ')]
-        // Reading under an automount point would mount it.
-        if same_bytes(kind, "autofs") || same_bytes(kind, "proc") || same_bytes(kind, "sysfs") { continue }
-        let raw = line[from..to]
-        let path = Vec.with_capacity<u8>(raw.len())
-        let i = 0u64
-        while i < raw.len() {
-            if raw[i] == '\\' && i + 3 < raw.len() {
-                path.push((raw[i + 1] - '0') * 64 + (raw[i + 2] - '0') * 8 + (raw[i + 3] - '0'))
-                i += 4
-            } else {
-                path.push(raw[i])
-                i += 1
-            }
-        }
-        out.push(path)
-    }
-    out
-}
-
-// ---- what a folder shows ----
-
-@derive(Copy, Eq, Show)
-enum Kind { Folder, Image, Video, Audio, Text, Archive, Program, Other }
-
-/// One line of the list.
-struct Entry {
-    name: Vec<u8>
-    /// The name as shown.
-    label: str
-    /// Sorts in natural order when compared byte by byte.
-    key: Vec<u8>
-    kind: Kind
-    link: bool = false
-    size: u64 = 0
-    time: i64 = 0
-    mode: u32 = 0
-    chosen: bool = false
-    cut: bool = false
-}
-
-/// "file2" before "file10", and "a" beside "A": lower case, with each number led by its length.
-fn natural_key(name: str) -> Vec<u8> {
-    let low = std.text.lower(name)
-    let b: [u8] = low
-    let out = Vec.with_capacity<u8>(b.len() + 4)
-    let i = 0u64
-    while i < b.len() {
-        if b[i] < '0' || b[i] > '9' {
-            out.push(b[i])
-            i += 1
-            continue
-        }
-        while i + 1 < b.len() && b[i] == '0' && b[i + 1] >= '0' && b[i + 1] <= '9' { i += 1 }
-        let end = i
-        while end < b.len() && b[end] >= '0' && b[end] <= '9' { end += 1 }
-        let digits = std.num.min(end - i, 255)
-        out.push('0')
-        out.push(digits.to_u8())
-        out.push_bytes(b[i..end])
-        i = end
-    }
-    out
-}
-
-priv fn listed(ext: str, words: str) -> bool { " $words ".contains(" $ext ") }
-
-fn kind_of(name: [u8], mode: u32) -> Kind {
-    let stem = stem_len(name, false)
-    let from = std.bytes.cmp(name[stem..name.len()], "") == .Equal
-    let ext = if from { "" } else {
-        let i = name.len()
-        while i > 0 && name[i - 1] != '.' { i -= 1 }
-        std.text.lower(std.text.from_utf8_lossy(name[i..name.len()]))
-    }
-    if !ext.is_empty() && !ext.contains(" ") {
-        if listed(ext, "png jpg jpeg gif webp bmp svg tif tiff avif heic ico xcf") { return .Image }
-        if listed(ext, "mp4 mkv webm mov avi m4v mpg mpeg wmv flv") { return .Video }
-        if listed(ext, "mp3 flac ogg opus wav m4a aac") { return .Audio }
-        if listed(ext, "zip tar gz tgz xz bz2 zst 7z rar iso deb rpm jar") { return .Archive }
-        if listed(ext, "appimage exe run bin") { return .Program }
-        if listed(ext, "txt md log conf ini toml yaml yml json xml html htm css js ts c h cc cpp hpp rs go py sh blood csv pdf doc docx odt rtf tex") { return .Text }
-    }
-    if mode & 0o111 != 0 { .Program } else { .Other }
-}
-
-priv fn entry_for(name: [u8], label: str, m: Meta, link: bool) -> Entry {
-    let kind: Kind = if m.folder() { .Folder } else if m.kind == REGULAR { kind_of(name, m.mode) } else { .Other }
-    let key = natural_key(label)
-    Entry { name: name.to_vec(), label: label.clone(), key, kind, link, size: m.size, time: m.sec, mode: m.mode }
-}
-
-/// Every entry of a folder. A link shows what it points to.
-fn list_folder(path: [u8]) -> Vec<Entry> needs { std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
-    let dir = std.os.DirFd.open_dir_bytes(path)?
-    defer std.os.DirFd.close_quiet(move dir)
-    let all = names_in(dir)?
-    let out = Vec.with_capacity<Entry>(all.len())
-    for name in all {
-        let m = there(dir, name) ?? continue
-        let link = m.kind == LINK
-        if link {
-            if (try dir.fstatat_bytes(name, 0)) is .Ok(st) { m = meta_of(st) }
-        }
-        let e = entry_for(name, readable(name), m, link)
-        out.push(e)
-    }
-    out
-}
-
-/// The trash as a folder: names as they were, and when each went.
-fn trash_entries(items: Vec<Trashed>) -> Vec<Entry> needs { std.os.Libc } {
-    let out = Vec.with_capacity<Entry>(items.len())
-    for t in items {
-        let m = look_path(t.path()) ?? Meta { kind: 0, mode: 0, size: 0, sec: 0, nsec: 0, dev: 0, ino: 0, uid: 0 }
-        let title = t.title()
-        let e = entry_for(title, readable(title), m, m.kind == LINK)
-        out.push(e)
-    }
-    out
-}
-
-/// Column 0 is the name, 1 the size, 2 the time. `down` turns the order round.
-@derive(Copy)
-struct Sorting { column: u64 = 0, down: bool = false }
-
-/// Which entries to show, in order. Folders lead.
-fn arrange(entries: Vec<Entry>, by: Sorting, hidden: bool, filter: str) -> Vec<u64> {
-    let wanted = natural_key(filter)
-    let low = std.text.lower(filter)
-    let out = Vec.with_capacity<u64>(entries.len())
-    for i in 0..entries.len() {
-        let name = entries[i].name.view_of()
-        if !hidden && !name.is_empty() && name[0] == '.' { continue }
-        if !wanted.is_empty() && !std.text.lower(entries[i].label).contains(low) { continue }
-        out.push(i)
-    }
-    out.sort_by { a, b => order(entries[a], entries[b], by) }
-    out
-}
-
-priv fn order(a: Entry, b: Entry, sorting: Sorting) -> std.Ordering {
-    let af = a.kind == .Folder
-    if af != (b.kind == .Folder) { return if af { .Less } else { .Greater } }
-    let by: std.Ordering = match sorting.column {
-        // Folders have no size of their own to sort by.
-        1 => if af { .Equal } else if a.size < b.size { .Less } else if a.size > b.size { .Greater } else { .Equal },
-        2 => if a.time < b.time { .Less } else if a.time > b.time { .Greater } else { .Equal },
-        _ => .Equal,
-    }
-    if by == .Equal {
-        by = std.bytes.cmp(a.key, b.key)
-        if by == .Equal { by = std.bytes.cmp(a.name, b.name) }
-    }
-    if !sorting.down { return by }
-    match by { .Less => .Greater, .Greater => .Less, .Equal => .Equal }
-}
-
-/// "0 B", "3.4 MB". Powers of 1000, as drives are sold.
-fn size_text(n: u64) -> str {
-    if n < 1000 { return "$n B" }
-    let units = ["kB", "MB", "GB", "TB", "PB", "EB"]
-    let scale = 1000u64
-    let u = 0u64
-    while n / scale >= 1000 && u < 5 {
-        scale *= 1000
-        u += 1
-    }
-    let whole = n / scale
-    if whole >= 100 { return "$whole ${units[u]}" }
-    "$whole.${n % scale / (scale / 10)} ${units[u]}"
 }
 
 // ---- small changes made at once ----
@@ -1548,27 +837,6 @@ fn make_item(folder: [u8], name: [u8], directory: bool) -> str needs { std.os.Li
     "Could not create it: ${reason(e)}."
 }
 
-/// `name`, or "name (2)" and so on, whichever nothing in `folder` has.
-fn unused_name(folder: [u8], name: str) -> Vec<u8> needs { std.os.Libc } {
-    let wanted = bytes_of(name)
-    let .Ok(dir) = try std.os.DirFd.open_dir_bytes(folder) else { return wanted }
-    defer std.os.DirFd.close_quiet(move dir)
-    if there(dir, wanted) is .None { return wanted }
-    free_name(dir, wanted, .Numbered, true) ?? wanted
-}
-
-/// Changes when something is added to, removed from or renamed in one of the folders.
-fn folder_stamp(folders: Vec<Vec<u8>>) -> Vec<i64> needs { std.os.Libc } {
-    let out: Vec<i64> = []
-    for folder in folders {
-        let m = look_path(folder) ?? Meta { kind: 0, mode: 0, size: 0, sec: 0, nsec: 0, dev: 0, ino: 0, uid: 0 }
-        out.push(m.sec)
-        out.push(m.nsec)
-        out.push(m.ino.to_i64())
-    }
-    out
-}
-
 // ---- sizes of folders, counted in the background ----
 
 struct Count { ticket: u64, paths: Vec<Vec<u8>> }
@@ -1605,79 +873,13 @@ fn Tally.serve(t: Tally) needs { std.os.Libc, std.os.FdAtSys } {
             let .Ok(dir) = try std.os.DirFd.open_dir_bytes(parent_path(path)) else { continue }
             defer std.os.DirFd.close_quiet(move dir)
             let name = leaf_name(path)
-            t.walk(count.ticket, dir, if name.is_empty() { bytes_of(".") } else { name }, 0)
+            walk(dir, if name.is_empty() { bytes_of(".") } else { name }, 0, { m, depth => {
+                // The named folder itself is not one of its own items.
+                if depth > 0 { let _ = t.items.fetch_add(1u64, .Relaxed) }
+                if m.kind == REGULAR { let _ = t.bytes.fetch_add(m.size, .Relaxed) }
+                t.wanted.load(.Relaxed) == count.ticket
+            } })
         }
         t.done.store(count.ticket, .Release)
     }
-}
-
-priv fn Tally.walk(t: Tally, ticket: u64, dir: std.os.DirFd, name: [u8], depth: u64) needs { std.os.Libc, std.os.FdAtSys } {
-    if t.wanted.load(.Relaxed) != ticket { return }
-    let .Some(m) = there(dir, name) else { return }
-    // The named folder itself is not one of its own items.
-    if depth > 0 { let _ = t.items.fetch_add(1u64, .Relaxed) }
-    if m.kind == REGULAR { let _ = t.bytes.fetch_add(m.size, .Relaxed) }
-    if !m.folder() || depth >= DEPTH_MAX { return }
-    let .Ok(inside) = try open_under(dir, name) else { return }
-    defer std.os.DirFd.close_quiet(move inside)
-    let .Ok(all) = try names_in(inside) else { return }
-    for child in all { t.walk(ticket, inside, child, depth + 1) }
-}
-
-// ---- places ----
-
-/// The folders user-dirs.dirs names, without those switched off by pointing at home.
-fn user_folders(text: [u8], home: [u8]) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = []
-    let at = 0u64
-    while at < text.len() {
-        let start = at
-        let end = std.bytes.next_line(text, mut at)
-        let line = text[start..end]
-        if line.len() < 4 || !same_bytes(line[0..4], "XDG_") { continue }
-        let open = std.bytes.find_byte(line, 0, line.len(), '"')
-        if open >= line.len() { continue }
-        let close = std.bytes.find_byte(line, open + 1, line.len(), '"')
-        if close >= line.len() { continue }
-        let value = line[open + 1..close]
-        let path = if value.len() >= 5 && same_bytes(value[0..5], "$$HOME") { join_path(home, value[5..value.len()]) }
-            else if !value.is_empty() && value[0] == '/' { value.to_vec() }
-            else { continue }
-        let folded = typed_path(path, "/", home)
-        if !same_bytes(folded, home) { out.push(folded) }
-    }
-    out
-}
-
-// ---- the file clipboard, shared by every Files window ----
-
-fn clip_text(cut: bool, paths: Vec<Vec<u8>>) -> Vec<u8> {
-    let out = bytes_of(if cut { "cut" } else { "copy" })
-    out.push(0u8)
-    for p in paths {
-        out.push_bytes(p)
-        out.push(0u8)
-    }
-    out
-}
-
-/// Whether it was cut, and the paths. Anything that is not a clean absolute path is dropped.
-fn parse_clip(text: [u8]) -> (bool, Vec<Vec<u8>>) {
-    let paths: Vec<Vec<u8>> = []
-    let cut = false
-    let first = true
-    let start = 0u64
-    for i in 0..text.len() {
-        if text[i] != 0 { continue }
-        let part = text[start..i]
-        start = i + 1
-        if first {
-            cut = same_bytes(part, "cut")
-            if !cut && !same_bytes(part, "copy") { break }
-            first = false
-        } else if part.len() > 1 && part[0] == '/' && same_bytes(typed_path(part, "/", "/"), part) {
-            paths.push(part.to_vec())
-        }
-    }
-    (cut, paths)
 }

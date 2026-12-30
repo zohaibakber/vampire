@@ -1,7 +1,8 @@
 namespace vampire
 
-// `vampire files`: one window over one folder. Everything that touches the disk is in
-// files_ops.blood. Copies, moves and deletions run on another task, so the window keeps answering.
+// `vampire files`: one window over one folder. The window never touches the folders it shows:
+// reading them, renaming and creating happen in files_names.blood on other tasks, and copies, moves
+// and deletions in files_ops.blood on one more. So a dead network folder never freezes it.
 
 priv const LIST: u64 = 1
 priv const SIDE: u64 = 2
@@ -34,18 +35,24 @@ priv const STATUS: i32 = 34
 priv const CHECK_MS: u64 = 2000
 /// Opening more files than this at once is more likely a slip than a wish.
 priv const OPEN_MOST: u64 = 12
+/// A folder that takes longer than this to read is said to be opening.
+priv const LATE_MS: u64 = 150
+/// Tasks reading folders. A dead drive holds one for good, so there are several.
+priv const LISTERS: u64 = 6
 
 // gio returns as soon as the app has started. xdg-open may wait for the app, so it is set loose.
 priv const OPEN_SCRIPT: str = "if command -v gio >/dev/null 2>&1; then exec gio open \"$$1\" </dev/null >/dev/null 2>&1; fi; command -v xdg-open >/dev/null 2>&1 || exit 1; setsid -f xdg-open \"$$1\" </dev/null >/dev/null 2>&1"
 priv const TERMINAL_SCRIPT: str = "cd -- \"$$1\" && setsid -f sh -c \"exec $$2\" </dev/null >/dev/null 2>&1"
 
-/// A place that can be shown: a folder, or the trash.
-struct Spot { path: Vec<u8>, trash: bool }
+/// Why a folder was asked for, which decides what happens to the history when it arrives.
+@derive(Copy, Eq)
+priv enum Step { Visit, Back, Forward, Reload }
 
-fn Spot.dup(s: Spot) -> Spot { Spot { path: s.path.clone(), trash: s.trash } }
+/// The place the window is waiting to show.
+priv struct Pending { ticket: u64, spot: Spot, step: Step, since: u64, select: Vec<Vec<u8>>, said: bool = false }
 
-/// A line of the sidebar. `gap` leaves space above it.
-struct Side { label: str, path: Vec<u8>, trash: bool = false, gap: bool = false }
+/// A place being read. `again`: it changed meanwhile, so it is read once more.
+priv struct Flight { ticket: u64, spot: Spot, again: bool = false }
 
 /// What the context menu offers.
 @derive(Copy, Eq)
@@ -56,7 +63,7 @@ enum Do {
 
 /// A question that must be answered before something is deleted for good.
 enum Doomed {
-    Paths { paths: Vec<Vec<u8>> }
+    Paths { items: Vec<Sighted> }
     Trashed { items: Vec<Trashed> }
 }
 
@@ -75,9 +82,26 @@ struct Files {
     home: Vec<u8>
     /// XDG data home, where the home trash is.
     data: Vec<u8>
+    /// XDG config home, and the table of what is mounted.
+    config: Vec<u8>
+    table: Vec<u8>
     runtime: str
     terminal: str
     spot: Spot
+    /// The folder shown, as it was when read.
+    dir: Meta = Meta {}
+    /// Something has been shown, so there is a place to go back to.
+    loaded: bool = false
+    pending: Option<Pending> = .None
+    flying: Vec<Flight> = []
+    /// Places whose change check has not come back.
+    checking: Vec<Spot> = []
+    places_due: bool = false
+    /// The ticket of the rename or new item whose outcome the dialog waits for, or 0.
+    naming: u64 = 0
+    /// What to ask the other tasks for, sent after each pass, and when the last was added.
+    outbox: Vec<Ask> = []
+    asked: u64 = 0
     crumbs: Vec<(str, Vec<u8>)> = []
     back: Vec<Spot> = []
     ahead: Vec<Spot> = []
@@ -145,14 +169,17 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
 {
     let home = bytes_of(std.sys.Env.var_non_empty("HOME") ?? "/")
     let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? ""
     let start = Spot { path: home.clone(), trash: false }
-    let wanted: Vec<u8> = []
     if args.len() > 1 {
         let arg = args[1].view_of()
         let plain = if arg.len() > 7 && same_bytes(arg[0..7], "file://") { percent_decode(arg[7..arg.len()]) } else { arg.to_vec() }
-        let cwd = match try std.sys.Fs.resolve(".") {
-            .Ok(dir) => bytes_of(dir),
-            .Err(_) => home.clone(),
+        // Only a relative path needs to know where we are.
+        let cwd = if plain.len() > 0 && plain[0] == '/' { bytes_of("/") } else {
+            match try std.sys.Fs.resolve(".") {
+                .Ok(dir) => bytes_of(dir),
+                .Err(_) => home.clone(),
+            }
         }
         start.path = typed_path(plain, cwd, home)
     }
@@ -168,28 +195,28 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
     let f = Files {
         home: home.clone()
         data: if data.starts_with("/") { bytes_of(data) } else { join_path(join_path(home, ".local"), "share") }
+        config: if config.starts_with("/") { bytes_of(config) } else { join_path(home, ".config") }
+        table: bytes_of(std.sys.Env.var_non_empty("VAMPIRE_FILES_MOUNTS") ?? "/proc/self/mounts")
         runtime: std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? ""
         terminal
-        spot: Spot { path: home.clone(), trash: false }
+        spot: start.dup()
+        places: [
+            Side { label: "Home", path: home.clone() }
+            Side { label: "Trash", path: [], trash: true, gap: true }
+            Side { label: "File system", path: bytes_of("/") }
+        ]
         trace: std.sys.Env.var_non_empty("VAMPIRE_FILES_TRACE") is .Some(_)
     }
-    f.find_places()
+    f.crumbs = f.crumbs_of()
     f.read_cut()
-    // A file as argument opens its folder with the file selected.
-    if look_path(start.path) is .Some(m) && !m.folder() {
-        wanted = leaf_name(start.path)
-        start.path = parent_path(start.path)
-    }
-    if !f.show(start.dup()) {
-        let problem = f.message.clone()
-        let _ = f.show(Spot { path: home.clone(), trash: false })
-        f.message = problem
-    }
-    if !wanted.is_empty() { f.select_names([wanted]) }
+    f.ask_places()
+    f.ask(start, .Visit, [])
     u.focus = LIST
 
     let wire = Wire.new()
     let jobs = std.sync.Channel<Job>.new(0)
+    let asks = std.sync.Channel<Ask>.new(0)
+    let told = std.sync.Channel<Told>.new(0)
     let tally = Tally.new()
     scope {
         let worker = fork {
@@ -199,45 +226,63 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
             }
         }
         let counter = fork { tally.serve() }
-        browse(mut u, mut f, wire, jobs, tally)
+        let listers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..LISTERS { listers.push(fork { serve(asks, told) }) }
+        browse(mut u, mut f, wire, jobs, tally, asks, told)
         // Closing the window cancels what is running and waits for it to tidy up.
         wire.stop.store(std.u64.MAX, .Relaxed)
         tally.wanted.store(std.u64.MAX, .Relaxed)
         std.sync.Channel.close(wire.answers)
         std.sync.Channel.close(jobs)
-        std.sync.Channel.close(tally.asks)
+        u.close()
         std.tasks.Task.join_ok(move worker)
+        // A reader may be stuck on a dead drive, which only ending the process gets it out of.
+        std.os.exit(0)
+        // Never reached; tasks have to be accounted for.
         std.tasks.Task.join_ok(move counter)
+        for lister in move listers { std.tasks.Task.join_ok(move lister) }
     }
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move told)
     wire.release()
     tally.release()
-    u.close()
     0
 }
 
-priv fn browse(mut u: Ui, mut f: Files, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally)
-    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+priv fn browse(mut u: Ui, mut f: Files, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally,
+    asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>)
+    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     while u.next() {
         let had = f.dialog is .None
-        let changed = f.poll(mut u, wire, tally)
-        // Nothing is polled faster than it can change.
-        u.wake = if f.finished < f.sent || f.counting(tally) { 100 }
-            else if f.active { CHECK_MS.to_i32() }
-            else { -1 }
+        let changed = f.poll(mut u, wire, tally, told)
         let draw = u.kind != 0 || f.redraw || changed
         f.redraw = u.kind != 0
-        if !draw { continue }
-        let began = if f.trace { std.perf.now_ns() } else { 0u64 }
-        // A question that has only just appeared must not take the key or click already on its way.
-        let fresh = had && !(f.dialog is .None) && u.kind != 0
-        f.frame(mut u, wire, jobs, tally, fresh)
-        if f.finished < f.sent { u.wake = 100 }
-        u.end()
-        // Only these passes reach the screen; the others are redrawn at once by the next.
-        if f.trace && (u.kind == 0 || u.kind == MOTION) { f.note("frame ${(std.perf.now_ns() - began) / 1000} us, ${f.shown.len()} rows") }
+        if draw {
+            let began = if f.trace { std.perf.now_ns() } else { 0u64 }
+            // A question that has only just appeared must not take the key or click already on its way.
+            let fresh = had && !(f.dialog is .None) && u.kind != 0
+            f.frame(mut u, wire, jobs, tally, fresh)
+            u.end()
+            // Only these passes reach the screen; the others are redrawn at once by the next.
+            if f.trace && (u.kind == 0 || u.kind == MOTION) { f.note("frame ${(std.perf.now_ns() - began) / 1000} us, ${f.shown.len()} rows") }
+        }
+        while (try f.outbox.pop()) is .Ok(ask) { let _ = asks.try_send(move ask) }
+        u.wake = f.nap(tally)
     }
+}
+
+/// How long to sleep without input. Nothing is polled faster than it can change.
+priv fn Files.nap(f: Files, tally: Tally) -> i32 needs { Host } {
+    let age = Host.ticks() - f.asked
+    // An answer usually takes a moment. A dead drive takes for ever and need not be watched closely.
+    if f.pending is .Some(_) || f.places_due || f.naming != 0 || (!f.checking.is_empty() && age < LATE_MS) {
+        return if age < LATE_MS { 8 } else if age < 2000 { 50 } else { 250 }
+    }
+    if f.finished < f.sent || f.counting(tally) { 100 }
+    else if f.active { CHECK_MS.to_i32() }
+    else { -1 }
 }
 
 priv fn Files.counting(f: Files, tally: Tally) -> bool {
@@ -245,8 +290,8 @@ priv fn Files.counting(f: Files, tally: Tally) -> bool {
 }
 
 /// Takes in what happened elsewhere. True when something on screen changed.
-priv fn Files.poll(mut f: Files, mut u: Ui, wire: Wire, tally: Tally) -> bool
-    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+priv fn Files.poll(mut f: Files, mut u: Ui, wire: Wire, tally: Tally, told: std.sync.Channel<Told>) -> bool
+    needs { Host, Jobs, std.sys.Fs, std.sys.Stdio }
 {
     let changed = false
     let ended = false
@@ -277,17 +322,24 @@ priv fn Files.poll(mut f: Files, mut u: Ui, wire: Wire, tally: Tally) -> bool
         }
     }
     if ended {
-        f.reload()
-        if !f.made.is_empty() {
-            f.select_names(f.made)
-            f.made.clear()
-        }
+        f.reload_selecting(std.mem.replace(mut f.made, []))
         if !f.failures.is_empty() && f.dialog is .None {
             f.dialog = .Failures
             f.fail_at = 0
             u.focus = YES
             f.note("ask failures")
         }
+    }
+    loop {
+        let .Ok(answer) = told.try_recv() else { break }
+        if f.take(mut u, move answer) { changed = true }
+    }
+    if f.pending is .Some(p) && !p.said && p.step != .Reload && Host.ticks() - p.since >= LATE_MS {
+        f.pending = .Some(Pending {
+            ticket: p.ticket, spot: p.spot.dup(), step: p.step, since: p.since, select: p.select.clone(), said: true
+        })
+        f.note("opening")
+        changed = true
     }
     if f.finished < f.sent {
         let bytes = wire.bytes.load(.Relaxed)
@@ -304,72 +356,78 @@ priv fn Files.poll(mut f: Files, mut u: Ui, wire: Wire, tally: Tally) -> bool
         f.counted = now
     }
     match u.kind {
-        9 => f.active = false,
-        10 => {
+        BLURRED => f.active = false,
+        FOCUSED => {
             f.active = true
             f.checked = 0
-            f.find_places()
+            f.ask_places()
             f.read_cut()
             changed = true
         },
-        12 => if Jobs.status() != 0 {
+        JOB_DONE => if Jobs.status() != 0 {
             f.message = f.opening.clone()
             changed = true
         },
         _ => {},
     }
-    if f.active {
+    if f.active && f.loaded && f.pending is .None {
         let now = Host.ticks()
         if now - f.checked >= CHECK_MS || f.checked == 0 {
             f.checked = now
-            if folder_stamp(f.watched()) != f.stamp {
-                f.reload()
-                changed = true
+            // A check still out means a slow drive. A second would only tie up another task.
+            if f.checking.find_index({ s => s.at(f.spot) }) is .None {
+                f.asked = now
+                f.checking.push(f.spot.dup())
+                f.outbox.push(.Check { spot: f.spot.dup(), data: f.data.clone(), table: f.table.clone() })
             }
         }
     }
     changed
 }
 
-/// The folders whose change means the list is out of date.
-priv fn Files.watched(f: Files) -> Vec<Vec<u8>> needs { Posix, std.os.Libc, std.sys.Fs, std.sys.Env } {
-    if !f.spot.trash { return [f.spot.path.clone()] }
-    let out: Vec<Vec<u8>> = []
-    for bin in trash_bins(f.data, mounts()) {
-        out.push(join_path(bin.root, "files"))
-        out.push(join_path(bin.root, "info"))
-    }
-    out
+priv fn Files.ask_places(mut f: Files) needs { Host } {
+    if f.places_due { return }
+    f.places_due = true
+    f.asked = Host.ticks()
+    f.outbox.push(.Places { home: f.home.clone(), config: f.config.clone(), table: f.table.clone() })
 }
 
-/// Which drives exist decides which trashes are read and emptied, so a test names its own table
-/// and can never reach a real drive.
-priv fn mounts() -> Vec<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
-    let from = std.sys.Env.var_non_empty("VAMPIRE_FILES_MOUNTS") ?? "/proc/self/mounts"
-    let .Ok(table) = try std.sys.Fs.read(from) else { return [] }
-    mount_points(table)
-}
-
-priv fn Files.find_places(mut f: Files) needs { std.os.Libc, std.sys.Fs, std.sys.Env } {
-    let places: Vec<Side> = [Side { label: "Home", path: f.home.clone() }]
-    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
-    if (try std.sys.Fs.read_regular_bounded("$config/user-dirs.dirs", 65536)) is .Ok(text) {
-        for path in user_folders(text.view_of(), f.home) {
-            if look_path(path) is .Some(m) && m.folder() && places.find_index({ p => same_bytes(p.path, path) }) is .None {
-                places.push(Side { label: readable(leaf_name(path)), path: path.clone() })
+/// Takes one answer from the other tasks. True when something on screen changed.
+priv fn Files.take(mut f: Files, mut u: Ui, move answer: Told) -> bool needs { Host, std.sys.Stdio } {
+    let naming = f.dialog is .Rename { .. } || f.dialog is .Create { .. }
+    match answer {
+        .Opened { ticket, listing } => return f.arrive(ticket, move listing),
+        .Checked { spot, stamp } => {
+            f.checking.retain({ s => !s.at(spot) })
+            if !spot.at(f.spot) || f.pending is .Some(_) || same_stamp(stamp, f.stamp) { return false }
+            f.reload()
+            return false
+        },
+        .Found { places } => {
+            f.places_due = false
+            f.places = places.clone()
+            f.side = std.num.min(f.side, f.places.len() - 1)
+            f.note("places ${f.places.len()}")
+        },
+        .Changed { ticket, name, why } => {
+            if ticket != f.naming || !naming { return false }
+            f.naming = 0
+            if why.is_empty() {
+                f.dialog = .None
+                f.reload_selecting([name.clone()])
+            } else {
+                f.complaint = why.clone()
             }
-        }
+            u.focus = if why.is_empty() { LIST } else { FIELD }
+        },
     }
-    places.push(Side { label: "Trash", path: [], trash: true, gap: true })
-    places.push(Side { label: "File system", path: bytes_of("/") })
-    let first = true
-    for point in mounts() {
-        if !within(point, "/run/media") && !within(point, "/media") { continue }
-        places.push(Side { label: readable(leaf_name(point)), path: point.clone(), gap: first })
-        first = false
-    }
-    f.side = std.num.min(f.side, places.len() - 1)
-    f.places = places
+    true
+}
+
+priv fn same_stamp(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
 }
 
 // ---- what is shown ----
@@ -383,64 +441,162 @@ priv fn Files.path_of(f: Files, i: u64) -> Vec<u8> {
     if f.spot.trash { f.trashed[i].path() } else { join_path(f.spot.path, f.entries[i].name) }
 }
 
-/// Goes to another folder. False, with a message, when it cannot be read.
-priv fn Files.show(mut f: Files, move spot: Spot) -> bool
-    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+/// True while the window is waiting to show another place. What is listed is then on its way out,
+/// so nothing may be done to it.
+priv fn Files.leaving(f: Files) -> bool { f.pending is .Some(p) && p.step != .Reload }
+
+/// Asks for a place. It is shown when it arrives.
+priv fn Files.ask(mut f: Files, move spot: Spot, step: Step, move select: Vec<Vec<u8>>) needs { Host } {
+    // A folder already being read is not asked for twice: a dead one would use up every reader.
+    let ticket = 0u64
+    for i in 0..f.flying.len() {
+        if !f.flying[i].spot.at(spot) { continue }
+        ticket = f.flying[i].ticket
+        if step == .Reload { f.flying[i].again = true }
+    }
+    f.asked = Host.ticks()
+    if ticket == 0 {
+        f.ticket += 1
+        ticket = f.ticket
+        f.flying.push(Flight { ticket, spot: spot.dup() })
+        f.outbox.push(.Open { ticket, spot: spot.dup(), data: f.data.clone(), table: f.table.clone() })
+    }
+    f.pending = .Some(Pending { ticket, spot, step, since: f.asked, select })
+}
+
+/// Stops waiting. What is shown may have gone out of date meanwhile.
+priv fn Files.abandon(mut f: Files) {
+    f.pending = .None
+    f.checked = 0
+}
+
+/// Shows `spot`, and remembers where we were.
+priv fn Files.go(mut f: Files, move spot: Spot) needs { Host } {
+    if spot.at(f.spot) {
+        f.abandon()
+        f.reload()
+        return
+    }
+    f.message = ""
+    f.ask(spot, .Visit, [])
+}
+
+priv fn Files.history(mut f: Files, forward: bool) needs { Host } {
+    // Back while somewhere else is still opening means never mind.
+    if !forward && f.pending is .Some(p) && p.step == .Visit {
+        f.abandon()
+        return
+    }
+    let list = if forward { f.ahead.len() } else { f.back.len() }
+    if list == 0 { return }
+    let spot = if forward { f.ahead[list - 1].dup() } else { f.back[list - 1].dup() }
+    f.message = ""
+    f.ask(spot, if forward { .Forward } else { .Back }, [])
+}
+
+priv fn Files.up(mut f: Files) needs { Host } {
+    if f.spot.trash || f.spot.path.len() <= 1 { return }
+    f.message = ""
+    f.ask(Spot { path: parent_path(f.spot.path), trash: false }, .Visit, [leaf_name(f.spot.path)])
+}
+
+/// Reads the folder again, keeping what is selected. A move to another place is left to finish.
+priv fn Files.reload(mut f: Files) needs { Host } { f.reload_selecting([]) }
+
+priv fn Files.reload_selecting(mut f: Files, move select: Vec<Vec<u8>>) needs { Host } {
+    if !f.leaving() { f.ask(f.spot.dup(), .Reload, select) }
+}
+
+/// Takes in a place that has been read. True when something on screen changed.
+priv fn Files.arrive(mut f: Files, ticket: u64, move listing: std.Result<Listing, str>) -> bool
+    needs { Host, std.sys.Stdio }
 {
-    if !spot.trash {
-        if (try list_folder(spot.path)) is .Err(e) {
-            let name = leaf_name(spot.path)
-            f.message = "Cannot open ${if name.is_empty() { "/" } else { readable(name) }}: ${reason(e)}."
-            return false
+    let again = f.flying.find_index({ x => x.ticket == ticket }) is .Some(k) && f.flying[k].again
+    f.flying.retain({ x => x.ticket != ticket })
+    // Given up on.
+    if !(f.pending is .Some(p) && p.ticket == ticket) { return false }
+    let .Some(wanted) = std.mem.replace(mut f.pending, .None) else { return false }
+    // What was to be selected may be too new for this reading, so the next one is told as well.
+    let select = wanted.select.clone()
+    match move listing {
+        .Ok(found) => f.show(wanted, move found),
+        .Err(why) => f.refused(wanted, why),
+    }
+    if again { f.reload_selecting(select) }
+    true
+}
+
+priv fn Files.refused(mut f: Files, wanted: Pending, why: str) needs { Host } {
+    if wanted.step == .Reload {
+        // The folder went away: show the nearest one that is left.
+        f.message = "This folder is no longer available: $why."
+        f.entries.clear()
+        f.shown.clear()
+        f.recount()
+        if !f.spot.trash && f.spot.path.len() > 1 {
+            f.spot.path = parent_path(f.spot.path)
+            f.crumbs = f.crumbs_of()
+            f.reload()
+        }
+        return
+    }
+    let name = leaf_name(wanted.spot.path)
+    f.message = "Cannot open ${if name.is_empty() { "/" } else { readable(name) }}: $why."
+    if wanted.step == .Back { best_effort(try f.back.pop()) }
+    if wanted.step == .Forward { best_effort(try f.ahead.pop()) }
+    if !f.loaded && !same_bytes(wanted.spot.path, f.home) { f.ask(Spot { path: f.home.clone(), trash: false }, .Visit, []) }
+}
+
+priv fn Files.show(mut f: Files, wanted: Pending, move listing: Listing) needs { Host, std.sys.Stdio } {
+    let fresh = !f.loaded || !listing.spot.at(f.spot)
+    if wanted.step == .Back {
+        best_effort(try f.back.pop())
+        f.ahead.push(f.spot.dup())
+    } else if wanted.step == .Forward {
+        best_effort(try f.ahead.pop())
+        f.back.push(f.spot.dup())
+    } else if wanted.step == .Visit && fresh && f.loaded {
+        f.back.push(f.spot.dup())
+        f.ahead.clear()
+    }
+    let kept = Set.new<Vec<u8>>()
+    let at_cursor: Vec<u8> = []
+    if fresh {
+        f.filter = ""
+        f.typing = false
+        f.at = 0
+        f.cursor = 0
+        f.anchor = 0
+        f.clicked.clear()
+    } else {
+        for i in f.shown {
+            if f.entries[i].chosen { let _ = kept.insert(f.key_of(i)) }
+        }
+        if f.cursor < f.shown.len() { at_cursor = f.key_of(f.shown[f.cursor]) }
+    }
+    let Listing { spot, folder, entries, trashed, stamp, select, ms, .. } = listing
+    f.spot = spot
+    f.dir = folder
+    f.entries = entries
+    f.trashed = trashed
+    f.stamp = stamp
+    f.loaded = true
+    f.shown.clear()
+    f.crumbs = f.crumbs_of()
+    for i in 0..f.entries.len() {
+        if !kept.is_empty() && kept.contains(f.key_of(i)) { f.entries[i].chosen = true }
+    }
+    f.mark_cut()
+    f.rearrange()
+    for k in 0..f.shown.len() {
+        if same_bytes(f.key_of(f.shown[k]), at_cursor) {
+            f.cursor = k
+            break
         }
     }
-    f.spot = spot
-    f.entries.clear()
-    f.shown.clear()
-    f.filter = ""
-    f.message = ""
-    f.typing = false
-    f.at = 0
-    f.cursor = 0
-    f.anchor = 0
-    f.picked = 0
-    f.clicked.clear()
-    f.crumbs = f.crumbs_of()
-    f.reload()
-    true
-}
-
-/// Shows `spot` and remembers where we were.
-priv fn Files.go(mut f: Files, move spot: Spot) -> bool
-    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
-{
-    if spot.trash == f.spot.trash && same_bytes(spot.path, f.spot.path) {
-        f.reload()
-        return true
-    }
-    let from = f.spot.dup()
-    if !f.show(spot) { return false }
-    f.back.push(from)
-    f.ahead.clear()
-    true
-}
-
-priv fn Files.history(mut f: Files, forward: bool)
-    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
-{
-    let popped = if forward { try f.ahead.pop() } else { try f.back.pop() }
-    let .Ok(spot) = popped else { return }
-    let from = f.spot.dup()
-    if !f.show(spot) { return }
-    if forward { f.back.push(from) } else { f.ahead.push(from) }
-}
-
-priv fn Files.up(mut f: Files)
-    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
-{
-    if f.spot.trash || f.spot.path.len() <= 1 { return }
-    let child = leaf_name(f.spot.path)
-    if f.go(Spot { path: parent_path(f.spot.path), trash: false }) { f.select_names([child]) }
+    let names = if wanted.select.is_empty() { select } else { wanted.select.clone() }
+    if !names.is_empty() { f.select_names(names) }
+    f.note("at ${if f.spot.trash { "trash" } else { readable(f.spot.path) }}: ${f.entries.len()} entries in $ms ms")
 }
 
 priv fn Files.crumbs_of(f: Files) -> Vec<(str, Vec<u8>)> {
@@ -460,61 +616,6 @@ priv fn Files.crumbs_of(f: Files) -> Vec<(str, Vec<u8>)> {
         out.push((readable(part), base.clone()))
     }
     out
-}
-
-/// Reads the folder again, keeping what is selected.
-priv fn Files.reload(mut f: Files)
-    needs { Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
-{
-    let began = std.perf.now_ns()
-    let kept = Set.new<Vec<u8>>()
-    for i in f.shown {
-        if f.entries[i].chosen {
-            let _ = kept.insert(f.key_of(i))
-        }
-    }
-    let at_cursor: Vec<u8> = if f.cursor < f.shown.len() { f.key_of(f.shown[f.cursor]) } else { [] }
-    // Taken before reading, so a change made meanwhile is noticed next time.
-    f.stamp = folder_stamp(f.watched())
-    if f.spot.trash {
-        f.trashed = trash_contents(trash_bins(f.data, mounts()))
-        f.entries = trash_entries(f.trashed)
-        // Sorting by date means by when it was thrown away. They arrive newest first.
-        let n = f.entries.len().to_i64()
-        for i in 0..f.entries.len() { f.entries[i].time = n - i.to_i64() }
-    } else {
-        f.trashed.clear()
-        match try list_folder(f.spot.path) {
-            .Ok(all) => f.entries = all.clone(),
-            .Err(e) => {
-                // The folder went away: show the nearest one that is left.
-                f.message = "This folder is no longer available: ${reason(e)}."
-                f.entries.clear()
-                f.shown.clear()
-                if f.spot.path.len() > 1 {
-                    f.spot.path = parent_path(f.spot.path)
-                    f.crumbs = f.crumbs_of()
-                    let why = f.message.clone()
-                    f.reload()
-                    f.message = why
-                    return
-                }
-            },
-        }
-    }
-    for i in 0..f.entries.len() {
-        if !kept.is_empty() && kept.contains(f.key_of(i)) { f.entries[i].chosen = true }
-    }
-    f.mark_cut()
-    f.rearrange()
-    for k in 0..f.shown.len() {
-        if same_bytes(f.key_of(f.shown[k]), at_cursor) {
-            f.cursor = k
-            break
-        }
-    }
-    let spot = if f.spot.trash { "trash" } else { readable(f.spot.path) }
-    f.note("at $spot: ${f.entries.len()} entries in ${(std.perf.now_ns() - began) / 1000000} ms")
 }
 
 /// Filters and sorts again. What is no longer visible is no longer selected.
@@ -639,12 +740,12 @@ priv fn Files.launch(mut f: Files, script: str, path: Vec<u8>, command: str, fai
 }
 
 priv fn Files.open(mut f: Files)
-    needs { Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Jobs, Posix }
 {
     let picked = f.targets()
     if picked.is_empty() { return }
     if picked.len() == 1 && f.entries[picked[0]].kind == .Folder {
-        let _ = f.go(Spot { path: f.path_of(picked[0]), trash: false })
+        f.go(Spot { path: f.path_of(picked[0]), trash: false })
         return
     }
     if picked.len() > OPEN_MOST {
@@ -741,6 +842,7 @@ priv fn Files.copy_path(mut f: Files) needs { Host } {
 
 priv fn Files.ask_name(mut f: Files, mut u: Ui, move dialog: Dialog, name: str, select: u64) {
     f.dialog = dialog
+    f.naming = 0
     f.entry = name.clone()
     f.complaint = ""
     u.focus = FIELD
@@ -762,9 +864,19 @@ priv fn Files.rename(mut f: Files, mut u: Ui) needs { std.sys.Stdio } {
     f.note("ask name")
 }
 
-priv fn Files.create(mut f: Files, mut u: Ui, folder: bool) needs { std.os.Libc, std.sys.Stdio } {
+priv fn Files.create(mut f: Files, mut u: Ui, folder: bool) needs { std.sys.Stdio } {
     if f.spot.trash { return }
-    let suggested = readable(unused_name(f.spot.path, if folder { "New folder" } else { "New file" }))
+    // "New folder", or the first numbered one that the list does not have.
+    let base = bytes_of(if folder { "New folder" } else { "New file" })
+    let taken = Set.new<Vec<u8>>()
+    for i in 0..f.entries.len() { let _ = taken.insert(f.entries[i].name.clone()) }
+    let name = base.clone()
+    let n = 1u64
+    while taken.contains(name) {
+        name = spare_name(base, n, .Numbered, folder)
+        n += 1
+    }
+    let suggested = readable(name)
     f.ask_name(mut u, .Create { folder }, suggested, suggested.len())
     f.note("ask name")
 }
@@ -782,7 +894,9 @@ priv fn Files.throw_away(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, f
     if f.spot.trash {
         f.dialog = .Confirm { doomed: .Trashed { items: f.target_trashed() }, question: "Delete $what for good?" }
     } else if for_good {
-        f.dialog = .Confirm { doomed: .Paths { paths: f.target_paths() }, question: "Delete $what for good?" }
+        let items: Vec<Sighted> = []
+        for i in f.targets() { items.push(Sighted { path: f.path_of(i), folder: f.dir, item: f.entries[i].id }) }
+        f.dialog = .Confirm { doomed: .Paths { items }, question: "Delete $what for good?" }
     } else {
         f.start(jobs, "Moving to Trash", .Trash { items: f.target_paths(), data: f.data.clone() })
         return
@@ -827,7 +941,7 @@ priv fn kind_word(kind: Kind) -> str {
     }
 }
 
-priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, std.os.Libc, std.sys.Stdio } {
+priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, std.sys.Stdio } {
     let picked = f.targets()
     let lines: Vec<(str, str)> = []
     let count: Vec<Vec<u8>> = []
@@ -837,14 +951,11 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
         lines.push(("In", place))
         count = f.target_paths()
     } else {
-        let path = if picked.len() == 1 { f.path_of(picked[0]) }
-            else if f.spot.trash { return }
-            else { f.spot.path.clone() }
+        if picked.is_empty() && f.spot.trash { return }
+        let path = if picked.len() == 1 { f.path_of(picked[0]) } else { f.spot.path.clone() }
         let name = if picked.len() == 1 { f.entries[picked[0]].label.clone() } else { readable(leaf_name(path)) }
-        let .Some(m) = look_path(path) else {
-            f.message = "$name is no longer there."
-            return
-        }
+        // As it was listed: asking the disk here could stall the window.
+        let m = if picked.len() == 1 { f.entries[picked[0]].id } else { f.dir }
         lines.push(("Name", if name.is_empty() { "/" } else { name }))
         let kind: Kind = if picked.len() == 1 { f.entries[picked[0]].kind } else { .Folder }
         let link = picked.len() == 1 && f.entries[picked[0]].link
@@ -874,7 +985,7 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
 }
 
 priv fn Files.act(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally, what: Do)
-    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
 {
     match what {
         .Open => f.open(),
@@ -899,7 +1010,7 @@ priv fn Files.act(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: T
             f.rearrange()
         },
         .Reload => {
-            f.find_places()
+            f.ask_places()
             f.reload()
         },
         .Properties => f.properties(mut u, tally),
@@ -908,6 +1019,7 @@ priv fn Files.act(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: T
 
 /// Opens the menu of what applies to the selection, or to the folder when nothing is selected.
 priv fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bool) needs { Host, std.sys.Fs } {
+    if f.leaving() { return }
     let actions: Vec<Do> = []
     let names: Vec<str> = []
     let offer: Vec<(Do, str)> = []
@@ -944,7 +1056,7 @@ priv fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bo
 priv fn side_width(w: i32) -> i32 { if w < 640 { 130 } else { 176 } }
 
 priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally, fresh: bool)
-    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
 {
     let asking = !(f.dialog is .None)
     u.blocked = asking
@@ -971,12 +1083,20 @@ priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<
 }
 
 priv fn Files.keys(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally)
-    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
 {
-    if u.kind != 3 || f.typing { return }
+    if u.kind != KEY_DOWN || f.typing { return }
     let held = u.mods & (CTRL | ALT | SUPER)
     let shift = u.mods & SHIFT != 0
     let listing = u.focus == LIST || u.focus == 0
+    if f.leaving() {
+        // Only ways to somewhere else.
+        if u.key == KEY_ESCAPE { f.abandon() }
+        else if held == CTRL && u.key == 'l' { f.type_path(mut u) }
+        else if held == ALT && u.key == KEY_ARROW_LEFT { f.history(false) }
+        else if held == ALT && u.key == KEY_ARROW_UP { f.up() }
+        return
+    }
     if held == CTRL {
         match u.key {
             'l' => f.type_path(mut u),
@@ -987,19 +1107,19 @@ priv fn Files.keys(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: 
             'v' => f.paste(jobs),
             'd' => f.act(mut u, jobs, tally, .Duplicate),
             'n' => f.create(mut u, shift),
-            32 => if listing && f.cursor < f.shown.len() { f.toggle(f.cursor) },
-            0x40000052 => if listing && f.cursor > 0 { f.move_cursor(f.cursor - 1, false, true, u) },
-            0x40000051 => if listing { f.move_cursor(f.cursor + 1, false, true, u) },
+            KEY_SPACE => if listing && f.cursor < f.shown.len() { f.toggle(f.cursor) },
+            KEY_ARROW_UP => if listing && f.cursor > 0 { f.move_cursor(f.cursor - 1, false, true, u) },
+            KEY_ARROW_DOWN => if listing { f.move_cursor(f.cursor + 1, false, true, u) },
             _ => {},
         }
         return
     }
     if held == ALT {
         match u.key {
-            0x40000050 => f.history(false),
-            0x4000004F => f.history(true),
-            0x40000052 => f.up(),
-            13 | 0x40000058 => f.properties(mut u, tally),
+            KEY_ARROW_LEFT => f.history(false),
+            KEY_ARROW_RIGHT => f.history(true),
+            KEY_ARROW_UP => f.up(),
+            KEY_RETURN | KEY_KP_ENTER => f.properties(mut u, tally),
             _ => {},
         }
         return
@@ -1007,30 +1127,30 @@ priv fn Files.keys(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: 
     if held != 0 { return }
     let page = std.num.max(1, (u.h - TOP - HEAD - STATUS) / ROW).to_u64()
     match u.key {
-        0x4000003B => f.rename(mut u),
-        0x4000003D => f.open_terminal(),
-        0x4000003E => f.act(mut u, jobs, tally, .Reload),
+        KEY_F2 => f.rename(mut u),
+        KEY_F4 => f.open_terminal(),
+        KEY_F5 => f.act(mut u, jobs, tally, .Reload),
         // The menu key, and Shift+F10 where there is none.
-        0x40000065 => f.menu_at_cursor(mut u),
-        0x40000043 => if shift { f.menu_at_cursor(mut u) },
-        127 => if listing { f.throw_away(mut u, jobs, shift) },
-        27 => {
+        KEY_MENU => f.menu_at_cursor(mut u),
+        KEY_F10 => if shift { f.menu_at_cursor(mut u) },
+        KEY_DELETE => if listing { f.throw_away(mut u, jobs, shift) },
+        KEY_ESCAPE => {
             if !f.filter.is_empty() { f.set_filter("") } else { f.select_none() }
             u.focus = LIST
         },
-        8 => if f.filter.is_empty() { f.up() }
+        KEY_BACKSPACE => if f.filter.is_empty() { f.up() }
             else { f.set_filter(f.filter[0..f.filter.floor_char_boundary(f.filter.len() - 1)].clone()) },
-        13 | 0x40000058 => if listing {
+        KEY_RETURN | KEY_KP_ENTER => if listing {
             if f.picked == 0 && f.cursor < f.shown.len() { f.only(f.cursor) }
             f.open()
         },
-        0x40000052 => if listing && f.cursor > 0 { f.move_cursor(f.cursor - 1, shift, false, u) } else if listing { f.move_cursor(0, shift, false, u) },
+        KEY_ARROW_UP => if listing && f.cursor > 0 { f.move_cursor(f.cursor - 1, shift, false, u) } else if listing { f.move_cursor(0, shift, false, u) },
         // With nothing selected yet, the first press selects where the cursor already is.
-        0x40000051 => if listing { f.move_cursor(if f.picked == 0 { f.cursor } else { f.cursor + 1 }, shift, false, u) },
-        0x4000004B => if listing { f.move_cursor(f.cursor - std.num.min(f.cursor, page), shift, false, u) },
-        0x4000004E => if listing { f.move_cursor(f.cursor + page, shift, false, u) },
-        0x4000004A => if listing { f.move_cursor(0, shift, false, u) },
-        0x4000004D => if listing { f.move_cursor(f.shown.len(), shift, false, u) },
+        KEY_ARROW_DOWN => if listing { f.move_cursor(if f.picked == 0 { f.cursor } else { f.cursor + 1 }, shift, false, u) },
+        KEY_PAGE_UP => if listing { f.move_cursor(f.cursor - std.num.min(f.cursor, page), shift, false, u) },
+        KEY_PAGE_DOWN => if listing { f.move_cursor(f.cursor + page, shift, false, u) },
+        KEY_HOME => if listing { f.move_cursor(0, shift, false, u) },
+        KEY_END => if listing { f.move_cursor(f.shown.len(), shift, false, u) },
         _ => if !u.typed.is_empty() && (u.typed != " " || (listing && !f.filter.is_empty())) {
             let next = f.filter.clone()
             next.push(u.typed)
@@ -1091,7 +1211,7 @@ priv fn Files.menu_at_cursor(mut f: Files, mut u: Ui) needs { Host, std.sys.Fs }
 }
 
 priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
-    needs { Host, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Jobs, Posix, std.sys.Fs }
 {
     let t = u.theme()
     u.fill(Rect { x: 0, y: 0, w: u.w, h: TOP }, t.surface)
@@ -1100,26 +1220,22 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
     if u.button(FORWARD, Rect { x: 46, y: 7, w: 34, h: 34 }, "→", false) { f.history(true) }
     if u.button(UP, Rect { x: 84, y: 7, w: 34, h: 34 }, "↑", false) { f.up() }
     if u.button(MORE, Rect { x: u.w - 42, y: 7, w: 34, h: 34 }, "≡", false) {
-        f.show_actions(mut u, u.w - 210, TOP - 6, u.kind == 3)
+        f.show_actions(mut u, u.w - 210, TOP - 6, u.kind == KEY_DOWN)
     }
     let bar = Rect { x: 126, y: 7, w: u.w - 176, h: 34 }
     if f.typing {
         let _ = u.field(PATH, bar, mut f.path_text, "Folder")
-        if u.focus != PATH || (u.kind == 3 && u.key == 27) {
+        if u.focus != PATH || (u.kind == KEY_DOWN && u.key == KEY_ESCAPE) {
             f.typing = false
             u.focus = LIST
-        } else if u.kind == 3 && (u.key == 13 || u.key == 0x40000058) {
+        } else if u.kind == KEY_DOWN && (u.key == KEY_RETURN || u.key == KEY_KP_ENTER) {
             // Unchanged text stays put: it may not spell the folder's bytes exactly.
             if f.path_text != f.path_was {
                 let to = typed_path(f.path_text, if f.spot.trash { f.home } else { f.spot.path }, f.home)
-                if f.go(Spot { path: to, trash: false }) {
-                    f.typing = false
-                    u.focus = LIST
-                }
-            } else {
-                f.typing = false
-                u.focus = LIST
+                f.go(Spot { path: to, trash: false })
             }
+            f.typing = false
+            u.focus = LIST
         }
         return
     }
@@ -1127,7 +1243,7 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
     let room = bar
     if !f.filter.is_empty() {
         let label = "Filter: ${f.filter}"
-        let wide = std.num.min(u.s.canvas.width(label) + 24, bar.w / 2)
+        let wide = std.num.min(u.width(label) + 24, bar.w / 2)
         room.w = bar.w - wide
         let chip = Rect { x: bar.x + room.w, y: bar.y + 4, w: wide - 4, h: bar.h - 8 }
         u.fill(chip, t.tint(60))
@@ -1135,9 +1251,9 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
         if u.pressed && u.over(chip) { f.set_filter("") }
     }
     // The end of the path matters most, so leading parts give way.
-    let arrow = u.s.canvas.width("›") + 16
+    let arrow = u.width("›") + 16
     let widths: Vec<i32> = []
-    for crumb in f.crumbs { widths.push(u.s.canvas.width(crumb.0) + 16) }
+    for crumb in f.crumbs { widths.push(u.width(crumb.0) + 16) }
     let first = widths.len() - 1
     let used = widths[first]
     while first > 0 && used + widths[first - 1] + arrow <= room.w - 40 {
@@ -1165,7 +1281,7 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
     }
     u.unclip()
     if pressed is .Some(i) && !f.spot.trash {
-        let _ = f.go(Spot { path: f.crumbs[i].1.clone(), trash: false })
+        f.go(Spot { path: f.crumbs[i].1.clone(), trash: false })
         u.focus = LIST
     } else if u.pressed && u.over(room) && u.x > x {
         f.type_path(mut u)
@@ -1174,7 +1290,7 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
 }
 
 priv fn Files.draw_side(mut f: Files, mut u: Ui, area: Rect)
-    needs { Host, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Jobs, Posix }
 {
     let t = u.theme()
     u.fill(area, t.surface)
@@ -1183,11 +1299,11 @@ priv fn Files.draw_side(mut f: Files, mut u: Ui, area: Rect)
     let go: Option<u64> = .None
     let total = 12i32
     for p in f.places { total += ROW + if p.gap { 12 } else { 0 } }
-    if focused && u.kind == 3 && u.mods & (CTRL | ALT | SUPER) == 0 && u.menu is .None {
+    if focused && u.kind == KEY_DOWN && u.mods & (CTRL | ALT | SUPER) == 0 && u.menu is .None {
         match u.key {
-            0x40000052 => if f.side > 0 { f.side -= 1 },
-            0x40000051 => if f.side + 1 < f.places.len() { f.side += 1 },
-            13 | 32 | 0x40000058 => go = .Some(f.side),
+            KEY_ARROW_UP => if f.side > 0 { f.side -= 1 },
+            KEY_ARROW_DOWN => if f.side + 1 < f.places.len() { f.side += 1 },
+            KEY_RETURN | KEY_SPACE | KEY_KP_ENTER => go = .Some(f.side),
             _ => {},
         }
         // Keep the keyboard's line in view.
@@ -1213,8 +1329,8 @@ priv fn Files.draw_side(mut f: Files, mut u: Ui, area: Rect)
     u.unclip()
     if go is .Some(i) {
         f.side = i
-        let spot = Spot { path: f.places[i].path.clone(), trash: f.places[i].trash }
-        if f.go(spot) { u.focus = LIST }
+        f.go(Spot { path: f.places[i].path.clone(), trash: f.places[i].trash })
+        u.focus = LIST
     }
 }
 
@@ -1240,60 +1356,60 @@ priv fn Files.heading(mut f: Files, mut u: Ui, id: u64, r: Rect, label: str, col
 }
 
 /// A small drawing for each kind of entry, in the theme's colours.
-priv fn kind_mark(c: Canvas, x: i32, y: i32, kind: Kind, link: bool, faded: bool) needs { Host } {
-    let t = c.t
+priv fn kind_mark(u: Ui, x: i32, y: i32, kind: Kind, link: bool, faded: bool) needs { Host } {
+    let t = u.theme()
     let ink = if faded { t.line } else { t.muted }
     let strong = if faded { t.line } else { t.accent }
     if kind == .Folder {
-        c.fill(x, y + 2, 8, 3, strong)
-        c.fill(x, y + 4, 18, 12, strong)
-        c.fill(x + 1, y + 7, 16, 1, t.background)
+        u.dot(x, y + 2, 8, 3, strong)
+        u.dot(x, y + 4, 18, 12, strong)
+        u.dot(x + 1, y + 7, 16, 1, t.background)
     } else if kind == .Program {
-        c.fill(x, y + 2, 18, 14, ink)
-        c.fill(x + 1, y + 5, 16, 10, t.background)
+        u.dot(x, y + 2, 18, 14, ink)
+        u.dot(x + 1, y + 5, 16, 10, t.background)
         for i in 0..3i32 {
-            c.fill(x + 3 + i * 2, y + 7 + i * 2, 2, 2, strong)
-            c.fill(x + 5 - i * 2 + 2, y + 9 + i * 2, 2, 2, strong)
+            u.dot(x + 3 + i * 2, y + 7 + i * 2, 2, 2, strong)
+            u.dot(x + 5 - i * 2 + 2, y + 9 + i * 2, 2, 2, strong)
         }
-        c.fill(x + 10, y + 12, 5, 2, strong)
+        u.dot(x + 10, y + 12, 5, 2, strong)
     } else {
         // A page, with what is on it.
-        c.fill(x + 2, y, 14, 18, ink)
-        c.fill(x + 3, y + 1, 12, 16, t.background)
+        u.dot(x + 2, y, 14, 18, ink)
+        u.dot(x + 3, y + 1, 12, 16, t.background)
         match kind {
             .Image => {
-                c.fill(x + 5, y + 4, 3, 3, strong)
-                for i in 0..5i32 { c.fill(x + 8 - i, y + 10 + i, 2 * i + 1, 1, strong) }
-                for i in 0..3i32 { c.fill(x + 12 - i, y + 12 + i, 2 * i + 1, 1, strong) }
+                u.dot(x + 5, y + 4, 3, 3, strong)
+                for i in 0..5i32 { u.dot(x + 8 - i, y + 10 + i, 2 * i + 1, 1, strong) }
+                for i in 0..3i32 { u.dot(x + 12 - i, y + 12 + i, 2 * i + 1, 1, strong) }
             },
-            .Video => for i in 0..5i32 { c.fill(x + 6 + i, y + 5 + i, 1, 9 - 2 * i, strong) },
+            .Video => for i in 0..5i32 { u.dot(x + 6 + i, y + 5 + i, 1, 9 - 2 * i, strong) },
             .Audio => {
-                c.fill(x + 10, y + 4, 2, 9, strong)
-                c.fill(x + 6, y + 11, 6, 4, strong)
-                c.fill(x + 12, y + 4, 2, 3, strong)
+                u.dot(x + 10, y + 4, 2, 9, strong)
+                u.dot(x + 6, y + 11, 6, 4, strong)
+                u.dot(x + 12, y + 4, 2, 3, strong)
             },
-            .Text => for i in 0..4i32 { c.fill(x + 5, y + 4 + i * 3, if i == 3 { 5 } else { 8 }, 1, ink) },
-            .Archive => for i in 0..6i32 { c.fill(x + 7 + 2 * (i % 2), y + 2 + i * 2, 2, 2, strong) },
+            .Text => for i in 0..4i32 { u.dot(x + 5, y + 4 + i * 3, if i == 3 { 5 } else { 8 }, 1, ink) },
+            .Archive => for i in 0..6i32 { u.dot(x + 7 + 2 * (i % 2), y + 2 + i * 2, 2, 2, strong) },
             _ => {
-                c.fill(x + 11, y, 5, 5, t.background)
-                c.fill(x + 11, y + 4, 5, 1, ink)
-                c.fill(x + 11, y, 1, 5, ink)
-                for i in 0..4i32 { c.fill(x + 12 + i, y + 1 + i, 1, 1, ink) }
+                u.dot(x + 11, y, 5, 5, t.background)
+                u.dot(x + 11, y + 4, 5, 1, ink)
+                u.dot(x + 11, y, 1, 5, ink)
+                for i in 0..4i32 { u.dot(x + 12 + i, y + 1 + i, 1, 1, ink) }
             },
         }
     }
     if link {
-        c.fill(x - 1, y + 10, 9, 9, t.background)
-        c.fill(x, y + 11, 7, 7, t.text)
-        c.fill(x + 1, y + 12, 5, 5, t.background)
-        c.fill(x + 3, y + 13, 3, 1, t.text)
-        c.fill(x + 5, y + 13, 1, 3, t.text)
-        for i in 0..3i32 { c.fill(x + 2 + i, y + 16 - i, 1, 1, t.text) }
+        u.dot(x - 1, y + 10, 9, 9, t.background)
+        u.dot(x, y + 11, 7, 7, t.text)
+        u.dot(x + 1, y + 12, 5, 5, t.background)
+        u.dot(x + 3, y + 13, 3, 1, t.text)
+        u.dot(x + 5, y + 13, 1, 3, t.text)
+        for i in 0..3i32 { u.dot(x + 2 + i, y + 16 - i, 1, 1, t.text) }
     }
 }
 
 priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally, list: Rect)
-    needs { Host, Jobs, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Jobs, Posix, std.sys.Fs }
 {
     let t = u.theme()
     let (date_w, size_w) = columns(list.w)
@@ -1305,6 +1421,14 @@ priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, ta
     f.heading(mut u, BY_TIME, Rect { x: head.x + name_w + size_w, w: date_w, ..head }, if f.spot.trash { "Deleted" } else { "Modified" }, 2, false)
     u.fill(Rect { x: list.x, y: list.y - 1, w: list.w, h: 1 }, t.line)
     let focused = u.reach(LIST, list)
+    if f.pending is .Some(p) && p.said {
+        let name = leaf_name(p.spot.path)
+        let what = if p.spot.trash { "the Trash" } else if name.is_empty() { "/" } else { readable(name) }
+        // Two lines, so that a long name cannot push the way out off the window.
+        u.text(Rect { x: list.x + 20, y: list.y + 16, w: list.w - 40, h: ROW }, t.text, "Opening $what…")
+        u.text(Rect { x: list.x + 20, y: list.y + 16 + ROW, w: list.w - 40, h: ROW }, t.muted, "Press Escape to stop.")
+        return
+    }
     let count = f.shown.len().to_i32()
     // A selection made elsewhere asks to be brought into view.
     if f.at < 0 { f.at = std.num.max(0, (-1 - f.at) * ROW - list.h / 2) }
@@ -1321,7 +1445,7 @@ priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, ta
         if focused && k == f.cursor { u.outline(inset(r, 1), if f.entries[i].chosen { t.accent } else { t.line }) }
         let faded = f.entries[i].cut
         let dim = faded || f.entries[i].name.view_of()[0] == '.'
-        kind_mark(u.s.canvas, r.x + 8, r.y + 7, f.entries[i].kind, f.entries[i].link, faded)
+        kind_mark(u, r.x + 8, r.y + 7, f.entries[i].kind, f.entries[i].link, faded)
         u.text(Rect { x: r.x + 34, w: name_w - 42, ..r }, if dim { t.muted } else { t.text }, f.entries[i].label)
         if f.entries[i].kind != .Folder {
             u.text_right(Rect { x: list.x + name_w + 8, w: size_w - 16, ..r }, t.muted, size_text(f.entries[i].size))
@@ -1340,6 +1464,7 @@ priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, ta
         u.text(Rect { x: list.x + 20, y: list.y + 16, w: list.w - 40, h: ROW }, t.muted, why)
     }
     u.unclip()
+    if f.leaving() { return }
     if pressed is .Some(hit) {
         let k = hit.0
         let id = f.key_of(f.shown[k])
@@ -1389,6 +1514,8 @@ priv fn Files.draw_status(mut f: Files, mut u: Ui, wire: Wire) needs { Host } {
         }
         return
     }
+    // The counts are of the folder being left.
+    if f.pending is .Some(p) && p.said { return }
     if !f.message.is_empty() {
         u.text(text, t.accent, f.message)
     } else if f.picked > 0 {
@@ -1408,147 +1535,150 @@ priv fn split_shown(path: str) -> (str, str) {
 }
 
 priv fn Files.draw_dialog(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally)
-    needs { Host, Posix, std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host }
 {
-    let t = u.theme()
     u.blocked = false
-    let escape = u.kind == 3 && u.key == 27
-    let enter = u.kind == 3 && (u.key == 13 || u.key == 0x40000058)
+    let escape = u.kind == KEY_DOWN && u.key == KEY_ESCAPE
     let dialog = std.mem.replace(mut f.dialog, .None)
-    let open = true
-    match dialog {
-        .None => open = false,
-        .Rename { path, was } => {
-            let b = u.dialog(420, 176, "Rename")
-            if f.name_form(mut u, b, "Rename", escape, enter) is .Some(accept) {
-                if !accept || f.entry == was { open = false }
-                else {
-                    let why = rename_item(path, bytes_of(f.entry))
-                    if why.is_empty() {
-                        open = false
-                        f.reload()
-                        f.select_names([bytes_of(f.entry)])
-                    } else {
-                        f.complaint = why
-                        u.focus = FIELD
-                        u.refresh()
-                    }
-                }
-            }
-        },
+    let open = match dialog {
+        .None => false,
+        .Rename { path, was } => f.name_dialog(mut u, "Rename", "Rename", .Some(was.clone()), escape, { ticket, name =>
+            Ask.Rename { ticket, path: path.clone(), name: name.clone() } }),
         .Create { folder } => {
-            let title = if folder { "New folder" } else { "New file" }
-            let b = u.dialog(420, 176, title)
-            if f.name_form(mut u, b, "Create", escape, enter) is .Some(accept) {
-                if !accept { open = false }
-                else {
-                    let why = make_item(f.spot.path, bytes_of(f.entry), folder)
-                    if why.is_empty() {
-                        open = false
-                        f.reload()
-                        f.select_names([bytes_of(f.entry)])
-                    } else {
-                        f.complaint = why
-                        u.focus = FIELD
-                        u.refresh()
-                    }
-                }
-            }
+            let into = f.spot.path.clone()
+            f.name_dialog(mut u, if folder { "New folder" } else { "New file" }, "Create", .None, escape, { ticket, name =>
+                Ask.Make { ticket, folder: into.clone(), name: name.clone(), directory: folder } })
         },
-        .Confirm { doomed, question } => {
-            let b = u.dialog(440, 160, "Delete for good")
-            u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, question)
-            u.text(Rect { x: b.x, y: b.y + 24, w: b.w, h: 24 }, t.muted, "This cannot be undone.")
-            // Cancel has the keyboard, so Enter alone deletes nothing.
-            if u.button(NO, Rect { x: b.x + b.w - 236, y: b.y + 56, w: 110, h: 34 }, "Cancel", false) || escape { open = false }
-            else if u.button(YES, Rect { x: b.x + b.w - 116, y: b.y + 56, w: 116, h: 34 }, "Delete", true) {
-                open = false
-                match doomed {
-                    .Paths { paths } => f.start(jobs, "Deleting", .Delete { items: paths.clone() }),
-                    .Trashed { items } => {
-                        let all: Vec<Trashed> = []
-                        for it in items { all.push(it.dup()) }
-                        f.start(jobs, "Deleting", .Purge { items: all })
-                    },
-                }
-            }
-        },
-        .Conflict { name, merge, replace } => {
-            let b = u.dialog(440, 216, "Already there")
-            u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, "“${split_shown(name).1}” is already in this folder.")
-            let explain = if merge { "Merge adds the new files to the folder that is there." }
-                else if replace { "Replace puts the new file in its place." }
-                else { "A file and a folder cannot replace each other." }
-            u.text(Rect { x: b.x, y: b.y + 26, w: b.w, h: 24 }, t.muted, explain)
-            let _ = u.toggle(ALL, Rect { x: b.x, y: b.y + 58, w: 46, h: 30 }, mut f.for_all)
-            u.text(Rect { x: b.x + 54, y: b.y + 58, w: b.w - 54, h: 30 }, t.text, "Do this for all conflicts")
-            let n: i32 = if replace { 4 } else { 3 }
-            let each = (b.w - (n - 1) * 8) / n
-            let x = b.x
-            let y = b.y + 100
-            let choice: Option<Choice> = .None
-            if replace {
-                if u.button(YES, Rect { x, y, w: each, h: 34 }, if merge { "Merge" } else { "Replace" }, false) { choice = .Some(.Replace) }
-                x += each + 8
-            }
-            if u.button(KEEP, Rect { x, y, w: each, h: 34 }, "Keep both", false) { choice = .Some(.KeepBoth) }
-            if u.button(SKIP, Rect { x: x + each + 8, y, w: each, h: 34 }, "Skip", true) { choice = .Some(.Skip) }
-            if u.button(STOP, Rect { x: x + 2 * (each + 8), y, w: each, h: 34 }, "Stop", false) || escape { choice = .Some(.Stop) }
-            if choice is .Some(c) {
-                open = false
-                let _ = wire.answers.try_send(Answer { choice: c, all: f.for_all && c != .Stop })
-                if c == .Stop { wire.stop.store(f.finished + 1, .Relaxed) }
-            }
-        },
-        .Failures => {
-            let n = f.failures.len()
-            let tall = std.num.min(u.h - 40, 320)
-            let b = u.dialog(520, tall, if n == 1 { "Something could not be done" } else { "$n things could not be done" })
-            let list = Rect { x: b.x, y: b.y - 4, w: b.w, h: b.h - 44 }
-            u.scroll(FAIL_SCROLL, list, n.to_i32() * 46, mut f.fail_at)
-            if u.kind == 3 && u.key == 0x40000051 { f.fail_at += 46 }
-            if u.kind == 3 && u.key == 0x40000052 { f.fail_at -= 46 }
-            u.clip(list)
-            let first = std.num.max(0, f.fail_at / 46).to_u64()
-            for i in first..std.num.min(n, first + 10) {
-                let y = list.y + i.to_i32() * 46 - f.fail_at
-                // The name leads, so a long folder can only cut off the folder.
-                let (folder, name) = split_shown(f.failures[i].0)
-                let inside = if folder.is_empty() { "" } else { " In $folder" }
-                u.text(Rect { x: b.x, y, w: b.w - 16, h: 22 }, t.text, name)
-                u.text(Rect { x: b.x, y: y + 20, w: b.w - 16, h: 22 }, t.muted, "Because ${f.failures[i].1}.$inside")
-            }
-            u.unclip()
-            if u.button(YES, Rect { x: b.x + b.w - 110, y: b.y + b.h - 32, w: 110, h: 34 }, "Close", true) || escape {
-                open = false
-                f.failures.clear()
-            }
-        },
-        .Properties { lines, ticket } => {
-            let rows = lines.len().to_i32() + if ticket != 0 { 1 } else { 0 }
-            let b = u.dialog(440, 122 + rows * 26, "Properties")
-            let y = b.y
-            for line in lines {
-                u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, line.0)
-                u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, line.1)
-                y += 26
-            }
-            if ticket != 0 {
-                let done = tally.done.load(.Acquire) == ticket
-                u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, "Size")
-                let items = tally.items.load(.Relaxed)
-                let text = "${size_text(tally.bytes.load(.Relaxed))} in $items ${if items == 1 { "item" } else { "items" }}"
-                u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, if done { text } else { "Counting… $text" })
-                y += 26
-            }
-            if u.button(YES, Rect { x: b.x + b.w - 110, y: y + 10, w: 110, h: 34 }, "Close", true) || escape { open = false }
-        },
+        .Confirm { doomed, question } => f.confirm_dialog(mut u, jobs, doomed, question, escape),
+        .Conflict { name, merge, replace } => f.conflict_dialog(mut u, wire, name, merge, replace, escape),
+        .Failures => f.failures_dialog(mut u, escape),
+        .Properties { lines, ticket } => properties_dialog(mut u, tally, lines, ticket, escape),
     }
     if open && f.dialog is .None { f.dialog = dialog }
     if !open {
+        f.naming = 0
         u.focus = LIST
         u.refresh()
     }
+}
+
+/// Both naming dialogs. The change is made away from the window, and `take` hears how it went.
+/// Each dialog says false when it is finished with.
+priv fn Files.name_dialog(mut f: Files, mut u: Ui, title: str, yes: str, was: Option<str>, escape: bool,
+    change: |u64, Vec<u8>| -> Ask) -> bool needs { Host }
+{
+    let enter = u.kind == KEY_DOWN && (u.key == KEY_RETURN || u.key == KEY_KP_ENTER)
+    let b = u.dialog(420, 176, title)
+    let .Some(accept) = f.name_form(mut u, b, yes, escape, enter) else { return true }
+    if !accept || (was is .Some(old) && old == f.entry) { return false }
+    if f.naming == 0 {
+        f.ticket += 1
+        f.naming = f.ticket
+        f.asked = Host.ticks()
+        f.outbox.push(change(f.naming, bytes_of(f.entry)))
+    }
+    true
+}
+
+priv fn Files.confirm_dialog(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, doomed: Doomed, question: str, escape: bool)
+    -> bool needs { Host }
+{
+    let t = u.theme()
+    let b = u.dialog(440, 160, "Delete for good")
+    u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, question)
+    u.text(Rect { x: b.x, y: b.y + 24, w: b.w, h: 24 }, t.muted, "This cannot be undone.")
+    // Cancel has the keyboard, so Enter alone deletes nothing.
+    if u.button(NO, Rect { x: b.x + b.w - 236, y: b.y + 56, w: 110, h: 34 }, "Cancel", false) || escape { return false }
+    if !u.button(YES, Rect { x: b.x + b.w - 116, y: b.y + 56, w: 116, h: 34 }, "Delete", true) { return true }
+    match doomed {
+        .Paths { items } => f.start(jobs, "Deleting", .Delete { items: items.clone() }),
+        .Trashed { items } => {
+            let all: Vec<Trashed> = []
+            for it in items { all.push(it.dup()) }
+            f.start(jobs, "Deleting", .Purge { items: all })
+        },
+    }
+    false
+}
+
+priv fn Files.conflict_dialog(mut f: Files, mut u: Ui, wire: Wire, name: str, merge: bool, replace: bool, escape: bool)
+    -> bool needs { Host }
+{
+    let t = u.theme()
+    let b = u.dialog(440, 216, "Already there")
+    u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, "“${split_shown(name).1}” is already in this folder.")
+    let explain = if merge { "Merge adds the new files to the folder that is there." }
+        else if replace { "Replace puts the new file in its place." }
+        else { "A file and a folder cannot replace each other." }
+    u.text(Rect { x: b.x, y: b.y + 26, w: b.w, h: 24 }, t.muted, explain)
+    let _ = u.toggle(ALL, Rect { x: b.x, y: b.y + 58, w: 46, h: 30 }, mut f.for_all)
+    u.text(Rect { x: b.x + 54, y: b.y + 58, w: b.w - 54, h: 30 }, t.text, "Do this for all conflicts")
+    // Merging and replacing are both the answer that takes the other's place.
+    let first = merge || replace
+    let n: i32 = if first { 4 } else { 3 }
+    let each = (b.w - (n - 1) * 8) / n
+    let x = b.x
+    let y = b.y + 100
+    let choice: Option<Choice> = .None
+    if first {
+        if u.button(YES, Rect { x, y, w: each, h: 34 }, if merge { "Merge" } else { "Replace" }, false) { choice = .Some(.Replace) }
+        x += each + 8
+    }
+    if u.button(KEEP, Rect { x, y, w: each, h: 34 }, "Keep both", false) { choice = .Some(.KeepBoth) }
+    if u.button(SKIP, Rect { x: x + each + 8, y, w: each, h: 34 }, "Skip", true) { choice = .Some(.Skip) }
+    if u.button(STOP, Rect { x: x + 2 * (each + 8), y, w: each, h: 34 }, "Stop", false) || escape { choice = .Some(.Stop) }
+    let .Some(c) = choice else { return true }
+    let _ = wire.answers.try_send(Answer { choice: c, all: f.for_all && c != .Stop })
+    if c == .Stop { wire.stop.store(f.finished + 1, .Relaxed) }
+    false
+}
+
+priv fn Files.failures_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { Host } {
+    let t = u.theme()
+    let n = f.failures.len()
+    let tall = std.num.min(u.h - 40, 320)
+    let b = u.dialog(520, tall, if n == 1 { "Something could not be done" } else { "$n things could not be done" })
+    let list = Rect { x: b.x, y: b.y - 4, w: b.w, h: b.h - 44 }
+    u.scroll(FAIL_SCROLL, list, n.to_i32() * 46, mut f.fail_at)
+    if u.kind == KEY_DOWN && u.key == KEY_ARROW_DOWN { f.fail_at += 46 }
+    if u.kind == KEY_DOWN && u.key == KEY_ARROW_UP { f.fail_at -= 46 }
+    u.clip(list)
+    let first = std.num.max(0, f.fail_at / 46).to_u64()
+    for i in first..std.num.min(n, first + 10) {
+        let y = list.y + i.to_i32() * 46 - f.fail_at
+        // The name leads, so a long folder can only cut off the folder.
+        let (folder, name) = split_shown(f.failures[i].0)
+        let inside = if folder.is_empty() { "" } else { " In $folder" }
+        u.text(Rect { x: b.x, y, w: b.w - 16, h: 22 }, t.text, name)
+        u.text(Rect { x: b.x, y: y + 20, w: b.w - 16, h: 22 }, t.muted, "Because ${f.failures[i].1}.$inside")
+    }
+    u.unclip()
+    if u.button(YES, Rect { x: b.x + b.w - 110, y: b.y + b.h - 32, w: 110, h: 34 }, "Close", true) || escape {
+        f.failures.clear()
+        return false
+    }
+    true
+}
+
+priv fn properties_dialog(mut u: Ui, tally: Tally, lines: Vec<(str, str)>, ticket: u64, escape: bool) -> bool needs { Host } {
+    let t = u.theme()
+    let rows = lines.len().to_i32() + if ticket != 0 { 1 } else { 0 }
+    let b = u.dialog(440, 122 + rows * 26, "Properties")
+    let y = b.y
+    for line in lines {
+        u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, line.0)
+        u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, line.1)
+        y += 26
+    }
+    if ticket != 0 {
+        let done = tally.done.load(.Acquire) == ticket
+        u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, "Size")
+        let items = tally.items.load(.Relaxed)
+        let text = "${size_text(tally.bytes.load(.Relaxed))} in $items ${if items == 1 { "item" } else { "items" }}"
+        u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, if done { text } else { "Counting… $text" })
+        y += 26
+    }
+    !u.button(YES, Rect { x: b.x + b.w - 110, y: y + 10, w: 110, h: 34 }, "Close", true) && !escape
 }
 
 /// The field and buttons of a naming dialog. Some(true) to accept, Some(false) to give up.

@@ -24,7 +24,7 @@ fn Calculator.key(mut calc: Calculator, key: i32, shift: bool) {
         '/' => if shift { return } else { '/' },
         '.' | ',' => '.',
         '+' | '-' | '*' | '=' | '_' => key.to_u8(),
-        13 | 0x40000058 => '=',
+        KEY_RETURN | KEY_KP_ENTER => '=',
         8 => 8,
         127 | 'c' => 'c',
         // SDL keypad: / * - +, then 1-9, 0 and period.

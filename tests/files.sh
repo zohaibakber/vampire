@@ -40,7 +40,7 @@ if [[ -z ${FILES_TEST_DIR:-} ]]; then
     done
     DISPLAY=:$(<"$tmp/display")
     export DISPLAY
-    FILES_TEST_DIR=$tmp unshare --user --map-root-user --mount bash "${BASH_SOURCE[0]}"
+    FILES_TEST_DIR=$tmp FILES_TEST_ROOT=$root unshare --user --map-root-user --mount bash "${BASH_SOURCE[0]}"
     exit
 fi
 
@@ -51,6 +51,20 @@ mount -t tmpfs -o size=64m tmpfs "$tmp/drive"
 mount -t tmpfs -o size=1m tmpfs "$tmp/full"
 mount -t tmpfs -o ro,size=1m tmpfs "$tmp/frozen"
 printf 'tmpfs %s tmpfs rw 0 0\n' "$tmp/drive" >"$tmp/mounts"
+# For the drives part: a drive that can be made to stall or fail, and a folder and a file from
+# elsewhere mounted inside a tree. Only the mount table tells those apart from the tree's own.
+if [[ $FILES_TEST_PART == drives ]]; then
+    bound=$tmp/home/work/bound/tree
+    mkdir -p "$tmp/slow" "$tmp/slowctl" "$tmp/precious" "$bound/sub"
+    echo keep >"$tmp/precious/keep"
+    echo keep >"$tmp/precious-file"
+    : >"$bound/file"
+    mount --bind "$tmp/precious" "$bound/sub"
+    mount --bind "$tmp/precious-file" "$bound/file"
+    # $$ becomes the test below, and the drive goes when it does.
+    python3 -I "$FILES_TEST_ROOT/tests/files_fuse.py" "$tmp/slow" "$tmp/slowctl" $$ >"$tmp/fuse.log" 2>&1
+    printf 'fuse %s fuse rw 0 0\n' "$tmp/slow" >>"$tmp/mounts"
+fi
 # Drop every privilege again, so that permissions count.
 exec unshare --user --map-user=1000 --map-group=1000 python3 -I - "$binary" "$tmp" <<'PY'
 import os, re, shutil, signal, stat, subprocess, sys, time
@@ -101,8 +115,9 @@ def text(s):
         if shifted:
             press(KEYS['shift'], 0)
         x.XSync(display, 0)
-        # A release and press of Shift within a millisecond reads as key repeat.
-        time.sleep(0.004)
+        if shifted:
+            # A release and press of Shift within a millisecond reads as key repeat.
+            time.sleep(0.004)
     time.sleep(0.05)
 
 class Files:
@@ -166,9 +181,7 @@ class Files:
             subprocess.run(['import', '-window', str(self.window), f'{shots}/{name}.png'], check=True)
 
     def goto(self, path):
-        key('ctrl+l')
-        text(path)
-        key('Return')
+        self.type_path(path)
         self.wait(rf'at {re.escape(path)}: \d+ entries')
 
     def select(self, name):
@@ -180,6 +193,28 @@ class Files:
         for k in keys:
             key(k)
         self.wait(r'done \d+')
+        done = self.seen
+        self.wait(r'at ')  # the folder, read again
+        self.seen = done  # what was said meanwhile can still be waited for
+
+    def confirm(self):
+        """Shift+Delete on the selection, up to the question."""
+        key('shift+Delete')
+        self.wait('ask confirm')
+        time.sleep(0.3)
+
+    def type_path(self, path):
+        key('ctrl+l')
+        # Every character typed is a redraw, so say it the short way, from home.
+        text('~' + path[len(home):] if path.startswith(home) else '~/..' + path[len(tmp):])
+        key('Return')
+
+    def dismiss(self):
+        """Close the list of failures."""
+        self.wait('ask failures')
+        time.sleep(0.2)
+        key('Return')
+        time.sleep(0.2)
 
     def ticks(self):
         total = 0
@@ -301,6 +336,23 @@ def items():
     assert get(work + '/dst/moved.txt') == b'newer' and not parts(work)
     passed('a conflict can be skipped, kept beside or replaced')
 
+    # ---- two folders of one name can be merged ----
+    os.makedirs(work + '/src/pack')
+    os.makedirs(work + '/dst/pack')
+    put(work + '/src/pack/new', b'new')
+    put(work + '/dst/pack/old', b'old')
+    app.goto(work + '/src')
+    app.select('pack')
+    key('ctrl+c')
+    app.goto(work + '/dst')
+    key('ctrl+v')
+    app.wait('ask conflict')
+    time.sleep(0.3)
+    app.shot('merge')
+    app.job('shift+Tab', 'shift+Tab', 'Return')  # Merge
+    assert sorted(os.listdir(work + '/dst/pack')) == ['new', 'old'] and not parts(work)
+    passed('a folder can be merged into the one of its name')
+
     # ---- duplicate, rename, new folder and new file ----
     app.select('moved.txt')
     app.job('ctrl+d')
@@ -312,19 +364,21 @@ def items():
     text('renamed')
     app.shot('rename')
     key('Return')
-    until('the rename', lambda: os.path.exists(work + '/dst/renamed.txt'))
+    app.wait(r'at .*dst: ')
     assert not os.path.exists(work + '/dst/moved (copy).txt')
     key('ctrl+shift+n')
     app.wait('ask name')
     time.sleep(0.2)
     text('-made here')
     key('Return')
-    until('the folder', lambda: os.path.isdir(work + '/dst/-made here'))
+    app.wait(r'at .*dst: ')
+    assert os.path.isdir(work + '/dst/-made here')
     key('ctrl+n')
     app.wait('ask name')
     time.sleep(0.2)
     key('Return')
-    until('the file', lambda: os.path.isfile(work + '/dst/New file'))
+    app.wait(r'at .*dst: ')
+    assert os.path.isfile(work + '/dst/New file')
     # Renaming onto another name changes neither.
     app.select('renamed')
     key('F2')
@@ -485,29 +539,204 @@ def drives():
     assert os.listdir(work + '/locked') == []
     passed('read-only places are reported, and nothing is lost')
 
-    # ---- cancel a large copy, then close the window during one ----
-    huge = work + '/src/huge'
-    os.makedirs(huge)
-    for n in range(3):
-        with open(f'{huge}/{n}', 'wb') as f:
-            f.truncate(700 * 1024 * 1024)
+    # ---- holes stay holes, so a sparse file fits where its length would not ----
+    with open(work + '/src/sparse.img', 'wb') as f:
+        f.write(b'head')
+        f.seek(200 * 1024 * 1024)
+        f.write(b'tail')
+        f.truncate(300 * 1024 * 1024)
     app.goto(work + '/src')
-    app.select('huge')
+    app.select('sparse')
     key('ctrl+c')
-    app.goto(work + '/dst')
+    app.goto(drive)
+    app.job('ctrl+v')
+    with open(drive + '/sparse.img', 'rb') as f:
+        assert f.read(4) == b'head' and f.seek(200 * 1024 * 1024) and f.read(4) == b'tail'
+    assert os.stat(drive + '/sparse.img').st_size == 300 * 1024 * 1024 and os.stat(drive + '/sparse.img').st_blocks < 2048
+    passed('a sparse file keeps its holes')
+
+    # ---- delete and move stop at what is mounted inside ----
+    bound = work + '/bound'
+    put(bound + '/tree/ordinary', b'ordinary')
+    app.goto(bound)
+    app.select('tree')
+    app.confirm()
+    app.job('Tab', 'Return')
+    app.wait('ask failures')
+    assert get(tmp + '/precious/keep') == b'keep\n' and get(tmp + '/precious-file') == b'keep\n'
+    assert sorted(os.listdir(bound + '/tree')) == ['file', 'sub'], os.listdir(bound + '/tree')
+    time.sleep(0.2)
+    key('Return')
+    time.sleep(0.2)
+    put(bound + '/tree/ordinary', b'ordinary')
+    app.select('tree')
+    key('ctrl+x')
+    app.goto(drive)
+    app.job('ctrl+v')
+    app.dismiss()
+    assert get(tmp + '/precious/keep') == b'keep\n' and get(tmp + '/precious-file') == b'keep\n'
+    assert os.listdir(drive + '/tree') == ['ordinary'] and sorted(os.listdir(bound + '/tree')) == ['file', 'sub']
+    passed('delete and move leave mounted folders and files alone')
+
+    # ---- what was asked about is what is deleted ----
+    for d in ['asked', 'other']:
+        os.makedirs(f'{work}/{d}')
+        put(f'{work}/{d}/a', d.encode())
+    app.goto(work + '/asked')
+    app.select('a')
+    app.confirm()
+    os.rename(work + '/asked', work + '/aside')
+    os.symlink('other', work + '/asked')
+    key('Tab')
+    key('Return')
+    app.wait(r'failed \S*/asked/a: it changed after you were asked')
+    app.dismiss()
+    assert get(work + '/other/a') == b'other' and get(work + '/aside/a') == b'asked'
+    passed('a folder swapped for a link behind the question deletes nothing')
+
+    # ---- a drive that stalls ----
+    slow = tmp + '/slow'
+    control = tmp + '/slowctl'
+
+    def steer(name, *lines):
+        put(f'{control}/{name}.new', b''.join(line.encode() + b'\n' for line in lines))
+        os.rename(f'{control}/{name}.new', f'{control}/{name}')
+
+    def held(what):
+        until('a held ' + what, lambda: os.path.exists(control + '/held') and what.encode() in get(control + '/held'))
+        os.remove(control + '/held')
+
+    def cut_to(name, folder):
+        """Cut `name` from src and paste it into `folder`."""
+        app.goto(work + '/src')
+        app.select(name)
+        key('ctrl+x')
+        app.goto(folder)
+
+    os.makedirs(slow + '/in')
+    os.makedirs(slow + '/stuck')
+
+    # Saved by rename while it is being moved: the new content must not be what gets removed.
+    put(work + '/src/note.txt', b'first')
+    cut_to('note', slow + '/in')
+    steer('hold', 'flush .vampire-part')
     key('ctrl+v')
-    until('the copy to start', lambda: parts(work + '/dst'), 10)
+    held('flush')
+    put(work + '/src/note.new', b'saved meanwhile')
+    os.rename(work + '/src/note.new', work + '/src/note.txt')
+    steer('hold')
+    app.wait(r'failed \S*/note\.txt: it changed while it was being moved')
+    app.dismiss()
+    assert get(work + '/src/note.txt') == b'saved meanwhile' and get(slow + '/in/note.txt') == b'first'
+    passed('a source that changed during a move is kept')
+
+    # Something else under the hidden name is neither published nor removed.
+    put(work + '/src/plan.txt', b'plan')
+    cut_to('plan', slow + '/in')
+    steer('hold', 'flush .vampire-part')
+    key('ctrl+v')
+    held('flush')
+    (stage,) = [n for n in os.listdir(slow + '/in') if n.startswith('.vampire-part')]
+    os.rename(f'{slow}/in/{stage}', slow + '/in/aside')
+    os.symlink('intruder', f'{slow}/in/{stage}')
+    steer('hold')
+    app.wait(r'failed \S*/plan\.txt: something else took the place')
+    app.dismiss()
+    assert os.readlink(f'{slow}/in/{stage}') == 'intruder' and not os.path.exists(slow + '/in/plan.txt')
+    assert get(work + '/src/plan.txt') == b'plan'
+    os.remove(f'{slow}/in/{stage}')
+    passed('only the copy that was made is given its name')
+
+    # A drive that cannot confirm a new folder keeps the originals. One that cannot flush a
+    # folder at all has the whole drive flushed instead, and the move goes on.
+    os.makedirs(work + '/src/papers')
+    put(work + '/src/papers/a', b'a')
+    cut_to('papers', slow + '/in')
+    steer('fail', 'fsyncdir 5 in')
+    app.job('ctrl+v')
+    app.dismiss()
+    assert get(work + '/src/papers/a') == b'a' and not os.path.exists(slow + '/in/papers')
+    steer('fail', 'fsyncdir 22')
+    cut_to('papers', slow + '/in')
+    app.job('ctrl+v')
+    assert get(slow + '/in/papers/a') == b'a' and not os.path.exists(work + '/src/papers')
+    steer('fail')
+    passed('originals go only once the drive has confirmed the copy')
+
+    # Cancel removes the folder it made, not whatever has its name by then.
+    os.makedirs(work + '/src/batch')
+    put(work + '/src/batch/big', b'big')
+    app.goto(work + '/src')
+    app.select('batch')
+    key('ctrl+c')
+    app.goto(slow + '/in')
+    steer('hold', 'write .vampire-part')
+    key('ctrl+v')
+    held('write')
+    (stage,) = [n for n in os.listdir(slow + '/in') if n.startswith('.vampire-part')]
+    os.rename(f'{slow}/in/{stage}', slow + '/in/half')
+    os.makedirs(f'{slow}/in/{stage}')
+    put(f'{slow}/in/{stage}/precious', b'precious')
     app.click(app.w - 48, app.h - 17)  # Cancel
+    steer('hold')
     app.wait(r'done \d+')
-    assert not os.path.exists(work + '/dst/huge') and not parts(work), os.listdir(work + '/dst')
-    assert sorted(os.listdir(huge)) == ['0', '1', '2']
+    assert get(f'{slow}/in/{stage}/precious') == b'precious' and not os.path.exists(slow + '/in/batch')
+    app.dismiss()
+    shutil.rmtree(f'{slow}/in/{stage}')
+    shutil.rmtree(slow + '/in/half')
+    passed('Cancel leaves what took the place of its copy')
+
+    steer('hold', 'write .vampire-part')
+    key('ctrl+v')
+    held('write')
+    app.click(app.w - 48, app.h - 17)
+    steer('hold')
+    app.wait(r'done \d+')
+    assert not os.path.exists(slow + '/in/batch') and not parts(slow)
     passed('Cancel stops a copy and leaves no half of it')
 
+    def closing():
+        """Ask the window to close and see it go, whatever the drive is doing."""
+        app.proc.send_signal(signal.SIGTERM)
+        until('the window to close', lambda: subprocess.run(
+            ['xwininfo', '-id', str(app.window)], capture_output=True).returncode != 0, 3)
+
+    app.wait(r'at ')
+    steer('hold', 'write .vampire-part')
     key('ctrl+v')
-    until('the copy to start', lambda: parts(work + '/dst'), 10)
-    app.close()
-    assert not os.path.exists(work + '/dst/huge') and not parts(work)
+    held('write')
+    closing()
+    steer('hold')
+    assert app.proc.wait(10) == 0 and not os.path.exists(slow + '/in/batch') and not parts(slow)
     passed('closing the window stops the copy and tidies up')
+
+    # ---- a folder that never answers ----
+    app = Files(work, env={'BLOOD_THREADS': '1'})
+    steer('hold', 'opendir stuck')
+    app.type_path(slow + '/stuck')
+    held('opendir')
+    app.wait('opening')
+    app.shot('opening')
+    key('Escape')
+    app.goto(work + '/src')
+    app.type_path(slow + '/stuck')  # asked once already: no second task is tied up
+    app.wait('opening')
+    key('alt+Left')
+    app.goto(work + '/dst')
+    seen = app.seen
+    steer('hold')
+    time.sleep(0.3)
+    assert '/stuck:' not in app.lines()[seen:], 'a folder given up on was shown'
+    # The Trash looks on every drive, so it can stall the same way.
+    steer('hold', 'lookup .Trash')
+    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    held('lookup')
+    app.wait('opening')
+    app.goto(work + '/src')
+    closing()
+    assert app.proc.wait(10) == 0
+    steer('hold')
+    passed('a stalled folder never holds up the window or its closing')
 
 def many():
     # ---- many files: speed and idleness ----

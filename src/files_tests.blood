@@ -57,8 +57,8 @@ fn files_link(path: [u8], target: str) needs { Posix, std.os.Libc } fails { std.
 }
 
 fn files_under(path: [u8]) -> u64 needs { std.os.Libc, std.os.FdAtSys } {
-    let .Ok(all) = try list_folder(path) else { return 0 }
-    all.len()
+    let .Ok(read) = try read_folder(path) else { return 0 }
+    read.1.len()
 }
 
 /// Runs a job with the answers it may ask for. Returns what it said, one line each.
@@ -78,6 +78,11 @@ fn files_job(move work: Work, answers: Vec<Answer>) -> Vec<str> needs { Posix, s
     }
     wire.release()
     said
+}
+
+/// The question the window would have asked about `path`, as things are now.
+fn files_sighted(path: [u8]) -> Sighted needs { std.os.Libc } {
+    Sighted { path: path.to_vec(), folder: look_path(parent_path(path)) ?? Meta {}, item: look_path(path) ?? Meta {} }
 }
 
 /// A path under the test's folder.
@@ -210,7 +215,7 @@ test "a copy keeps links, odd names, mode and time, and leaves no part files" {
         assert files_text(join_path(out, bytes_of("-rf"))) == "dash"
         assert files_text(join_path(out, bytes_of("two\nlines"))) == "newline"
         assert files_text(join_path(join_path(out, bytes_of("sub")), [0xFFu8, 0xFEu8])) == "raw"
-        let away = look_path(join_path(out, bytes_of("away"))) ?? Meta { kind: 0, mode: 0, size: 0, sec: 0, nsec: 0, dev: 0, ino: 0, uid: 0 }
+        let away = look_path(join_path(out, bytes_of("away"))) ?? Meta {}
         assert away.kind == 0o120000u32
         assert files_under(out) == 6
         let was = look_path(script) ?? away
@@ -347,7 +352,7 @@ test "deleting a link to a folder leaves the folder alone" {
         files_put(files_at(root, "keep/f"), "f")?
         files_link(files_at(root, "gone/inner"), "../keep")?
         files_link(files_at(root, "shortcut"), "keep")?
-        assert files_job(.Delete { items: [files_at(root, "gone"), files_at(root, "shortcut")] }, []).is_empty()
+        assert files_job(.Delete { items: [files_sighted(files_at(root, "gone")), files_sighted(files_at(root, "shortcut"))] }, []).is_empty()
         assert files_text(files_at(root, "keep/f")) == "f"
         assert files_under(root) == 1
         std.sys.Fs.remove_tree(temp)?
@@ -375,7 +380,7 @@ test "trash records each item, keeps names apart and restores them" {
         assert held.len() == 2
         assert same_bytes(held[0].origin, note) && same_bytes(held[1].origin, note)
         // The folder it came from is gone, and comes back with the item.
-        assert files_job(.Delete { items: [files_at(root, "work")] }, []).is_empty()
+        assert files_job(.Delete { items: [files_sighted(files_at(root, "work"))] }, []).is_empty()
         assert files_job(.Restore { items: [held[0].dup()] }, []).is_empty()
         let back = files_text(note)
         assert back == "first" || back == "second"
@@ -434,10 +439,75 @@ test "a cancelled job changes nothing" {
         let wire = Wire.new()
         wire.stop.store(1u64, .Relaxed)
         run_job(Job { id: 1, work: .Move { items: [files_at(root, "from/a")], into: files_at(root, "to") } }, wire)
-        run_job(Job { id: 1, work: .Delete { items: [files_at(root, "from")] } }, wire)
+        run_job(Job { id: 1, work: .Delete { items: [files_sighted(files_at(root, "from"))] } }, wire)
         wire.release()
         assert files_text(files_at(root, "from/a")) == "a"
         assert files_under(files_at(root, "to")) == 0
         std.sys.Fs.remove_tree(temp)?
     }
+}
+
+test "what is about to be removed or given a name must still be what was seen" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        let here = std.os.DirFd.open_dir_bytes(root)?
+        defer std.os.DirFd.close_quiet(move here)
+        let name = bytes_of("a")
+        files_put(files_at(root, "a"), "first")?
+        let was = look(here, name)?
+        assert still(here, name, was, true)
+        // Written to in place: the same file, no longer as it was.
+        let fd = here.open_at_bytes(name, std.os.O_WRONLY, 0u32)?
+        let more = bytes_of(" and more")
+        assert (try fd.pwrite(more, 5)).is_ok()
+        std.os.close(move fd)?
+        assert still(here, name, was, false) && !still(here, name, was, true)
+        assert remove(here, name, was, true) == CHANGED
+        // Saved by rename: another file under the same name.
+        files_put(files_at(root, "new"), "saved")?
+        here.rename_at_bytes(bytes_of("new"), here, name)?
+        assert !still(here, name, was, false)
+        assert remove(here, name, was, false) == CHANGED
+        assert !publish(here, name, was, bytes_of("b"), .None).is_empty()
+        assert files_text(files_at(root, "a")) == "saved"
+        assert files_text(files_at(root, "b")) == "<absent>"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "what changed after the question was asked is left alone" {
+    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = files_temp()?
+        let root = bytes_of(temp)
+        for d in ["work", "other", "data"] { files_folder(files_at(root, d))? }
+        files_put(files_at(root, "work/a"), "shown")?
+        files_put(files_at(root, "other/a"), "never shown")?
+        let asked = files_sighted(files_at(root, "work/a"))
+        // The folder is swapped for a link to one with a file of the same name.
+        let here = std.os.DirFd.open_dir_bytes(root)?
+        defer std.os.DirFd.close_quiet(move here)
+        here.rename_at_bytes(bytes_of("work"), here, bytes_of("aside"))?
+        files_link(files_at(root, "work"), "other")?
+        let said = files_job(.Delete { items: [asked] }, [])
+        assert said.len() == 1 && said[0].contains("after you were asked")
+        assert files_text(files_at(root, "other/a")) == "never shown"
+        assert files_text(files_at(root, "aside/a")) == "shown"
+        // A trash item replaced by another of the same name.
+        let data = files_at(root, "data")
+        assert files_job(.Trash { items: [files_at(root, "aside/a")], data: data.clone() }, []).is_empty()
+        let listed = trash_contents(trash_bins(data, []))
+        assert files_job(.Purge { items: [listed[0].dup()] }, []).is_empty()
+        files_put(files_at(root, "aside/a"), "later")?
+        assert files_job(.Trash { items: [files_at(root, "aside/a")], data: data.clone() }, []).is_empty()
+        let refused = files_job(.Purge { items: [listed[0].dup()] }, [])
+        assert refused.len() == 1 && refused[0].contains("after you were asked")
+        assert files_text(files_at(root, "data/Trash/files/a")) == "later"
+        std.sys.Fs.remove_tree(temp)?
+    }
+}
+
+test "a copy of someone else's program does not run as us" {
+    assert Meta { uid: 0, mode: 0o104755 }.rights(1000) == 0o755
+    assert Meta { uid: 1000, mode: 0o102775 }.rights(1000) == 0o2775
 }

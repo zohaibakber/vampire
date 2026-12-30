@@ -38,6 +38,11 @@ test "the mode is the size asked for at the nearest rate, else the display's cho
     assert pick_mode(modes, 1920, 1080, 0) == 2
     assert pick_mode(modes, 1920, 1080, 120000) == 3
     assert pick_mode(modes, 800, 600, 60000) == 1
+    // The preferred one did not work, and then neither did the first.
+    modes[1].w = 0
+    assert pick_mode(modes, 0, 0, 0) == 0
+    modes[0].w = 0
+    assert pick_mode(modes, 0, 0, 0) == 2
 }
 
 test "a mode setting is a size, with or without a rate" {
@@ -201,8 +206,9 @@ test "a frame is painted shortly before the refresh it is for" {
     assert p.due(999_000_000, SIXTY) == 1_000_000_000 + SIXTY - p.lead
 }
 
-/// Frames that take `paint` to paint and `after` more to be ready. How many refreshes were missed.
-fn frames(mut p: Pace, count: u64, paint: u64, after: u64) -> u64 {
+/// Frames that take `paint` to paint and `after` more to be ready, which the graphics card may
+/// tell. How many refreshes were missed.
+fn frames(mut p: Pace, count: u64, paint: u64, after: u64, told: bool = false) -> u64 {
     let missed = 0u64
     let now = p.landed
     for _ in 0..count {
@@ -211,7 +217,7 @@ fn frames(mut p: Pace, count: u64, paint: u64, after: u64) -> u64 {
         p.took(paint)
         let refresh = p.landed + SIXTY
         while refresh < now + paint + after { refresh += SIXTY; missed += 1 }
-        p.land(refresh, SIXTY)
+        p.land(refresh, if told { now + paint + after } else { 0 }, SIXTY)
         now = refresh + 100_000
     }
     missed
@@ -224,6 +230,8 @@ test "how early a frame is begun follows how long frames take" {
     // Heavier painting is known at once, whatever the graphics card adds within a few frames.
     assert frames(mut p, 300, 6_000_000, 0) <= 1
     assert frames(mut p, 300, 6_000_000, 5_000_000) <= 8
+    let _ = frames(mut p, 80 * WINDOW, 500_000, 0)
+    assert frames(mut p, 80 * WINDOW, 500_000, 9_000_000, true) <= 2
     // One that needs nearly all of the time is begun as soon as the last one landed.
     let _ = frames(mut p, 60, 14_900_000, 0)
     assert frames(mut p, 300, 14_900_000, 0) == 0
@@ -242,7 +250,7 @@ test "without a refresh to go by, frames keep the display's rate" {
         now = std.num.max(now + 300_000, p.due(now + 300_000, s.period()))
         p.paint(now, s.period())
         p.took(300_000)
-        p.land(now, s.period())
+        p.land(now, 0, s.period())
     }
     assert now - begun == 143 * s.period() + 300_000
 }

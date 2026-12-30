@@ -176,6 +176,8 @@ fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { 
 
 /// What is plugged in, and putting frames on it. See native/output.c.
 extern service Outputs {
+    /// Before Host.init: which graphics card to draw on.
+    fn choose_card() = "out_choose_card"
     fn start(win: Window, r: Renderer) -> bool = "out_start"
     fn stop() = "out_stop"
     /// Look at what is connected. A display keeps its slot while it stays.
@@ -199,6 +201,8 @@ extern service Outputs {
     /// Nanoseconds. Displays tell on the same clock when a frame landed.
     fn now() -> u64 = "out_now"
     fn landed(slot: i32) -> u64 = "out_landed"
+    /// When the GPU had drawn that frame, or 0 if that is not known.
+    fn drawn(slot: i32) -> u64 = "out_drawn"
     fn synced() -> bool = "out_synced"
     /// The last frame painted for every display has reached it.
     fn shown() -> bool = "out_shown"

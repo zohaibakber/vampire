@@ -96,7 +96,7 @@ Drag the selection onto a folder, a place in the sidebar, the Trash or a part of
 ## Current limits
 
 - Nothing can be dragged to or from X11 apps. Files running in an X11 desktop takes drops, but cannot drag out of its window. The built-in launcher does not use external input methods.
-- Displays share one text size, taken from the primary display. They cannot mirror or overlap, and there is one graphics card.
+- Displays share one text size, taken from the primary display. They cannot mirror, overlap or be turned on their side.
 - A touchscreen acts on the laptop's own display, or on the primary one.
 - Rotated and flipped Wayland buffers are unsupported.
 - X11 apps need `xorg-xwayland`. Copying to and from them handles plain text up to 8 MiB.
@@ -110,7 +110,7 @@ Drag the selection onto a folder, a place in the sidebar, the Trash or a part of
 
 - `make check` runs the type checker, tests and linter.
 - `make smoke` runs real clients, a fake NetworkManager and BlueZ, a private sound server and a fake greetd against Vampire on private displays. It needs `xorg-server-xvfb`, `libxtst`, `xorg-xwininfo`, `imagemagick`, `python-dbus`, `python-gobject`, `pipewire-pulse` and `wireplumber`.
-- `tools/vm/vm.py up` boots a throwaway virtual machine for testing login, sleep and power for real.
+- `tools/vm/vm.py up` boots a throwaway virtual machine for testing login, sleep and power for real. With `VM_GPU=1` it draws on your graphics card, which testing fences, app buffers and the pointer's plane needs.
 - `blood test --engine native --seeds 128` widens the randomized layout and focus tests.
 
 ## Read the implementation

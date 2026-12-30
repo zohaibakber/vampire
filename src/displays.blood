@@ -6,7 +6,7 @@ namespace vampire
 /// Native code's limit on displays.
 const SCREENS: i32 = 8
 
-/// mhz is the refresh rate in thousandths of a hertz.
+/// mhz is the refresh rate in thousandths of a hertz. One that did not work has no size.
 @derive(Copy, Eq, Show)
 struct VideoMode { w: i32, h: i32, mhz: i32 = 60000, preferred: bool = false }
 
@@ -19,6 +19,8 @@ struct Output {
     mm_w: i32 = 0, mm_h: i32 = 0
     modes: Vec<VideoMode> = []
 }
+
+fn Output.works(o: Output) -> bool { o.modes.find_index({ m => m.w > 0 }) is .Some(_) }
 
 /// What the settings say about one display. Zero is unset.
 @derive(Eq, Show)
@@ -73,6 +75,8 @@ struct Pace {
     /// When the last frame landed, and the refresh the one under way is meant for, or 0.
     landed: u64 = 0
     aim: u64 = 0
+    /// When painting it began.
+    began: u64 = 0
     /// How long before the refresh to begin. What painting does not account for is extra.
     lead: u64 = 4_000_000
     extra: u64 = 0
@@ -91,6 +95,7 @@ fn Pace.due(p: Pace, now: u64, period: u64) -> u64 {
 
 fn Pace.paint(mut p: Pace, now: u64, period: u64) {
     let due = p.due(now, period)
+    p.began = now
     // One begun late says nothing about how long a frame takes.
     p.aim = if p.synced && now < p.landed + 4 * period && now < due + 1_000_000 { due + std.num.min(p.lead, period) } else { 0 }
 }
@@ -101,9 +106,10 @@ fn Pace.took(mut p: Pace, time: u64) {
     p.lead = std.num.max(p.lead, time + p.extra + MARGIN)
 }
 
-/// The last frame landed then.
-fn Pace.land(mut p: Pace, at: u64, period: u64) {
+/// The last frame landed then, and the GPU had drawn it by `drawn`, or 0.
+fn Pace.land(mut p: Pace, at: u64, drawn: u64, period: u64) {
     if at == p.landed { return }
+    if drawn > p.began { p.took(drawn - p.began) }
     if p.aim > 0 {
         if at > p.aim + period / 2 {
             p.extra = std.num.min(p.extra + 1_000_000, period)
@@ -140,7 +146,7 @@ fn pick_mode(modes: Vec<VideoMode>, w: i32, h: i32, mhz: i32) -> u64 {
             score = s
         }
     }
-    best ?? modes.find_index({ m => m.preferred }) ?? 0
+    best ?? modes.find_index({ m => m.preferred && m.w > 0 }) ?? modes.find_index({ m => m.w > 0 }) ?? 0
 }
 
 /// Whether a display is to be lit. A closed lid or a setting never leaves nothing to see.
@@ -148,10 +154,10 @@ priv fn lit(outputs: Vec<Output>, rules: Vec<Rule>, lid_closed: bool) -> Vec<boo
     let wanted: Vec<bool> = []
     for o in outputs {
         let off = if rule_for(rules, o.name) is .Some(i) { rules[i].off } else { false }
-        wanted.push(!off && !o.modes.is_empty())
+        wanted.push(!off && o.works())
     }
     if !wanted.contains(true) {
-        for i in 0..outputs.len() { wanted[i] = !outputs[i].modes.is_empty() }
+        for i in 0..outputs.len() { wanted[i] = outputs[i].works() }
     }
     if !lid_closed { return wanted }
     let shut: Vec<bool> = []

@@ -14,6 +14,7 @@ int out_window_slot(SDL_WindowID window);
 // Off KMS the host draws the arrow. Everything else is drawn here.
 typedef enum { CURSOR_ARROW, CURSOR_HIDDEN, CURSOR_CLIENT } CursorLook;
 SDL_Rect vp_draw_cursor(int slot, int x, int y); // where that was
+SDL_Rect vp_cursor_box(void); // the same, from the point it points at
 void vp_cursor_moved(int old, int slot);
 // The pointer looks like this now. Again with CURSOR_CLIENT when its image has changed.
 void out_cursor_look(CursorLook look);
@@ -23,3 +24,10 @@ void out_tick(void);
 bool out_flipping(int slot);
 uint64_t out_now(void); // nanoseconds, on the clock that displays report in
 void vp_landed(int slot, Landing landing);
+
+// Whether this display can show an app's buffer of this kind as it is.
+bool out_takes(int slot, uint32_t fourcc, uint64_t modifier);
+// A buffer of this size would fill one.
+bool out_covered(int w, int h);
+// This surface could do without drawing, given buffers that this display takes. -1: no longer.
+void vp_prefer(uint64_t surface, int slot);

@@ -209,9 +209,9 @@ void scene_image(SDL_Renderer *renderer, const Image *image) {
     op->clip = scene.clip;
     op->version = image->version;
     SDL_BlendMode mode;
-    SDL_Rect solid = whole(image->to, true);
-    if (SDL_GetTextureBlendMode(image->texture, &mode) && mode == SDL_BLENDMODE_NONE)
-        SDL_GetRectIntersection(&solid, &op->box, &op->solid);
+    bool opaque = SDL_GetTextureBlendMode(image->texture, &mode) && mode == SDL_BLENDMODE_NONE;
+    SDL_Rect solid = whole(opaque ? image->to : image->solid, true);
+    SDL_GetRectIntersection(&solid, &op->box, &op->solid);
     op->key = mix(mix(IMAGE + 1, &image->id, sizeof image->id), &image->from, 2 * sizeof image->from);
     op->key = mix(mix(op->key, &op->box, sizeof op->box), &op->solid, sizeof op->solid);
 }
@@ -331,6 +331,27 @@ static void verify(void) {
         }
     SDL_DestroySurface(part);
     SDL_DestroySurface(full);
+}
+
+const Image *scene_only(void) {
+    if (!scene.recording || !scene.now.count) return NULL;
+    const Op *top = &scene.now.ops[scene.now.count - 1];
+    return top->kind == IMAGE && SDL_RectsEqual(&top->solid, &scene.all) ? &top->image : NULL;
+}
+
+bool scene_covered_by(uint64_t id) {
+    for (int i = 0; scene.recording && i < scene.now.count; i++) {
+        const Op *op = &scene.now.ops[i];
+        if (op->kind == IMAGE && op->image.id == id && SDL_RectsEqual(&op->box, &scene.all)) return true;
+    }
+    return false;
+}
+
+void scene_skip(void) {
+    scene.recording = false;
+    scene.drawn.count = 0;
+    scene.lost[scene.slot] = true;
+    sweep();
 }
 
 const Area *scene_end(void) {

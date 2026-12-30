@@ -49,11 +49,11 @@
 static struct {
     bool started, direct;
     atomic_bool controlled, active, stop, release, remodeset, stale, lid_closed;
-    atomic_int width, height, drm, touch_count;
+    atomic_int width, height, touch_count;
     atomic_uint flips, sequence[32];
     atomic_ullong flipped[32];
     int wake, tty;
-    atomic_int cards[CARDS];
+    atomic_int cards[CARDS]; // -1 is a free place, and what is less than that is to be closed
     SDL_Semaphore *ready;
     SDL_Thread *thread;
     // Owned by the session thread from here on.
@@ -74,7 +74,7 @@ static struct {
     struct libinput_device *touch_devs[TOUCH_DEVICES];
     double dx, dy, wheel_x, wheel_y; // movement not yet a whole pixel
     bool left_alt;
-} s = {.wake = -1, .tty = -1, .inhibitor = -1, .drm = -1, .cards = {-1, -1, -1, -1, -1, -1, -1, -1}};
+} s = {.wake = -1, .tty = -1, .inhibitor = -1, .cards = {-1, -1, -1, -1, -1, -1, -1, -1}};
 
 static void push(int kind) {
     SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = kind}});
@@ -90,21 +90,7 @@ static void complain(const char *what, int err) {
     fprintf(stderr, "Vampire: %s: %s\n", what, strerror(err < 0 ? -err : err));
 }
 
-// SDL opens the DRM device itself, so find its descriptors. Since Linux 5.8 the
-// process that was master may drop and retake it without privileges.
-static void find_cards(void) {
-    int n = 0;
-    for (int fd = 3; fd < 1024 && n < CARDS; fd++) {
-        char link[32], target[64];
-        snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-        ssize_t len = readlink(link, target, sizeof target - 1);
-        if (len <= 0) continue;
-        target[len] = 0;
-        if (!strncmp(target, "/dev/dri/card", 13)) atomic_store(&s.cards[n++], fd);
-    }
-    while (n < CARDS) atomic_store(&s.cards[n++], -1);
-}
-
+// Since Linux 5.8 the process that was master of a card may drop and retake it without privileges.
 // Async-signal-safe.
 static void drm_master(bool take) {
     for (int i = 0; i < CARDS; i++) {
@@ -587,7 +573,6 @@ static void apply_active(void) {
         }
     }
     if (!atomic_exchange(&s.active, true)) {
-        find_cards();
         drm_master(true);
         atomic_store(&s.stale, true);
         atomic_store(&s.remodeset, true);
@@ -692,6 +677,7 @@ static void read_flips(int fd) {
 
 static int run(void *data) {
     (void)data;
+    unsigned dead = 0; // cards that only report errors
     bool ok = setup();
     atomic_store(&s.controlled, ok && s.direct);
     SDL_SignalSemaphore(s.ready);
@@ -718,13 +704,21 @@ static int run(void *data) {
             continue;
         }
         if (s.release_at && (atomic_load(&s.release) || now_ms() >= s.release_at)) uninhibit();
-        struct pollfd fds[] = {
+        for (int i = 0; i < CARDS; i++) {
+            int fd = atomic_load(&s.cards[i]);
+            if (fd >= -1) continue;
+            close(-fd);
+            dead &= ~(1u << i);
+            atomic_store(&s.cards[i], -1);
+        }
+        struct pollfd fds[4 + CARDS] = {
             {sd_bus_get_fd(s.bus), (short)sd_bus_get_events(s.bus), 0},
             {s.wake, POLLIN, 0},
             {s.input ? libinput_get_fd(s.input) : -1, POLLIN, 0},
             {s.hotplug ? udev_monitor_get_fd(s.hotplug) : -1, POLLIN, 0},
-            {atomic_load(&s.drm), POLLIN, 0},
         };
+        for (int i = 0; i < CARDS; i++)
+            fds[4 + i] = (struct pollfd){dead >> i & 1 ? -1 : atomic_load(&s.cards[i]), POLLIN, 0};
         uint64_t until = UINT64_MAX, now = now_ms();
         int wait = -1;
         if (sd_bus_get_timeout(s.bus, &until) >= 0 && until != UINT64_MAX)
@@ -743,7 +737,10 @@ static int run(void *data) {
             udev_device_unref(udev_monitor_receive_device(s.hotplug));
             push(EVENT_DISPLAYS);
         }
-        if (fds[4].revents) read_flips(fds[4].fd);
+        for (int i = 0; i < CARDS; i++) {
+            if (fds[4 + i].revents & POLLIN) read_flips(fds[4 + i].fd);
+            else if (fds[4 + i].revents) dead |= 1u << i; // pulled out
+        }
     }
     teardown();
     return 0;
@@ -790,8 +787,7 @@ void vp_session_start(void) {
     atomic_store(&s.active, true);
     if (s.direct) {
         SDL_SetEventFilter(only_ours, NULL);
-        SDL_HideCursor(); // many drivers have no cursor plane, so Vampire draws its own
-        find_cards();
+        SDL_HideCursor(); // Vampire shows its own
     }
     s.wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     s.ready = SDL_CreateSemaphore(0);
@@ -820,7 +816,19 @@ bool vp_session_has_touch(void) {
 }
 
 void session_drm(int fd) {
-    atomic_store(&s.drm, fd);
+    for (int i = 0; i < CARDS; i++) {
+        int none = -1;
+        if (atomic_compare_exchange_strong(&s.cards[i], &none, fd)) break;
+    }
+    poke();
+}
+
+// Closed by the thread that polls it, so that the number is not something else's by then.
+void session_drm_gone(int fd) {
+    for (int i = 0; i < CARDS; i++) {
+        int same = fd;
+        atomic_compare_exchange_strong(&s.cards[i], &same, -fd);
+    }
     poke();
 }
 

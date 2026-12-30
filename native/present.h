@@ -17,6 +17,7 @@ bool present_waiting(int slot);
 typedef struct {
     uint64_t at, period; // nanoseconds, CLOCK_MONOTONIC
     uint32_t sequence;
-    bool vsync; // the display itself reported it
+    bool vsync;  // the display itself reported it
+    bool direct; // it shows the client's own buffer
 } Landing;
 void present_landed(int slot, Landing landing);

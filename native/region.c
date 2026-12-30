@@ -58,3 +58,27 @@ bool region_has(const Region *region, int x, int y) {
     }
     return false;
 }
+
+// One of the added rectangles that nothing was taken from later. Toolkits add one for all but the
+// rounded corners.
+SDL_Rect region_solid(struct wl_resource *resource) {
+    const Region *region = resource ? wl_resource_get_user_data(resource) : NULL;
+    const Step *best = NULL;
+    int64_t most = 0;
+    for (int i = 0; region && i < region->count; i++) {
+        const Step *s = &region->steps[i];
+        int64_t area = (s->right - s->left) * (s->bottom - s->top);
+        bool whole = s->add && area > most;
+        for (int k = i + 1; whole && k < region->count; k++) {
+            const Step *cut = &region->steps[k];
+            whole = cut->add || cut->left >= s->right || cut->right <= s->left || cut->top >= s->bottom || cut->bottom <= s->top;
+        }
+        if (!whole) continue;
+        best = s;
+        most = area;
+    }
+    if (!best) return (SDL_Rect){0};
+    int64_t left = SDL_max(best->left, 0), top = SDL_max(best->top, 0);
+    int64_t right = SDL_min(best->right, 1 << 24), bottom = SDL_min(best->bottom, 1 << 24);
+    return right > left && bottom > top ? (SDL_Rect){left, top, right - left, bottom - top} : (SDL_Rect){0};
+}

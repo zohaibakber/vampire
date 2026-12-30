@@ -50,6 +50,7 @@ typedef struct {
     int dx, dy;       // wl_surface offset
     SDL_Rect damage;  // buffer pixels that changed since the last upload
     Region *input;    // where it takes pointer and touch; NULL is everywhere
+    SDL_Rect opaque;  // where nothing shows through it, in surface coordinates
     bool attached, input_set, surface_damage;
 } State;
 
@@ -60,6 +61,7 @@ typedef struct {
     Layer *layer;
     ImePopup *ime_popup;
     Region *input;
+    SDL_Rect opaque;
     DmaBuf *dma; // what texture belongs to; NULL when the surface owns it (shm)
     int logical_w, logical_h;
     int w, h; // physical extent, set with source when there is a texture
@@ -219,11 +221,27 @@ static void resize_surface(Surface *s) {
     s->h = pixels(s, s->logical_h);
 }
 
+// Where drawing region to dst hides what is below, going by what the client says.
+static SDL_FRect solid(const Surface *s, SDL_FRect region, SDL_FRect dst) {
+    SDL_Rect o = s->opaque;
+    if (SDL_RectEmpty(&o)) return (SDL_FRect){0};
+    float x = (float)s->w / s->logical_w, y = (float)s->h / s->logical_h;
+    float left = SDL_max(o.x * x, region.x), top = SDL_max(o.y * y, region.y);
+    float right = o.x + o.w >= s->logical_w ? s->w : (o.x + o.w) * x;
+    float bottom = o.y + o.h >= s->logical_h ? s->h : (o.y + o.h) * y;
+    right = SDL_min(right, region.x + region.w);
+    bottom = SDL_min(bottom, region.y + region.h);
+    if (right <= left || bottom <= top) return (SDL_FRect){0};
+    x = dst.w / region.w;
+    y = dst.h / region.h;
+    return (SDL_FRect){dst.x + (left - region.x) * x, dst.y + (top - region.y) * y, (right - left) * x, (bottom - top) * y};
+}
+
 // Draw region, in physical pixels, to dst.
 static void render(const Surface *s, SDL_FRect region, SDL_FRect dst) {
     float x = s->source.w / s->w, y = s->source.h / s->h;
     SDL_FRect src = {s->source.x + region.x * x, s->source.y + region.y * y, region.w * x, region.h * y};
-    Image image = {s->texture, src, dst, s->id, s->version, s->since};
+    Image image = {s->texture, src, dst, s->id, s->version, s->since, .solid = solid(s, region, dst), .buffer = s->dma};
     SDL_RectToFRect(&s->changed, &image.changed);
     scene_image(renderer, &image);
 }
@@ -625,6 +643,7 @@ static void show(Surface *s) {
         !(s->xdg && (s->top || s->popup))) return;
     if (!c->buffer && !s->texture) c->attached = false; // nothing to take down
     s->geometry = s->next_geometry;
+    s->opaque = c->opaque;
     if (s->layer && !layer_commit(s->layer)) return;
     if (!c->attached) {
         if (s->texture) apply_size(s);
@@ -736,6 +755,7 @@ static void commit(Surface *s) {
     from->surface_damage = false;
     from->damage = (SDL_Rect){0};
     to->scale = from->scale;
+    to->opaque = from->opaque;
     to->source = from->source;
     to->w = from->w;
     to->h = from->h;
@@ -895,6 +915,9 @@ static int request(const void *type, void *target, uint32_t op,
             wl_list_insert(s->pending.frames.prev, wl_resource_get_link(cb));
             break;
         }
+        case 4: // set_opaque_region
+            s->pending.opaque = region_solid((Resource *)a[0].o);
+            break;
         case 5: // set_input_region
             free(s->pending.input);
             s->pending.input = a[0].o ? region_copy((Resource *)a[0].o) : NULL;
@@ -922,7 +945,6 @@ static int request(const void *type, void *target, uint32_t op,
         }
         if (op == 2) get_popup(s, r, a[0].n, (Resource *)a[1].o, (Resource *)a[2].o);
         if (op == 3 && a[2].i > 0 && a[3].i > 0)
-            
             s->next_geometry = (SDL_Rect){clamped(a[0].i), clamped(a[1].i), clamped(a[2].i), clamped(a[3].i)};
         // A popup that is repositioned early has several on their way. Any of them will do.
         if (op == 4 && s->configured && (int32_t)(a[0].u - s->configure_serial) >= 0) s->acked = true;
@@ -1178,14 +1200,25 @@ void vp_cursor_moved(int old, int slot) {
     dirty |= 1u << slot;
 }
 
+SDL_Rect vp_cursor_box(void) {
+    return (SDL_Rect){pixels(cursor, cursor->offset_x), pixels(cursor, cursor->offset_y), cursor->w, cursor->h};
+}
+
 SDL_Rect vp_draw_cursor(int slot, int x, int y) {
     Surface *s = cursor;
-    SDL_Rect at = {x + pixels(s, s->offset_x), y + pixels(s, s->offset_y), s->w, s->h};
+    SDL_Rect at = vp_cursor_box();
+    at.x += x;
+    at.y += y;
     put(s, slot);
     render(s, (SDL_FRect){0, 0, s->w, s->h},
            (SDL_FRect){at.x, at.y, at.w, at.h});
     present_drawn(slot, &s->frames, &s->feedback);
     return at;
+}
+
+void vp_prefer(uint64_t surface, int slot) {
+    Surface *s = by_id(surface);
+    if (s && s->surface) dmabuf_prefer(s->surface, slot);
 }
 
 static bool claim_drag_icon(Resource *icon, bool commit) {

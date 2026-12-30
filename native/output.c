@@ -2,53 +2,36 @@
 // SDL renders, into one texture per display. On a VT Vampire drives KMS itself: SDL's
 // kmsdrm backend never notices a display coming or going and can only scan out one.
 // In a window the window is the one display; tests can ask for several.
+#include "output.h"
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_opengl.h>
-#include <drm/drm.h>
-#include <drm/drm_fourcc.h>
-#include <drm/drm_mode.h>
 #include <errno.h>
-#include <gbm.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "dmabuf.h"
-#include "output.h"
+#include "kms.h"
 #include "scene.h"
 #include "session.h"
 
-#define MODES 64
-#define IDS 32
-#define EDID 128
-
 typedef struct {
-    struct gbm_bo *bo;
-    uint32_t fb;
-    SDL_Texture *texture;
-    Area stale;      // where the frame has changed since this was shown
-    SDL_Rect cursor; // where the pointer is drawn in it
-} Buffer;
-
-typedef struct {
-    bool connected, on;
-    bool modeset, flipping, stale, painted;
-    char name[32];
-    int mm_w, mm_h, count, w, h;
-    uint64_t landed; // when its last frame did
-    // KMS
-    uint32_t connector, crtc, current, usable; // usable is a mask of CRTC indexes
-    struct drm_mode_modeinfo modes[MODES], mode;
-    uint8_t edid[EDID];
-    size_t edid_size;
-    Buffer buffers[2];
-    int back;
-    // Rendering
+    bool connected, on, stale, painted;
+    Connector plug;
+    int w, h;
+    struct drm_mode_modeinfo mode;
+    uint64_t landed, drawn; // when its last frame did, and when the GPU was done with it
     SDL_Texture *frame;
     SDL_Window *window; // tests only
+    // KMS
+    Head *head;
+    int fence;             // of the frame on its way, or -1
+    bool pointed, trouble; // the pointer needs no drawing; showing a frame failed, which was said
+    // An app that fills the display can have its own buffers put there.
+    bool direct, changing;
+    DmaBuf *shown, *next; // held for as long as the display reads them
+    uint64_t version, prefers; // of the app's content; the surface that was asked for fitting buffers
 } Screen;
 
 static struct {
@@ -58,23 +41,13 @@ static struct {
     Screen screens[SCREENS];
     int painting, cursor_slot, cursor_x, cursor_y;
     CursorLook cursor;
+    uint64_t cursor_picture; // counts how often it changed
     bool cursor_dirty[SCREENS];
-    // KMS
-    int fd;
-    struct gbm_device *gbm;
-    uint32_t crtcs[IDS], ncrtcs;
     // Tests
     const char *file;
     struct timespec changed;
     bool lid;
-} out = {.fd = -1, .cursor_slot = -1};
-
-static int drm(unsigned long request, void *arg) {
-    int r;
-    do r = ioctl(out.fd, request, arg);
-    while (r < 0 && (errno == EINTR || errno == EAGAIN));
-    return r;
-}
+} out = {.cursor_slot = -1, .cursor_picture = 1};
 
 bool out_start(SDL_Window *window, SDL_Renderer *renderer) {
     out.window = window;
@@ -82,11 +55,11 @@ bool out_start(SDL_Window *window, SDL_Renderer *renderer) {
     const char *driver = SDL_GetCurrentVideoDriver();
     if (driver && !strcmp(driver, "kmsdrm")) {
         SDL_PropertiesID props = SDL_GetWindowProperties(window);
-        out.fd = SDL_GetNumberProperty(props, SDL_PROP_WINDOW_KMSDRM_DRM_FD_NUMBER, -1);
-        out.gbm = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_KMSDRM_GBM_DEVICE_POINTER, NULL);
+        int fd = SDL_GetNumberProperty(props, SDL_PROP_WINDOW_KMSDRM_DRM_FD_NUMBER, -1);
+        struct gbm_device *gbm = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_KMSDRM_GBM_DEVICE_POINTER, NULL);
         out.kind = KMS;
-        if (out.fd < 0 || !out.gbm) return SDL_SetError("no DRM device");
-        session_drm(out.fd);
+        if (fd < 0 || !gbm) return SDL_SetError("no DRM device");
+        kms_start(fd, gbm, renderer);
     } else if ((out.file = SDL_getenv("VAMPIRE_TEST_DISPLAYS"))) {
         out.kind = TEST;
         // A window's software framebuffer must not bring a second renderer with it.
@@ -97,11 +70,6 @@ bool out_start(SDL_Window *window, SDL_Renderer *renderer) {
 
 // ---- What is plugged in ----
 
-static const char *const connector_names[] = {
-    "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN",
-    "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB",
-};
-
 static void release(Screen *s);
 
 static void forget(Screen *s) {
@@ -111,97 +79,41 @@ static void forget(Screen *s) {
     *s = (Screen){0};
 }
 
-// The connector's EDID block, which names the monitor.
-static void read_edid(Screen *s, const uint32_t *props, const uint64_t *values, uint32_t count) {
-    s->edid_size = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        struct drm_mode_get_property p = {.prop_id = props[i]};
-        if (drm(DRM_IOCTL_MODE_GETPROPERTY, &p) || strcmp(p.name, "EDID") || !values[i]) continue;
-        uint8_t data[512];
-        struct drm_mode_get_blob blob = {.blob_id = values[i], .length = sizeof data, .data = (uintptr_t)data};
-        if (drm(DRM_IOCTL_MODE_GETPROPBLOB, &blob) || blob.length < EDID || blob.length > sizeof data) return;
-        memcpy(s->edid, data, EDID);
-        s->edid_size = EDID;
-    }
-}
-
-// Reads one connector into its slot, or into a free one. Asking for the counts alone probes it.
-static void read_connector(uint32_t id, bool *seen) {
-    struct drm_mode_get_connector c = {.connector_id = id};
-    if (drm(DRM_IOCTL_MODE_GETCONNECTOR, &c) || c.connection != 1 || !c.count_modes) return;
-    struct drm_mode_modeinfo *modes = calloc(c.count_modes, sizeof *modes);
-    uint32_t *encoders = calloc(c.count_encoders + 1, sizeof *encoders);
-    uint32_t *props = calloc(c.count_props + 1, sizeof *props);
-    uint64_t *values = calloc(c.count_props + 1, sizeof *values);
-    uint32_t nmodes = c.count_modes;
-    c.modes_ptr = (uintptr_t)modes;
-    c.encoders_ptr = (uintptr_t)encoders;
-    c.props_ptr = (uintptr_t)props;
-    c.prop_values_ptr = (uintptr_t)values;
+// The slot this display has, or a free one.
+static Screen *slot_for(int card, uint32_t id, const char *name, bool *seen) {
     Screen *s = NULL;
-    for (int i = 0; i < SCREENS && !s; i++)
-        if (out.screens[i].connected && out.screens[i].connector == id) s = &out.screens[i];
+    for (int i = 0; i < SCREENS && !s; i++) {
+        Screen *k = &out.screens[i];
+        if (k->connected && k->plug.card == card && k->plug.id == id && !strcmp(k->plug.name, name)) s = k;
+    }
     for (int i = 0; i < SCREENS && !s; i++)
         if (!out.screens[i].connected) s = &out.screens[i];
-    // The kernel fills nothing if the counts grew in between; the next hotplug event reads again.
-    if (s && modes && encoders && props && values && !drm(DRM_IOCTL_MODE_GETCONNECTOR, &c) &&
-        c.count_modes <= nmodes) {
-        seen[s - out.screens] = s->connected = true;
-        s->connector = id;
-        s->count = SDL_min(c.count_modes, MODES);
-        memcpy(s->modes, modes, s->count * sizeof *modes);
-        s->mm_w = c.mm_width;
-        s->mm_h = c.mm_height;
-        snprintf(s->name, sizeof s->name, "%s-%u",
-                 connector_names[c.connector_type < SDL_arraysize(connector_names) ? c.connector_type : 0],
-                 c.connector_type_id);
-        s->usable = s->current = 0;
-        for (uint32_t i = 0; i < c.count_encoders; i++) {
-            struct drm_mode_get_encoder e = {.encoder_id = encoders[i]};
-            if (drm(DRM_IOCTL_MODE_GETENCODER, &e)) continue;
-            s->usable |= e.possible_crtcs;
-            if (e.encoder_id == c.encoder_id) s->current = e.crtc_id;
-        }
-        read_edid(s, props, values, c.count_props);
-    }
-    free(modes);
-    free(encoders);
-    free(props);
-    free(values);
-}
-
-static void scan_kms(bool *seen) {
-    uint32_t connectors[IDS], crtcs[IDS];
-    struct drm_mode_card_res res = {.connector_id_ptr = (uintptr_t)connectors, .count_connectors = IDS,
-                                    .crtc_id_ptr = (uintptr_t)crtcs, .count_crtcs = IDS};
-    if (drm(DRM_IOCTL_MODE_GETRESOURCES, &res) || res.count_connectors > IDS || res.count_crtcs > IDS) return;
-    memcpy(out.crtcs, crtcs, sizeof crtcs);
-    out.ncrtcs = res.count_crtcs;
-    for (uint32_t i = 0; i < res.count_connectors; i++) read_connector(connectors[i], seen);
-}
-
-static Screen *named(const char *name, bool *seen) {
-    Screen *s = NULL;
-    for (int i = 0; i < SCREENS && !s; i++)
-        if (out.screens[i].connected && !strcmp(out.screens[i].name, name)) s = &out.screens[i];
-    for (int i = 0; i < SCREENS && !s; i++)
-        if (!out.screens[i].connected) s = &out.screens[i];
-    if (!s) return NULL;
-    seen[s - out.screens] = s->connected = true;
-    snprintf(s->name, sizeof s->name, "%s", name);
+    if (s) seen[s - out.screens] = s->connected = true;
     return s;
 }
 
-static void sized(Screen *s, int w, int h, int mm_w, int mm_h) {
-    s->count = 1;
-    s->modes[0] = (struct drm_mode_modeinfo){.hdisplay = w, .vdisplay = h, .htotal = w, .vtotal = h,
-                                             .clock = w * h * 60 / 1000, .type = DRM_MODE_TYPE_PREFERRED};
-    s->mm_w = mm_w ? mm_w : w * 254 / 960;
-    s->mm_h = mm_h ? mm_h : h * 254 / 960;
+static void found(const Connector *c, void *seen) {
+    Screen *s = slot_for(c->card, c->id, c->name, seen);
+    if (s) s->plug = *c;
 }
 
-// Each line of the test file is "NAME WxH [MMxMM]", or "lid closed". A display wider than this
-// is one that cannot be driven.
+static Screen *named(const char *name, bool *seen) {
+    Screen *s = slot_for(0, 0, name, seen);
+    if (s) snprintf(s->plug.name, sizeof s->plug.name, "%s", name);
+    return s;
+}
+
+static void sized(Screen *s, bool also, int w, int h, int mm_w, int mm_h) {
+    if (!also) s->plug.count = 0;
+    if (s->plug.count == MODES) return;
+    s->plug.modes[s->plug.count++] = (struct drm_mode_modeinfo){.hdisplay = w, .vdisplay = h, .htotal = w, .vtotal = h,
+                                             .clock = w * h * 60 / 1000, .type = DRM_MODE_TYPE_PREFERRED};
+    s->plug.mm_w = mm_w ? mm_w : w * 254 / 960;
+    s->plug.mm_h = mm_h ? mm_h : h * 254 / 960;
+}
+
+// Each line of the test file is "NAME WxH [MMxMM]", or "lid closed". A name that comes again has
+// another mode. One wider than this does not work.
 #define TEST_LIMIT 8192
 static void scan_test(bool *seen) {
     FILE *f = fopen(out.file, "r");
@@ -211,8 +123,10 @@ static void scan_test(bool *seen) {
         int w, h, mm_w = 0, mm_h = 0;
         if (!strncmp(line, "lid closed", 10)) out.lid = true;
         else if (sscanf(line, "%31s %dx%d %dx%d", name, &w, &h, &mm_w, &mm_h) >= 3 && w > 0 && h > 0) {
+            bool before[SCREENS];
+            memcpy(before, seen, sizeof before);
             Screen *s = named(name, seen);
-            if (s) sized(s, SDL_min(w, TEST_LIMIT + 1), SDL_min(h, TEST_LIMIT), mm_w, mm_h);
+            if (s) sized(s, before[s - out.screens], SDL_min(w, TEST_LIMIT + 1), SDL_min(h, TEST_LIMIT), mm_w, mm_h);
         }
     }
     if (f) fclose(f);
@@ -220,12 +134,12 @@ static void scan_test(bool *seen) {
 
 void out_scan(void) {
     bool seen[SCREENS] = {false};
-    if (out.kind == KMS) scan_kms(seen);
+    if (out.kind == KMS) kms_scan(found, seen);
     else if (out.kind == TEST) scan_test(seen);
     else {
         int w = 0, h = 0;
         Screen *s = SDL_GetRenderOutputSize(out.renderer, &w, &h) ? named("Vampire-1", seen) : NULL;
-        if (s) sized(s, w, h, 0, 0);
+        if (s) sized(s, false, w, h, 0, 0);
     }
     for (int i = 0; i < SCREENS; i++)
         if (!seen[i] && out.screens[i].connected) forget(&out.screens[i]);
@@ -246,19 +160,19 @@ static Screen *at(int slot) {
     return slot >= 0 && slot < SCREENS && out.screens[slot].connected ? &out.screens[slot] : NULL;
 }
 
-const char *out_name(int slot) { return at(slot) ? out.screens[slot].name : ""; }
+const char *out_name(int slot) { return at(slot) ? out.screens[slot].plug.name : ""; }
 
 size_t out_edid(int slot, uint8_t *to, size_t len) {
     Screen *s = at(slot);
-    size_t n = s ? SDL_min(s->edid_size, len) : 0;
-    if (n) memcpy(to, s->edid, n);
+    size_t n = s ? SDL_min(s->plug.edid_size, len) : 0;
+    if (n) memcpy(to, s->plug.edid, n);
     return n;
 }
 
 void out_physical(int slot, int *mm_w, int *mm_h) {
     Screen *s = at(slot);
-    *mm_w = s ? s->mm_w : 0;
-    *mm_h = s ? s->mm_h : 0;
+    *mm_w = s ? s->plug.mm_w : 0;
+    *mm_h = s ? s->plug.mm_h : 0;
 }
 
 // In thousandths of a hertz.
@@ -270,8 +184,8 @@ static uint64_t period(const Screen *s) { return 1000000000000ull / SDL_max(refr
 
 bool out_mode(int slot, int i, int *w, int *h, int *mhz, bool *preferred) {
     Screen *s = at(slot);
-    if (!s || i < 0 || i >= s->count) return false;
-    const struct drm_mode_modeinfo *m = &s->modes[i];
+    if (!s || i < 0 || i >= s->plug.count) return false;
+    const struct drm_mode_modeinfo *m = &s->plug.modes[i];
     *w = m->hdisplay;
     *h = m->vdisplay;
     *mhz = refresh(m);
@@ -281,78 +195,39 @@ bool out_mode(int slot, int i, int *w, int *h, int *mhz, bool *preferred) {
 
 // ---- Turning one on and off ----
 
-static void drop_buffer(Buffer *b) {
-    SDL_DestroyTexture(b->texture);
-    if (b->fb) drm(DRM_IOCTL_MODE_RMFB, &b->fb);
-    if (b->bo) gbm_bo_destroy(b->bo);
-    *b = (Buffer){0};
+// What was put on the display last has landed, so what it replaced is free.
+static void settle(Screen *s) {
+    if (s->fence >= 0) {
+        s->drawn = dmabuf_fence_time(s->fence);
+        close(s->fence);
+    }
+    s->fence = -1;
+    if (!s->changing) return;
+    if (s->shown) dmabuf_drop(s->shown);
+    s->shown = s->next;
+    s->next = NULL;
+    s->changing = false;
 }
 
-static void turn_off(uint32_t crtc) {
-    struct drm_mode_crtc off = {.crtc_id = crtc};
-    drm(DRM_IOCTL_MODE_SETCRTC, &off);
-}
-
-// Stop showing it, so that no old picture stays or comes back with the cable.
 static void release(Screen *s) {
-    if (s->on && s->crtc) turn_off(s->crtc);
-    for (int i = 0; i < 2; i++) drop_buffer(&s->buffers[i]);
+    if (s->head) {
+        settle(s);
+        kms_dark(s->head);
+        s->changing = true;
+        settle(s);
+    }
     SDL_DestroyTexture(s->frame);
     s->frame = NULL;
-    s->on = s->flipping = s->painted = false;
-    s->crtc = 0;
-}
-
-// A buffer the display can scan out, and a texture to draw into it with.
-static bool make_buffer(Buffer *b, int w, int h) {
-    b->bo = gbm_bo_create(out.gbm, w, h, GBM_FORMAT_XRGB8888, GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
-    if (!b->bo) b->bo = gbm_bo_create(out.gbm, w, h, GBM_FORMAT_XRGB8888, 0); // NVIDIA refuses the flags
-    if (!b->bo) return false;
-    DmaPlanes p = {.fd = {-1, -1, -1, -1}};
-    struct drm_mode_fb_cmd2 fb = {.width = w, .height = h, .pixel_format = DRM_FORMAT_XRGB8888};
-    int planes = SDL_clamp(gbm_bo_get_plane_count(b->bo), 1, DMABUF_PLANES);
-    uint64_t modifier = gbm_bo_get_modifier(b->bo);
-    for (int i = 0; i < planes; i++) {
-        p.fd[i] = gbm_bo_get_fd_for_plane(b->bo, i);
-        p.offset[i] = fb.offsets[i] = gbm_bo_get_offset(b->bo, i);
-        p.stride[i] = fb.pitches[i] = gbm_bo_get_stride_for_plane(b->bo, i);
-        p.modifier[i] = fb.modifier[i] = modifier;
-        fb.handles[i] = gbm_bo_get_handle_for_plane(b->bo, i).u32;
-    }
-    fb.flags = modifier == DRM_FORMAT_MOD_INVALID ? 0 : DRM_MODE_FB_MODIFIERS;
-    bool added = !drm(DRM_IOCTL_MODE_ADDFB2, &fb);
-    if (!added && fb.flags) {
-        fb.flags = 0;
-        memset(fb.modifier, 0, sizeof fb.modifier);
-        added = !drm(DRM_IOCTL_MODE_ADDFB2, &fb);
-    }
-    if (added) b->fb = fb.fb_id;
-    // Drawn texels are RGBA to GL, so XBGR8888 keeps SDL from swapping them.
-    b->texture = added ? dmabuf_import(out.renderer, &p, planes, w, h, DRM_FORMAT_XRGB8888,
-                                       SDL_PIXELFORMAT_XBGR8888, SDL_TEXTUREACCESS_TARGET) : NULL;
-    for (int i = 0; i < planes; i++) close(p.fd[i]);
-    return b->texture;
-}
-
-// The CRTC it has, else one it can use that no other display holds.
-static uint32_t free_crtc(const Screen *s) {
-    uint32_t pick = 0;
-    for (uint32_t i = 0; i < out.ncrtcs; i++) {
-        uint32_t id = out.crtcs[i];
-        bool taken = !(s->usable & (1u << i));
-        for (int k = 0; k < SCREENS; k++)
-            taken |= &out.screens[k] != s && out.screens[k].on && out.screens[k].crtc == id;
-        if (!taken && (!pick || id == s->current)) pick = id;
-    }
-    return pick;
+    s->head = NULL;
+    s->on = s->painted = s->direct = false;
 }
 
 // mode is an index of out_mode. x, y is where a test's window goes.
 bool out_enable(int slot, int mode, int x, int y) {
     Screen *s = at(slot);
-    if (!s || mode < 0 || mode >= s->count) return false;
-    int w = s->modes[mode].hdisplay, h = s->modes[mode].vdisplay;
-    bool same = s->on && s->w == w && s->h == h && !memcmp(&s->mode, &s->modes[mode], sizeof s->mode);
+    if (!s || mode < 0 || mode >= s->plug.count) return false;
+    int w = s->plug.modes[mode].hdisplay, h = s->plug.modes[mode].vdisplay;
+    bool same = s->on && s->w == w && s->h == h && !memcmp(&s->mode, &s->plug.modes[mode], sizeof s->mode);
     int px = 0, py = 0;
     if (same && s->window) SDL_GetWindowPosition(s->window, &px, &py);
     if (out.kind == TEST && !(same && px == x && py == y)) { // showing it again would take X's focus
@@ -360,7 +235,7 @@ bool out_enable(int slot, int mode, int x, int y) {
             // The first test display is Vampire's own window.
             bool mine = true;
             for (int k = 0; k < SCREENS; k++) mine &= out.screens[k].window != out.window;
-            s->window = mine ? out.window : SDL_CreateWindow(s->name, w, h, 0);
+            s->window = mine ? out.window : SDL_CreateWindow(s->plug.name, w, h, 0);
             if (!s->window) return false;
             SDL_SetWindowResizable(s->window, false);
         }
@@ -374,20 +249,17 @@ bool out_enable(int slot, int mode, int x, int y) {
     release(s);
     s->w = w;
     s->h = h;
-    s->mode = s->modes[mode];
+    s->mode = s->plug.modes[mode];
+    s->fence = -1;
     s->frame = SDL_CreateTexture(out.renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
     bool ok = s->frame && (out.kind != TEST || w <= TEST_LIMIT);
-    if (out.kind == KMS) {
-        s->crtc = free_crtc(s);
-        ok &= s->crtc && make_buffer(&s->buffers[0], w, h) && make_buffer(&s->buffers[1], w, h);
-        s->modeset = true;
-    }
+    if (out.kind == KMS) ok = ok && (s->head = kms_light(slot, &s->plug, &s->mode));
     if (!ok) {
-        fprintf(stderr, "Vampire: cannot drive %s at %dx%d\n", s->name, w, h);
+        fprintf(stderr, "Vampire: cannot drive %s at %dx%d\n", s->plug.name, w, h);
         release(s);
         return false;
     }
-    for (int i = 0; i < 2; i++) area_add(&s->buffers[i].stale, (SDL_Rect){0, 0, w, h});
+    for (int i = 0; s->head && i < 2; i++) area_add(&s->head->buffers[i].stale, (SDL_Rect){0, 0, w, h});
     scene_forget(slot);
     return s->on = true;
 }
@@ -395,19 +267,21 @@ bool out_enable(int slot, int mode, int x, int y) {
 void out_disable(int slot) {
     Screen *s = at(slot);
     if (!s) return;
-    // The console or the firmware may have left it showing something.
-    if (out.kind == KMS && !s->on && s->current) turn_off(s->current);
+    if (out.kind == KMS && !s->on) kms_blank(&s->plug);
     release(s);
     if (s->window) SDL_HideWindow(s->window);
 }
 
 // ---- Painting and showing ----
 
-static SDL_Rect draw_cursor(SDL_Renderer *r, int height) {
+static float arrow_scale(const Screen *s) { return s->h > 1200 ? s->h / 1080.f : 1.f; }
+
+// All that the arrow touches, from the point it points at.
+static SDL_Rect arrow_box(float scale) { return (SDL_Rect){-1, -1, 12 * scale + 4, 20 * scale + 4}; }
+
+static SDL_Rect draw_arrow(float scale, float x, float y) {
     static const SDL_FPoint shape[] = {{0, 0}, {0, 17}, {4, 13}, {7, 20}, {10, 19}, {7, 12}, {12, 12}};
     static const int fill[] = {0, 1, 2, 0, 2, 5, 0, 5, 6, 2, 3, 4, 2, 4, 5};
-    float scale = height > 1200 ? height / 1080.f : 1.f;
-    float x = out.cursor_x, y = out.cursor_y;
     SDL_Vertex vertices[SDL_arraysize(shape)];
     SDL_FPoint outline[SDL_arraysize(shape) + 1];
     for (size_t i = 0; i < SDL_arraysize(shape); i++) {
@@ -415,57 +289,162 @@ static SDL_Rect draw_cursor(SDL_Renderer *r, int height) {
         vertices[i] = (SDL_Vertex){outline[i], {1, 1, 1, 1}, {0, 0}};
     }
     outline[SDL_arraysize(shape)] = outline[0];
-    SDL_RenderGeometry(r, NULL, vertices, SDL_arraysize(vertices), fill, SDL_arraysize(fill));
-    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
-    SDL_RenderLines(r, outline, SDL_arraysize(outline));
-    return (SDL_Rect){x - 1, y - 1, 12 * scale + 4, 20 * scale + 4};
+    SDL_RenderGeometry(out.renderer, NULL, vertices, SDL_arraysize(vertices), fill, SDL_arraysize(fill));
+    SDL_SetRenderDrawColor(out.renderer, 0, 0, 0, 255);
+    SDL_RenderLines(out.renderer, outline, SDL_arraysize(outline));
+    SDL_Rect box = arrow_box(scale);
+    return (SDL_Rect){x + box.x, y + box.y, box.w, box.h};
 }
 
-// The frame and the cursor onto the next buffer, and that buffer onto the display. The
-// frame is kept apart so the pointer can move without the host repainting.
-static void compose(Screen *s) {
-    int slot = s - out.screens;
-    out.cursor_dirty[slot] = false;
-    if (!session_active()) return;
-    static void (*finish)(void);
-    if (!finish) finish = (void (*)(void))SDL_GL_GetProcAddress("glFinish");
-    Buffer *b = &s->buffers[s->back];
+// The pointer's picture, for its plane. False if it cannot be had there.
+static bool draw_picture(Screen *s, int w, int h) {
+    static SDL_Texture *sheet;
+    bool arrow = out.cursor == CURSOR_ARROW;
+    SDL_Rect box = arrow ? arrow_box(arrow_scale(s)) : vp_cursor_box();
+    if (box.w > w || box.h > h) return false;
+    if (!sheet || sheet->w != w || sheet->h != h) {
+        SDL_DestroyTexture(sheet);
+        sheet = SDL_CreateTexture(out.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
+    }
+    SDL_Texture *before = SDL_GetRenderTarget(out.renderer);
+    if (!sheet || !SDL_SetRenderTarget(out.renderer, sheet)) return false;
+    SDL_SetRenderDrawColor(out.renderer, 0, 0, 0, 0);
+    SDL_RenderClear(out.renderer);
+    if (arrow) draw_arrow(arrow_scale(s), -box.x, -box.y);
+    else vp_draw_cursor(s - out.screens, -box.x, -box.y);
+    SDL_Surface *picture = SDL_RenderReadPixels(out.renderer, NULL);
+    bool ok = picture && kms_pointer_picture(s->head, picture, -box.x, -box.y);
+    SDL_DestroySurface(picture);
+    SDL_SetRenderTarget(out.renderer, before);
+    return ok;
+}
+
+// Puts the pointer on its plane, if it is on this display. False if it has to be drawn instead.
+static bool point(Screen *s) {
+    Head *h = s->head;
+    int width, height;
+    bool here = s - out.screens == out.cursor_slot && out.cursor != CURSOR_HIDDEN;
+    bool plane = here && kms_pointer(h, &width, &height);
+    if (plane && h->picture != out.cursor_picture) {
+        plane = draw_picture(s, width, height);
+        if (plane) h->picture = out.cursor_picture;
+    }
+    kms_point(h, plane, out.cursor_x, out.cursor_y);
+    return plane || !here;
+}
+
+static void put_on(Screen *s, DmaBuf *b) {
+    if (b) dmabuf_hold(b);
+    s->next = b;
+    s->direct = b;
+    s->changing = true;
+    if (!s->head->flipping) settle(s); // it is there already
+}
+
+// The frame onto the next buffer, and that buffer onto the display. The frame is kept apart so
+// that a pointer without a plane can move without the host repainting.
+static bool attempt(Screen *s) {
+    Head *h = s->head;
+    Buffer *b = &h->buffers[h->back], *front = &h->buffers[h->back ^ 1];
     SDL_Renderer *r = out.renderer;
-    SDL_SetRenderTarget(r, b->texture);
-    area_add(&b->stale, b->cursor);
-    for (int i = 0; i < b->stale.count; i++) {
-        SDL_FRect part;
-        SDL_RectToFRect(&b->stale.rects[i], &part);
-        SDL_RenderTexture(r, s->frame, &part, &part);
+    Commit c = {.fence = -1};
+    bool plane = point(s);
+    Area changed = front->stale;
+    area_add(&changed, front->cursor);
+    bool draw = changed.count || !plane || h->modeset || !h->atomic;
+    if (draw) {
+        Area parts = b->stale;
+        area_add(&parts, b->cursor);
+        SDL_SetRenderTarget(r, b->texture);
+        for (int i = 0; i < parts.count; i++) {
+            SDL_FRect part;
+            SDL_RectToFRect(&parts.rects[i], &part);
+            SDL_RenderTexture(r, s->frame, &part, &part);
+        }
+        b->stale.count = 0;
+        b->cursor = plane ? (SDL_Rect){0}
+                  : out.cursor == CURSOR_CLIENT ? vp_draw_cursor(s - out.screens, out.cursor_x, out.cursor_y)
+                  : draw_arrow(arrow_scale(s), out.cursor_x, out.cursor_y);
+        SDL_GetRectIntersection(&b->cursor, &(SDL_Rect){0, 0, s->w, s->h}, &b->cursor);
+        area_add(&parts, b->cursor);
+        area_add(&changed, b->cursor);
+        if (b->pixels) kms_copy(h, b, &parts);
+        else if (kms_waits(h)) c.fence = dmabuf_fence(r);
+        // Not every driver makes the display wait for the drawing.
+        if (!b->pixels && c.fence < 0) dmabuf_wait(r);
+        c.fb = b->fb;
+        c.changed = &changed;
     }
-    b->stale.count = 0;
-    b->cursor = (SDL_Rect){0};
-    if (slot == out.cursor_slot && out.cursor == CURSOR_CLIENT) b->cursor = vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
-    if (slot == out.cursor_slot && out.cursor == CURSOR_ARROW) b->cursor = draw_cursor(r, s->h);
-    SDL_GetRectIntersection(&b->cursor, &(SDL_Rect){0, 0, s->w, s->h}, &b->cursor);
-    SDL_FlushRenderer(r);
-    // Not every driver makes the display wait for the drawing.
-    if (finish) finish();
     SDL_SetRenderTarget(r, NULL);
-    if (s->modeset) {
-        struct drm_mode_crtc set = {.crtc_id = s->crtc, .fb_id = b->fb, .set_connectors_ptr = (uintptr_t)&s->connector,
-                                    .count_connectors = 1, .mode = s->mode, .mode_valid = 1};
-        if (drm(DRM_IOCTL_MODE_SETCRTC, &set)) {
-            fprintf(stderr, "Vampire: cannot set the mode of %s: %s\n", s->name, strerror(errno));
-            return;
-        }
-        s->modeset = false;
-        s->landed = out_now();
-    } else {
-        struct drm_mode_crtc_page_flip flip = {.crtc_id = s->crtc, .fb_id = b->fb,
-                                               .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = slot};
-        if (drm(DRM_IOCTL_MODE_PAGE_FLIP, &flip)) {
-            s->modeset = true; // the next paint sets the mode instead
-            return;
-        }
-        s->flipping = true;
+    if (!kms_show(h, &c)) {
+        int error = errno;
+        if (c.fence >= 0) close(c.fence);
+        errno = error;
+        return false;
     }
-    s->back ^= 1;
+    s->fence = c.fence;
+    s->drawn = 0;
+    if (draw) {
+        h->back ^= 1;
+        put_on(s, NULL);
+    }
+    return true;
+}
+
+static void compose(Screen *s) {
+    Head *h = s->head;
+    if (!session_active()) return;
+    while (!attempt(s)) {
+        // Another session has the displays now. Coming back sets the mode anew.
+        if (errno == EACCES || errno == EPERM) { h->modeset = true; return; }
+        if (!h->modeset) h->modeset = true;
+        else if (h->cursor.id) kms_no_pointer(h); // some can have it only without something else
+        else {
+            if (!s->trouble) fprintf(stderr, "Vampire: cannot show anything on %s: %s\n", s->plug.name, strerror(errno));
+            s->trouble = true;
+            return; // the next frame tries again
+        }
+    }
+    s->trouble = false;
+    out.cursor_dirty[s - out.screens] = false;
+    if (!h->flipping) s->landed = out_now();
+}
+
+// An app that is all there is to see needs no drawing: the display can read its buffer.
+static bool show_direct(Screen *s) {
+    int slot = s - out.screens, w, h;
+    const Image *i = scene_only();
+    if (i && !i->buffer) i = NULL;
+    // Only then does the app hear which buffers suit the display.
+    if (s->prefers && (i ? i->id != s->prefers : !scene_covered_by(s->prefers))) {
+        vp_prefer(s->prefers, -1);
+        s->prefers = 0;
+    }
+    if (!i) return false;
+    if (!s->prefers) vp_prefer(s->prefers = i->id, slot);
+    dmabuf_size(i->buffer, &w, &h);
+    if (w != s->w || h != s->h || i->from.x || i->from.y || i->from.w != w || i->from.h != h ||
+        !s->pointed || s->head->modeset || !session_active()) return false;
+    Commit c = {.fence = -1};
+    Area changed = {0};
+    bool news = !s->direct || i->buffer != s->shown || i->version != s->version;
+    if (news) {
+        c.fb = dmabuf_framebuffer(i->buffer, slot);
+        c.test = !s->direct;
+        if (!c.fb || (c.test && !kms_show(s->head, &c))) return false;
+        c.test = false;
+        if (s->direct && i->since == s->version) {
+            area_add(&changed, (SDL_Rect){i->changed.x, i->changed.y, i->changed.w, i->changed.h});
+            c.changed = &changed;
+        }
+    }
+    if ((news || out.cursor_dirty[slot] || present_waiting(slot)) && !kms_show(s->head, &c)) return false;
+    if (news) put_on(s, i->buffer);
+    s->version = i->version;
+    s->drawn = 0;
+    out.cursor_dirty[slot] = false;
+    scene_skip();
+    return true;
 }
 
 // Drawing goes to this display until out_end.
@@ -474,6 +453,7 @@ bool out_begin(int slot) {
     if (!s || !s->on) return false;
     out.painting = slot;
     if (out.kind != KMS) s->landed = out_now();
+    s->pointed = s->head && point(s);
     if (!SDL_SetRenderTarget(out.renderer, s->frame)) return false;
     scene_begin(out.renderer, slot, s->w, s->h);
     return true;
@@ -503,19 +483,21 @@ bool out_end(int slot) {
     if (!s || !s->on) return true;
     if (out.kind != KMS && out.cursor == CURSOR_CLIENT && slot == out.cursor_slot)
         vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
+    bool direct = out.kind == KMS && show_direct(s);
     const Area *changed = scene_end();
-    for (int i = 0; i < changed->count; i++)
-        for (int k = 0; k < 2; k++) area_add(&s->buffers[k].stale, changed->rects[i]);
+    for (int i = 0; s->head && i < changed->count; i++)
+        for (int k = 0; k < 2; k++) area_add(&s->head->buffers[k].stale, changed->rects[i]);
     // Showing the same again is only for whoever waits for the next refresh.
     bool news = changed->count || !s->painted;
     s->stale = false;
     s->painted = true;
-    if (out.kind == KMS) {
-        if (news || s->modeset || out.cursor_dirty[slot] || present_waiting(slot)) compose(s);
+    if (direct) SDL_SetRenderTarget(out.renderer, NULL);
+    else if (out.kind == KMS) {
+        if (news || s->head->modeset || out.cursor_dirty[slot] || present_waiting(slot)) compose(s);
         else SDL_SetRenderTarget(out.renderer, NULL);
     } else if (!news) SDL_SetRenderTarget(out.renderer, NULL);
     else if (!show_window(s) && out.kind == WINDOW) return s->painted = false;
-    if (!s->flipping) vp_landed(slot, (Landing){.at = out_now()});
+    if (!out_flipping(slot)) vp_landed(slot, (Landing){.at = out_now()});
     return true; // a failed flip must not end the session
 }
 
@@ -525,15 +507,17 @@ uint64_t out_now(void) {
     return t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 
-bool out_flipping(int slot) { return at(slot) && at(slot)->flipping; }
+bool out_flipping(int slot) { return at(slot) && at(slot)->head && at(slot)->head->flipping; }
 uint64_t out_landed(int slot) { return at(slot) ? at(slot)->landed : 0; }
+// When the GPU was done with that frame, or 0 if that is not known.
+uint64_t out_drawn(int slot) { return at(slot) ? at(slot)->drawn : 0; }
 // Whether displays say when a frame landed. Otherwise that is when it was painted.
 bool out_synced(void) { return out.kind == KMS; }
 
 // Whether it can take another frame now.
 bool out_ready(int slot) {
     Screen *s = at(slot);
-    return s && s->on && !(s->flipping && session_active());
+    return s && s->on && !(out_flipping(slot) && session_active());
 }
 
 // Every display shows the last frame painted for it.
@@ -541,7 +525,7 @@ bool out_shown(void) {
     for (int i = 0; i < SCREENS; i++) {
         const Screen *s = &out.screens[i];
         if (!s->on || (out.kind == KMS && !session_active())) continue;
-        if (!s->painted || s->stale || s->flipping || (out.kind == KMS && s->modeset)) return false;
+        if (!s->painted || s->stale || (s->head && (s->head->flipping || s->head->modeset))) return false;
     }
     return true;
 }
@@ -549,6 +533,7 @@ bool out_shown(void) {
 void out_cursor_look(CursorLook look) {
     if (look == out.cursor && look != CURSOR_CLIENT) return;
     out.cursor = look;
+    out.cursor_picture++;
     if (out.kind != KMS) {
         if (look == CURSOR_ARROW) SDL_ShowCursor();
         else SDL_HideCursor();
@@ -586,15 +571,19 @@ void out_tick(void) {
     // Back on the VT or awake: the mode is gone, and a flip in flight may never report.
     if (session_take_remodeset())
         for (int i = 0; i < SCREENS; i++) {
-            out.screens[i].modeset = true;
-            out.screens[i].flipping = false;
+            Screen *s = &out.screens[i];
+            if (!s->head) continue;
+            s->head->modeset = true;
+            s->head->flipping = false;
+            settle(s);
         }
     unsigned slots = session_take_flips();
     for (int i = 0; i < SCREENS; i++) {
         Screen *s = &out.screens[i];
-        if (!(slots & (1u << i)) || !s->flipping) continue;
-        s->flipping = false;
-        Landing l = {.vsync = true, .period = period(s)};
+        if (!(slots & (1u << i)) || !out_flipping(i)) continue;
+        s->head->flipping = false;
+        settle(s);
+        Landing l = {.vsync = true, .period = period(s), .direct = s->shown};
         s->landed = l.at = session_flip(i, &l.sequence);
         vp_landed(i, l);
     }
@@ -603,11 +592,29 @@ void out_tick(void) {
 // Whether the pointer moved on a display since its last frame, and showing that frame with it.
 bool out_moved(int slot) {
     Screen *s = at(slot);
-    return out.kind == KMS && s && out.cursor_dirty[slot] && s->on && s->painted && !s->stale && !s->modeset;
+    return s && s->head && out.cursor_dirty[slot] && s->painted && !s->stale && !s->head->modeset;
 }
-void out_point(int slot) { compose(at(slot)); }
+void out_point(int slot) {
+    Screen *s = at(slot);
+    if (!s->direct) { compose(s); return; }
+    out.cursor_dirty[slot] = false;
+    // There is no frame to draw the pointer on, so ask for one.
+    if (!point(s) || !kms_show(s->head, &(Commit){.fence = -1})) vp_cursor_moved(slot, slot);
+}
+
+bool out_takes(int slot, uint32_t fourcc, uint64_t modifier) {
+    Screen *s = at(slot);
+    return s && s->head && kms_takes(s->head, fourcc, modifier);
+}
+
+bool out_covered(int w, int h) {
+    for (int i = 0; i < SCREENS; i++)
+        if (out.screens[i].head && out.screens[i].w == w && out.screens[i].h == h) return true;
+    return false;
+}
 
 // Before the renderer goes.
 void out_stop(void) {
     for (int i = 0; i < SCREENS; i++) forget(&out.screens[i]);
+    if (out.kind == KMS) kms_stop();
 }

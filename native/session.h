@@ -14,7 +14,8 @@ void vp_sleep_ready(void);
 bool vp_session_has_touch(void);
 
 // What the display code asks of the session.
-void session_drm(int fd);          // report its page flips
+void session_drm(int fd);          // a graphics card: report its flips, and share it with other sessions
+void session_drm_gone(int fd);     // was pulled out; closes it
 bool session_active(void);         // our VT is showing
 bool session_take_remodeset(void); // the display modes are gone
 bool session_take_stale(void);     // old frames must not be shown again

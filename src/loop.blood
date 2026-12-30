@@ -80,7 +80,7 @@ fn Loop.run(mut l: Loop) -> u8
         for i in 0..l.d.screens.len() {
             let slot = l.d.screens[i].slot
             let period = l.d.screens[i].period()
-            l.d.screens[i].pace.land(Outputs.landed(slot), period)
+            l.d.screens[i].pace.land(Outputs.landed(slot), Outputs.drawn(slot), period)
             if !Outputs.ready(slot) || !(l.d.screens[i].dirty || Outputs.moved(slot)) { continue }
             let clock = Outputs.now()
             // Waiting is by the millisecond, so half of one is too little to wait for.
@@ -142,11 +142,14 @@ priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
     for slot in 0..SCREENS {
         if found.find_index({ s => s.slot == slot }) is .None { Outputs.disable(slot) }
     }
-    // The others take the place of one that cannot be driven.
+    // A mode can be too much for the card or the cable, so try the next. Without any that works,
+    // the others take its place.
     while found.find_index({ s => !Outputs.enable(s.slot, s.mode, s.x, s.y) }) is .Some(i) {
-        l.d.notice = "${found[i].name} could not be turned on."
         let slot = found[i].slot
-        outputs.retain({ o => o.slot != slot })
+        if outputs.find_index({ o => o.slot == slot }) is .Some(o) {
+            outputs[o].modes[found[i].mode.to_u64()].w = 0
+            if !outputs[o].works() { l.d.notice = "${found[i].name} could not be turned on." }
+        }
         let rest = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
         if rest.is_empty() { break }
         Outputs.disable(slot)

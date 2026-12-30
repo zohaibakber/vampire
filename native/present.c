@@ -72,6 +72,7 @@ void present_landed(int slot, Landing l) {
     uint64_t seconds = l.at / 1000000000;
     uint32_t flags = l.vsync ? WP_PRESENTATION_FEEDBACK_KIND_VSYNC | WP_PRESENTATION_FEEDBACK_KIND_HW_CLOCK |
                                WP_PRESENTATION_FEEDBACK_KIND_HW_COMPLETION : 0;
+    if (l.direct) flags |= WP_PRESENTATION_FEEDBACK_KIND_ZERO_COPY;
     wl_resource_for_each_safe(r, next, &queues[slot].feedback) {
         screen_each(slot, wl_resource_get_client(r), sync_output, r);
         wp_presentation_feedback_send_presented(r, seconds >> 32, (uint32_t)seconds, l.at % 1000000000,

@@ -27,8 +27,16 @@ typedef struct {
     // `changed`, which is in pixels of the texture.
     uint64_t id, version, since;
     SDL_FRect changed;
+    SDL_FRect solid; // the part of `to` that nothing shows through
+    void *buffer;    // a DmaBuf that the display itself might show
 } Image;
 void scene_image(SDL_Renderer *renderer, const Image *image);
 void scene_clip(const SDL_Rect *clip); // for the images that follow; NULL ends it
+// The image that is all there is to see, if that is so and only until scene_end.
+const Image *scene_only(void);
+// Instead of scene_end: nothing was drawn, and what the render target holds is out of date.
+void scene_skip(void);
+// Whether this image covers the display, whatever may lie on it.
+bool scene_covered_by(uint64_t id);
 void scene_fill(SDL_Renderer *renderer, int x, int y, int w, int h, uint32_t argb);
 void scene_font_closing(TTF_Font *font);

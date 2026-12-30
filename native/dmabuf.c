@@ -7,11 +7,15 @@
 #include <GLES2/gl2ext.h>
 #include <drm/drm_fourcc.h>
 #include <fcntl.h>
+#include <linux/sync_file.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "kms.h"
+#include "output.h"
 #include "generated/linux-dmabuf.h"
 #include "generated/linux-dmabuf.c"
 
@@ -25,6 +29,9 @@ struct DmaBuf {
     Resource *buffer; // NULL once the client destroyed it
     SDL_Texture *texture;
     int holds;
+    // Kept only for one that could fill a display.
+    DmaPlanes planes;
+    uint32_t format, fb;
 };
 
 typedef struct {
@@ -35,12 +42,21 @@ typedef struct {
 // The layout of the format_table entries in the protocol.
 typedef struct { uint32_t format, pad; uint64_t modifier; } Pair;
 
-static const struct { uint32_t fourcc; bool alpha; } formats[] = {
-    {DRM_FORMAT_ARGB8888, true}, {DRM_FORMAT_XRGB8888, false},
-    {DRM_FORMAT_ABGR8888, true}, {DRM_FORMAT_XBGR8888, false},
-    {DRM_FORMAT_ARGB2101010, true}, {DRM_FORMAT_XRGB2101010, false},
-    {DRM_FORMAT_ABGR2101010, true}, {DRM_FORMAT_XBGR2101010, false},
+// A zwp_linux_dmabuf_feedback_v1 for one surface, which is known by its name with the client.
+typedef struct { struct wl_list link; Resource *resource; uint32_t surface; } Feedback;
+
+static const struct { uint32_t fourcc, opaque; } formats[] = {
+    {DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888}, {DRM_FORMAT_XRGB8888, DRM_FORMAT_XRGB8888},
+    {DRM_FORMAT_ABGR8888, DRM_FORMAT_XBGR8888}, {DRM_FORMAT_XBGR8888, DRM_FORMAT_XBGR8888},
+    {DRM_FORMAT_ARGB2101010, DRM_FORMAT_XRGB2101010}, {DRM_FORMAT_XRGB2101010, DRM_FORMAT_XRGB2101010},
+    {DRM_FORMAT_ABGR2101010, DRM_FORMAT_XBGR2101010}, {DRM_FORMAT_XBGR2101010, DRM_FORMAT_XBGR2101010},
 };
+
+static uint32_t without_alpha(uint32_t fourcc) {
+    for (size_t i = 0; i < SDL_arraysize(formats); i++)
+        if (formats[i].fourcc == fourcc) return formats[i].opaque;
+    return 0;
+}
 
 static struct {
     SDL_Renderer *renderer;
@@ -58,13 +74,23 @@ static struct {
     int count;
     int table; // memfd holding pairs, for feedback
     dev_t device;
-} dma;
+    struct wl_list feedbacks;
+} dma = {.feedbacks = {&dma.feedbacks, &dma.feedbacks}};
 
 static void destroy_request(Client *c, Resource *r) { wl_resource_destroy(r); }
+
+static void close_planes(DmaPlanes *p) {
+    for (int i = 0; i < PLANES; i++) {
+        if (p->fd[i] >= 0) close(p->fd[i]);
+        p->fd[i] = -1;
+    }
+}
 
 static void collect(DmaBuf *b) {
     if (b->buffer || b->holds) return;
     if (b->texture) SDL_DestroyTexture(b->texture);
+    kms_drop_client_fb(b->fb);
+    close_planes(&b->planes);
     free(b);
 }
 
@@ -82,6 +108,23 @@ DmaBuf *dmabuf_from(Resource *buffer) {
 }
 
 SDL_Texture *dmabuf_texture(const DmaBuf *b) { return b->texture; }
+void dmabuf_size(const DmaBuf *b, int *w, int *h) { *w = b->texture ? b->texture->w : 0; *h = b->texture ? b->texture->h : 0; }
+
+static int count_planes(const DmaPlanes *p) {
+    int n = 0;
+    while (n < PLANES && p->fd[n] >= 0) n++;
+    return n;
+}
+
+uint32_t dmabuf_framebuffer(DmaBuf *b, int slot) {
+    if (b->planes.fd[0] < 0 || !out_takes(slot, without_alpha(b->format), b->planes.modifier[0])) return 0;
+    if (!b->fb) {
+        b->fb = kms_client_fb(&b->planes, count_planes(&b->planes), b->texture->w, b->texture->h, without_alpha(b->format));
+        if (!b->fb) close_planes(&b->planes); // not asked again
+    }
+    return b->fb;
+}
+
 void dmabuf_hold(DmaBuf *b) { b->holds++; }
 
 void dmabuf_drop(DmaBuf *b) {
@@ -98,8 +141,7 @@ static bool advertised(uint32_t format, uint64_t modifier) {
 // Everything here is untrusted; EGL checks what these bounds cannot.
 static bool plausible(const DmaPlanes *p, int w, int h, uint32_t format, uint32_t flags, int *planes) {
     if (flags || w <= 0 || h <= 0 || w > dma.max_size || h > dma.max_size) return false;
-    int n = 0;
-    while (n < PLANES && p->fd[n] >= 0) n++;
+    int n = count_planes(p);
     for (int i = n; i < PLANES; i++)
         if (p->fd[i] >= 0) return false;
     if (!n || !advertised(format, p->modifier[0])) return false;
@@ -112,6 +154,13 @@ static bool plausible(const DmaPlanes *p, int w, int h, uint32_t format, uint32_
     }
     *planes = n;
     return true;
+}
+
+static bool has(const char *list, const char *name) {
+    size_t n = strlen(name);
+    for (const char *at = list; at && (at = strstr(at, name)); at += n)
+        if ((at == list || at[-1] == ' ') && (at[n] == ' ' || !at[n])) return true;
+    return false;
 }
 
 // What importing a dmabuf needs, whether or not clients may send any.
@@ -180,26 +229,63 @@ SDL_Texture *dmabuf_import(SDL_Renderer *renderer, const DmaPlanes *p, int plane
     return t;
 }
 
+// ---- When drawing is done ----
+
+int dmabuf_fence(SDL_Renderer *renderer) {
+    static PFNEGLCREATESYNCKHRPROC create;
+    static PFNEGLDESTROYSYNCKHRPROC destroy;
+    static PFNEGLDUPNATIVEFENCEFDANDROIDPROC take;
+    static void (GL_APIENTRY *flush)(void);
+    static bool tried;
+    if (!tried && load(renderer)) {
+        const char *(EGLAPIENTRY *query)(EGLDisplay, EGLint) = (void *)SDL_EGL_GetProcAddress("eglQueryString");
+        if (query && has(query(dma.egl, EGL_EXTENSIONS), "EGL_ANDROID_native_fence_sync")) {
+            create = (PFNEGLCREATESYNCKHRPROC)SDL_EGL_GetProcAddress("eglCreateSyncKHR");
+            destroy = (PFNEGLDESTROYSYNCKHRPROC)SDL_EGL_GetProcAddress("eglDestroySyncKHR");
+            take = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)SDL_EGL_GetProcAddress("eglDupNativeFenceFDANDROID");
+            flush = (void *)SDL_GL_GetProcAddress("glFlush");
+        }
+    }
+    tried = true;
+    if (!create || !destroy || !take || !flush) return -1;
+    SDL_FlushRenderer(renderer);
+    EGLSyncKHR sync = create(dma.egl, EGL_SYNC_NATIVE_FENCE_ANDROID, NULL);
+    if (sync == EGL_NO_SYNC_KHR) return -1;
+    flush();
+    int fd = take(dma.egl, sync);
+    destroy(dma.egl, sync);
+    return fd;
+}
+
+uint64_t dmabuf_fence_time(int fence) {
+    struct sync_fence_info each[8];
+    struct sync_file_info all = {.num_fences = SDL_arraysize(each), .sync_fence_info = (uintptr_t)each};
+    if (fence < 0 || ioctl(fence, SYNC_IOC_FILE_INFO, &all) || all.status != 1) return 0;
+    uint64_t last = 0;
+    for (uint32_t i = 0; i < all.num_fences; i++) last = SDL_max(last, each[i].timestamp_ns);
+    return last;
+}
+
+void dmabuf_wait(SDL_Renderer *renderer) {
+    static void (GL_APIENTRY *finish)(void);
+    if (!finish) finish = (void *)SDL_GL_GetProcAddress("glFinish");
+    SDL_FlushRenderer(renderer);
+    if (finish) finish();
+}
+
 // A client's buffer, to sample from.
 static SDL_Texture *import(const DmaPlanes *p, int w, int h, uint32_t format, uint32_t flags) {
     int planes;
     if (!plausible(p, w, h, format, flags, &planes)) return NULL;
     bool alpha = false;
     for (size_t i = 0; i < SDL_arraysize(formats); i++)
-        if (formats[i].fourcc == format) alpha = formats[i].alpha;
+        if (formats[i].fourcc == format) alpha = formats[i].opaque != format;
     // Sampled texels are already RGBA, so ABGR8888 keeps SDL from swizzling them.
     SDL_Texture *t = dmabuf_import(dma.renderer, p, planes, w, h, format,
                                    alpha ? SDL_PIXELFORMAT_ABGR8888 : SDL_PIXELFORMAT_XBGR8888,
                                    SDL_TEXTUREACCESS_STATIC);
     if (t) SDL_SetTextureBlendMode(t, alpha ? SDL_BLENDMODE_BLEND_PREMULTIPLIED : SDL_BLENDMODE_NONE);
     return t;
-}
-
-static void close_planes(DmaPlanes *p) {
-    for (int i = 0; i < PLANES; i++) {
-        if (p->fd[i] >= 0) close(p->fd[i]);
-        p->fd[i] = -1;
-    }
 }
 
 static void params_destroyed(Resource *r) {
@@ -241,7 +327,7 @@ static void make_buffer(Client *c, Resource *r, uint32_t id, int32_t w, int32_t 
         return;
     }
     SDL_Texture *t = import(&p->planes, w, h, format, flags);
-    close_planes(&p->planes);
+    if (!t || !out_covered(w, h)) close_planes(&p->planes);
     if (!t && !id) { zwp_linux_buffer_params_v1_send_failed(r); return; }
     DmaBuf *b = calloc(1, sizeof *b);
     Resource *buffer = b ? wl_resource_create(c, &wl_buffer_interface, 1, id) : NULL;
@@ -252,6 +338,9 @@ static void make_buffer(Client *c, Resource *r, uint32_t id, int32_t w, int32_t 
         return;
     }
     b->buffer = buffer;
+    b->planes = p->planes;
+    b->format = format;
+    for (int i = 0; i < PLANES; i++) p->planes.fd[i] = -1;
     b->texture = t; // NULL: a failed create_immed leaves a wl_buffer that shows nothing
     wl_resource_set_implementation(buffer, &buffer_impl, b, buffer_destroyed);
     if (!id) zwp_linux_buffer_params_v1_send_created(r, buffer);
@@ -282,31 +371,67 @@ static void create_params(Client *c, Resource *manager, uint32_t id) {
 
 static const struct zwp_linux_dmabuf_feedback_v1_interface feedback_impl = {destroy_request};
 
-// One tranche: everything is sampled by the renderer's GPU.
-static void send_feedback(Client *c, Resource *manager, uint32_t id) {
-    Resource *r = wl_resource_create(c, &zwp_linux_dmabuf_feedback_v1_interface,
-                                     wl_resource_get_version(manager), id);
-    if (!r) { wl_client_post_no_memory(c); return; }
-    wl_resource_set_implementation(r, &feedback_impl, NULL, NULL);
+static void send_tranche(Resource *r, uint32_t flags, const uint16_t *index, int count) {
+    struct wl_array indices = {count * sizeof *index, 0, (void *)index};
+    struct wl_array device = {sizeof dma.device, 0, &dma.device};
+    zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(r, &device);
+    zwp_linux_dmabuf_feedback_v1_send_tranche_flags(r, flags);
+    zwp_linux_dmabuf_feedback_v1_send_tranche_formats(r, &indices);
+    zwp_linux_dmabuf_feedback_v1_send_tranche_done(r);
+}
+
+// Everything is sampled by the renderer's GPU. First comes what a display could show directly.
+static void describe(Resource *r, int slot) {
     uint16_t index[MAX_PAIRS];
-    for (int i = 0; i < dma.count; i++) index[i] = i;
-    struct wl_array indices = {dma.count * sizeof *index, 0, index};
     struct wl_array device = {sizeof dma.device, 0, &dma.device};
     zwp_linux_dmabuf_feedback_v1_send_format_table(r, dma.table, dma.count * sizeof(Pair));
     zwp_linux_dmabuf_feedback_v1_send_main_device(r, &device);
-    zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(r, &device);
-    zwp_linux_dmabuf_feedback_v1_send_tranche_flags(r, 0);
-    zwp_linux_dmabuf_feedback_v1_send_tranche_formats(r, &indices);
-    zwp_linux_dmabuf_feedback_v1_send_tranche_done(r);
+    int n = 0;
+    for (int i = 0; slot >= 0 && i < dma.count; i++)
+        if (out_takes(slot, without_alpha(dma.pairs[i].format), dma.pairs[i].modifier)) index[n++] = i;
+    if (n) send_tranche(r, ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT, index, n);
+    for (int i = 0; i < dma.count; i++) index[i] = i;
+    send_tranche(r, 0, index, dma.count);
     zwp_linux_dmabuf_feedback_v1_send_done(r);
 }
 
+static void feedback_destroyed(Resource *r) {
+    Feedback *f = wl_resource_get_user_data(r);
+    if (!f) return;
+    wl_list_remove(&f->link);
+    free(f);
+}
+
+static void make_feedback(Client *c, Resource *manager, uint32_t id, Feedback *f) {
+    Resource *r = wl_resource_create(c, &zwp_linux_dmabuf_feedback_v1_interface,
+                                     wl_resource_get_version(manager), id);
+    if (!r) { free(f); wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(r, &feedback_impl, f, feedback_destroyed);
+    if (f) {
+        f->resource = r;
+        wl_list_insert(&dma.feedbacks, &f->link);
+    }
+    describe(r, -1);
+}
+
+static void default_feedback(Client *c, Resource *manager, uint32_t id) { make_feedback(c, manager, id, NULL); }
+
 static void surface_feedback(Client *c, Resource *manager, uint32_t id, Resource *surface) {
-    send_feedback(c, manager, id);
+    Feedback *f = calloc(1, sizeof *f);
+    if (!f) { wl_client_post_no_memory(c); return; }
+    f->surface = wl_resource_get_id(surface);
+    make_feedback(c, manager, id, f);
+}
+
+void dmabuf_prefer(Resource *surface, int slot) {
+    Feedback *f;
+    wl_list_for_each(f, &dma.feedbacks, link)
+        if (f->surface == wl_resource_get_id(surface) &&
+            wl_resource_get_client(f->resource) == wl_resource_get_client(surface)) describe(f->resource, slot);
 }
 
 static const struct zwp_linux_dmabuf_v1_interface manager_impl = {
-    destroy_request, create_params, send_feedback, surface_feedback,
+    destroy_request, create_params, default_feedback, surface_feedback,
 };
 
 static void bind_manager(Client *c, void *data, uint32_t version, uint32_t id) {
@@ -321,13 +446,6 @@ static void bind_manager(Client *c, void *data, uint32_t version, uint32_t id) {
         else if (p->modifier == DRM_FORMAT_MOD_INVALID || p->modifier == DRM_FORMAT_MOD_LINEAR)
             zwp_linux_dmabuf_v1_send_format(r, p->format);
     }
-}
-
-static bool has(const char *list, const char *name) {
-    size_t n = strlen(name);
-    for (const char *at = list; at && (at = strstr(at, name)); at += n)
-        if ((at == list || at[-1] == ' ') && (at[n] == ' ' || !at[n])) return true;
-    return false;
 }
 
 static void add_pair(uint32_t format, uint64_t modifier) {
@@ -397,7 +515,8 @@ static bool probe(void) {
     const char *(EGLAPIENTRY *query_string)(EGLDisplay, EGLint) =
         (void *)SDL_EGL_GetProcAddress("eglQueryString");
     const char *extensions = query_string ? query_string(dma.egl, EGL_EXTENSIONS) : NULL;
-    if (!has(extensions, "EGL_EXT_image_dma_buf_import_modifiers") || software()) return false;
+    if (!has(extensions, "EGL_EXT_image_dma_buf_import_modifiers") ||
+        (software() && !getenv("VAMPIRE_TEST_DMABUF"))) return false;
     dma.max_size = SDL_GetNumberProperty(SDL_GetRendererProperties(dma.renderer),
                                          SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 4096);
     query_pairs();

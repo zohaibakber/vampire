@@ -15,6 +15,8 @@ overlay, so nothing the guest does can reach a host file. /home, /etc, /var and
     vm.py wake               wake a suspended guest (vm.py status says if it is)
     vm.py down               power the guest off
 
+With VM_GPU=1 the guest draws on the host's GPU. Without it, there is none.
+
 Users: vamp / vamp. The project is at /opt/vampire, read-only.
 
 The 9p root does not survive S3: after "wake" the screen and the running
@@ -22,13 +24,15 @@ processes carry on, but anything that needs the disk hangs or kills the guest.
 To test what follows a wake, run this first: a sleep then lasts five seconds and
 keeps the devices on.  vm.py sh "echo freezer > /sys/power/pm_test"
 """
-import base64, hashlib, json, os, shutil, socket, subprocess, sys, time, urllib.request
+import base64, hashlib, json, os, re, shutil, socket, struct, subprocess, sys, time, urllib.request, zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / ".runtime" / "vm"
 GUEST = STATE / "guest"
 QMP, CMD, PID = STATE / "qmp.sock", STATE / "cmd.sock", STATE / "qemu.pid"
+VNC = STATE / "vnc.sock"
 KERNEL = f"/usr/lib/modules/{os.uname().release}/vmlinuz"
 
 INIT = r"""#!/bin/busybox sh
@@ -125,33 +129,44 @@ def run(*argv, **kw):
     return subprocess.run(argv, check=True, **kw)
 
 
-def fetch_greetd():
-    if (GUEST / "greetd").exists():
+def fetch(name, wanted, to):
+    """Unpack these packages, exactly as pacman would install them, below STATE."""
+    if to.exists():
         return
-    listing = run("pacman", "-Sp", "--print-format", "%n %l %h", "greetd",
+    listing = run("pacman", "-Sp", "--print-format", "%n %l %h", *wanted,
                   capture_output=True, text=True).stdout
-    cache, out = STATE / "cache", STATE / "greetd.tmp"
+    cache, out = STATE / "cache", STATE / f"{name}.tmp"
     cache.mkdir(exist_ok=True)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
-    for line in listing.splitlines():
-        name, url, sha = line.split()
-        if name != "greetd":
-            continue
-        package = cache / url.rsplit("/", 1)[1]
-        if not package.exists():
-            mirror = "https://geo.mirror.pkgbuild.com/extra/os/x86_64/" + package.name
+
+    def download(line):
+        package, url, sha = line.split()
+        file = cache / url.rsplit("/", 1)[1]
+        mirror = "https://geo.mirror.pkgbuild.com/extra/os/x86_64/" + file.name
+        for source in (url, mirror, url, mirror):
+            if file.exists():
+                break
             try:
-                package.write_bytes(urllib.request.urlopen(url, timeout=30).read())
+                file.write_bytes(urllib.request.urlopen(source, timeout=8).read())
             except OSError:
-                package.write_bytes(urllib.request.urlopen(mirror, timeout=30).read())
-        if hashlib.sha256(package.read_bytes()).hexdigest() != sha:
-            package.unlink()
-            sys.exit("greetd: checksum mismatch")
-        run("bsdtar", "-xf", str(package), "-C", str(out))
+                pass
+        if not file.exists() or hashlib.sha256(file.read_bytes()).hexdigest() != sha:
+            file.unlink(missing_ok=True)
+            sys.exit(f"{package}: not downloaded, or not what pacman expects")
+        return file
+
+    with ThreadPoolExecutor() as pool:
+        for file in pool.map(download, [l for l in listing.splitlines() if l.split()[0] in wanted]):
+            run("bsdtar", "-xf", str(file), "-C", str(out))
     for extra in (".PKGINFO", ".BUILDINFO", ".MTREE", ".INSTALL"):
         (out / extra).unlink(missing_ok=True)
-    out.rename(GUEST / "greetd")
+    out.rename(to)
+
+
+# What lets the guest draw on the host's GPU, through its render node.
+GL = ("qemu-hw-display-virtio-gpu", "qemu-hw-display-virtio-gpu-gl", "qemu-hw-display-virtio-vga",
+      "qemu-hw-display-virtio-vga-gl", "qemu-ui-opengl", "qemu-ui-egl-headless", "virglrenderer")
 
 
 def initramfs():
@@ -231,7 +246,7 @@ def up(greeter=False):
     if running():
         sys.exit("already up")
     GUEST.mkdir(parents=True, exist_ok=True)
-    fetch_greetd()
+    fetch("greetd", ("greetd",), GUEST / "greetd")
     (GUEST / "setup.sh").write_text(SETUP)
     (GUEST / "agent.sh").write_text(AGENT)
     (GUEST / "agent.service").write_text(UNIT)
@@ -242,12 +257,19 @@ def up(greeter=False):
     if greeter:
         (GUEST / "greeter").touch()
     initramfs()
-    for stale in (QMP, CMD, PID):
+    for stale in (QMP, CMD, PID, VNC):
         stale.unlink(missing_ok=True)
+    display, env = ("-vga", os.environ.get("VM_VGA", "std"), "-display", "none"), dict(os.environ)
+    if os.environ.get("VM_GPU"):
+        lib = STATE / "gl/usr/lib"
+        fetch("gl", GL, STATE / "gl")
+        display = ("-device", "virtio-vga-gl", "-display", "egl-headless", "-vnc", f"unix:{VNC}")
+        env |= {"QEMU_MODULE_DIR": str(lib / "qemu"), "LD_LIBRARY_PATH": str(lib),
+                "RENDER_SERVER_EXEC_PATH": str(STATE / "gl/usr/lib/virgl_render_server")}
     share = "local,security_model=none,readonly=on,multidevs=remap"
     run("qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "4", "-m", "3G",
         "-machine", "q35", "-global", "ICH9-LPC.disable_s3=0", "-nodefaults",
-        "-vga", os.environ.get("VM_VGA", "std"), "-display", "none", "-nic", "none", "-no-reboot",
+        *display, "-nic", "none", "-no-reboot",
         "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
         "-device", "virtio-mouse-pci", "-device", "virtio-serial-pci",
         "-chardev", f"socket,id=cmd,path={CMD},server=on,wait=off",
@@ -256,7 +278,7 @@ def up(greeter=False):
         "-virtfs", f"{share},path=/,mount_tag=host",
         "-virtfs", f"{share},path={ROOT},mount_tag=src",
         "-kernel", KERNEL, "-initrd", str(STATE / "initramfs.cpio"),
-        "-append", "console=ttyS0 loglevel=" + os.environ.get("VM_LOGLEVEL", "4") + " no_console_suspend rdinit=/init", "-daemonize", "-pidfile", str(PID))
+        "-append", "console=ttyS0 loglevel=" + os.environ.get("VM_LOGLEVEL", "4") + " no_console_suspend rdinit=/init", "-daemonize", "-pidfile", str(PID), env=env)
     deadline = time.time() + 55
     while time.time() < deadline:
         try:
@@ -283,7 +305,66 @@ def down():
     os.kill(pid, 9)
 
 
+def picture():
+    """(width, height, RGB rows) by VNC: QEMU's own screendump cannot read a GPU's picture.
+    A pointer on a plane of its own comes apart from the rest and is put in where the guest has it."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(20)
+        s.connect(str(VNC))
+        f = s.makefile("rb")
+        s.sendall(f.read(12))                     # the version it offers
+        f.read(f.read(1)[0])
+        s.sendall(b"\1")                          # no password
+        f.read(4)
+        s.sendall(b"\1")
+        width, height = struct.unpack("!HH16x", f.read(20))
+        f.read(struct.unpack("!I", f.read(4))[0])
+        s.sendall(struct.pack("!BxxxBBBBHHHBBBxxx", 0, 32, 24, 0, 1, 255, 255, 255, 0, 8, 16))
+        s.sendall(struct.pack("!BxHii", 2, 2, 0, -239))
+        frame, pointer = bytearray(width * height * 4), None
+        for _ in range(2):                       # the pointer is only certain to be in by the second
+            s.sendall(struct.pack("!BBHHHH", 3, 0, 0, 0, width, height))
+            seen = False
+            while not seen:
+                kind, count = struct.unpack("!BxH", f.read(4))
+                assert kind == 0
+                for _ in range(count):
+                    x, y, w, h, encoding = struct.unpack("!HHHHi", f.read(12))
+                    if encoding == -239:
+                        pointer = w, h, f.read(w * h * 4), f.read((w + 7) // 8 * h)
+                        continue
+                    seen = True
+                    for row in range(y, y + h):
+                        at = (row * width + x) * 4
+                        frame[at:at + w * 4] = f.read(w * 4)
+    state = guest_sh("cat /sys/kernel/debug/dri/0/state")[1] if pointer else ""
+    at = re.search(r"plane-1\n\tcrtc=crtc-0\n(?:.*\n)*?\tcrtc-pos=\d+x\d+([+-]\d+)([+-]\d+)", state)
+    if at:
+        w, h, pixels, mask = pointer
+        for i in range(w * h):
+            x, y = i % w, i // w
+            to = (int(at[2]) + y) * width + int(at[1]) + x
+            if mask[y * ((w + 7) // 8) + x // 8] >> (7 - x % 8) & 1 and 0 <= int(at[1]) + x < width and 0 <= to < width * height:
+                frame[to * 4:to * 4 + 3] = pixels[i * 4:i * 4 + 3]
+    del frame[3::4]
+    return width, height, frame
+
+
+def shot(path):
+    if not VNC.exists():
+        qmp("screendump", filename=str(Path(path).resolve()), format="png")
+        return
+    width, height, frame = picture()
+    rows = b"".join(b"\0" + frame[y * width * 3:(y + 1) * width * 3] for y in range(height))
+    chunk = lambda kind, data: (struct.pack("!I", len(data)) + kind + data +
+                                struct.pack("!I", zlib.crc32(kind + data)))
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+                           chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
+
+
 def screen_size():
+    if VNC.exists():
+        return picture()[:2]
     probe = STATE / "size.ppm"
     qmp("screendump", filename=str(probe))
     with open(probe, "rb") as f:
@@ -323,8 +404,7 @@ def main(argv):
         case ["up"]: up()
         case ["up", "greeter"]: up(True)
         case ["down"]: down()
-        case ["shot", path]:
-            qmp("screendump", filename=str(Path(path).resolve()), format="png")
+        case ["shot", path]: shot(path)
         case ["type", text]: type_text(text)
         case ["key", name]: chord(name.split("-"))
         case ["move", x, y]: move(int(x), int(y))

@@ -82,7 +82,7 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.
     let .Some(win) = Host.app_window("$title\0", w, h) else { return .None }
     let _ = Host.minimum(win, 480, 320)
     let .Some(r) = Host.renderer(win, .None) else { return .None }
-    let normal = default_size(win, r, false)
+    let normal = density_size(Host.display_scale(win))
     if !loaded.explicit_size { cfg.font_size = normal }
     let .Some(engine) = Host.engine(r) else { return .None }
     let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return .None }

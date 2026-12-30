@@ -1,0 +1,161 @@
+namespace vampire
+
+fn panel_at(slot: i32, name: str, w: i32, h: i32) -> Output {
+    Output { slot, name: name.clone(), modes: [VideoMode { w, h, preferred: true }] }
+}
+
+/// A laptop and an external monitor.
+fn pair() -> Vec<Output> { [panel_at(0, "HDMI-A-1", 2560, 1440), panel_at(1, "eDP-1", 1920, 1080)] }
+
+fn places(screens: Vec<Screen>) -> str {
+    let out = ""
+    for s in screens { out.push("${s.name}@${s.x} ") }
+    out
+}
+
+test "displays sit side by side with the laptop's own first, unless ordered otherwise" {
+    assert places(lay_out(pair(), [], false)) == "eDP-1@0 HDMI-A-1@1920 "
+    assert places(lay_out(pair(), [Rule { name: "HDMI-A-1", order: 1 }], false)) == "HDMI-A-1@0 eDP-1@2560 "
+    assert places(lay_out(pair(), [Rule { name: "eDP-1", order: 2 }], false)) == "eDP-1@0 HDMI-A-1@1920 "
+    assert places(lay_out(pair(), [Rule { name: "DP-9", order: 1, off: true }], false)) == "eDP-1@0 HDMI-A-1@1920 "
+}
+
+test "a closed lid or a setting never leaves nothing lit" {
+    assert places(lay_out(pair(), [], true)) == "HDMI-A-1@0 "
+    assert places(lay_out(pair(), [Rule { name: "eDP-1", off: true }], false)) == "HDMI-A-1@0 "
+    assert places(lay_out([panel_at(1, "eDP-1", 1920, 1080)], [], true)) == "eDP-1@0 "
+    assert places(lay_out([panel_at(1, "eDP-1", 1920, 1080)], [Rule { name: "eDP-1", off: true }], false)) == "eDP-1@0 "
+    // Turning the external one off with the lid shut leaves it on: it is all there is to see.
+    assert places(lay_out(pair(), [Rule { name: "HDMI-A-1", off: true }], true)) == "eDP-1@0 "
+}
+
+test "the mode is the size asked for at the nearest rate, else the display's choice" {
+    let modes: Vec<VideoMode> = [
+        VideoMode { w: 1920, h: 1080, mhz: 60000 }, VideoMode { w: 2560, h: 1440, mhz: 59950, preferred: true },
+        VideoMode { w: 1920, h: 1080, mhz: 144000 }, VideoMode { w: 1920, h: 1080, mhz: 119880 },
+    ]
+    assert pick_mode(modes, 0, 0, 0) == 1
+    assert pick_mode(modes, 1920, 1080, 0) == 2
+    assert pick_mode(modes, 1920, 1080, 120000) == 3
+    assert pick_mode(modes, 800, 600, 60000) == 1
+}
+
+test "a mode setting is a size, with or without a rate" {
+    assert parse_mode("2560x1440") == .Some((2560, 1440, 0))
+    assert parse_mode("2560x1440@59.95") == .Some((2560, 1440, 59950))
+    assert parse_mode("2560") is .None
+    assert parse_mode("2560x1440@") is .None
+    assert parse_mode("2560x1440@fast") is .None
+    assert parse_mode("0x1440") is .None
+}
+
+test "display settings are layered one by one" {
+    let system = toml.parse("[display.HDMI-A-1]\norder = 1\nmode = \"1920x1080@60\"\n[display.eDP-1]\noff = true")?
+    let own = toml.parse("[display.HDMI-A-1]\nmode = \"2560x1440\"\nspin = 1\n[display.eDP-1]\noff = 3")?
+    let l = merge([Layer { path: "sys", doc: system }, Layer { path: "own", doc: own }], ALT)
+    assert l.config.displays == [Rule { name: "HDMI-A-1", order: 1, w: 2560, h: 1440 }, Rule { name: "eDP-1" }]
+    assert l.problems.len() == 2
+}
+
+/// A desktop with the displays plugged in.
+fn plugged_in(outputs: Vec<Output>) -> Desktop {
+    let d = Desktop {}
+    d.plug(lay_out(outputs, [], false))
+    d
+}
+
+fn showing(d: Desktop) -> str {
+    let out = ""
+    for s in d.screens { out.push("${s.name}:${s.desk + 1} ") }
+    out
+}
+
+test "each display shows its own workspace and switching to a shown one moves the focus" {
+    let d = plugged_in(pair())
+    assert showing(d) == "eDP-1:1 HDMI-A-1:2 "
+    d.select(1, false)
+    assert d.on == 1 && showing(d) == "eDP-1:1 HDMI-A-1:2 "
+    d.select(2, false)
+    assert d.on == 1 && showing(d) == "eDP-1:1 HDMI-A-1:3 "
+    d.open(7)
+    d.select(0, true)
+    assert d.desks[0].windows == [7] && d.on == 1
+}
+
+test "unplugging keeps windows and focus, and plugging back restores the workspace" {
+    let d = plugged_in(pair())
+    d.open(1)
+    d.select(1, false)
+    d.open(2)
+    d.plug(lay_out([panel_at(1, "eDP-1", 1920, 1080)], [], false))
+    assert showing(d) == "eDP-1:2 " && d.focused() == 2
+    assert d.desks[0].windows == [1] && d.desks[1].windows == [2]
+    d.plug(lay_out(pair(), [], false))
+    assert showing(d) == "eDP-1:1 HDMI-A-1:2 "
+    assert d.on == 1 && d.focused() == 2
+}
+
+test "unplugging a display without focus or with nothing on it leaves the view alone" {
+    let d = plugged_in(pair())
+    d.open(1)
+    d.plug(lay_out([panel_at(1, "eDP-1", 1920, 1080)], [], false))
+    assert showing(d) == "eDP-1:1 " && d.focused() == 1
+    d.plug(lay_out(pair(), [], false))
+    d.select(1, false)
+    d.plug(lay_out([panel_at(1, "eDP-1", 1920, 1080)], [], false))
+    assert showing(d) == "eDP-1:1 "
+}
+
+test "with every display gone the desktop waits for one" {
+    let d = plugged_in(pair())
+    d.select(1, false)
+    d.open(2)
+    d.plug([])
+    assert showing(d) == "eDP-1:1 HDMI-A-1:2 " && d.focused() == 2
+    d.plug(lay_out([panel_at(0, "DP-1", 1280, 720)], [], false))
+    assert showing(d) == "DP-1:2 " && d.focused() == 2
+}
+
+test "there is a workspace for every display, even beyond the settings" {
+    let d = Desktop {}
+    d.configure(Config { workspaces: 1 })
+    d.plug(lay_out(pair(), [], false))
+    assert d.desks.len() == 2 && showing(d) == "eDP-1:1 HDMI-A-1:2 "
+    d.configure(Config { workspaces: 1 })
+    assert d.desks.len() == 2
+}
+
+test "the pointer crosses between displays and stops at the outer edges" {
+    let screens = lay_out(pair(), [], false)
+    assert nearest(screens, 1919, 500) == (0u64, 1919, 500)
+    assert nearest(screens, 1920, 500) == (1u64, 1920, 500)
+    assert nearest(screens, -40, -40) == (0u64, 0, 0)
+    assert nearest(screens, 9000, 700) == (1u64, 4479, 700)
+    // Below the shorter display it slides along its edge, and crosses where the two meet.
+    assert nearest(screens, 100, 1200) == (0u64, 100, 1079)
+    assert nearest(screens, 1910, 1200) == (1u64, 1920, 1200)
+}
+
+test "a monitor names itself in its EDID" {
+    let edid = [0u8; 128]
+    for i in 1..7u64 { edid[i] = 255 }
+    // "DEL", then a name descriptor in the second block.
+    edid[8] = 0x10
+    edid[9] = 0xAC
+    edid[75] = 0xFC
+    let name = "U2720Q\n   "
+    for i in 0..name.len() { edid[77 + i] = name.byte(i) }
+    assert monitor_name(edid) == "DEL U2720Q"
+    assert monitor_name(edid[0..64]) == ""
+    assert monitor_name([0u8; 128]) == ""
+}
+
+test "locking and unlocking repaint every display" {
+    let d = plugged_in(pair())
+    for s in mut d.screens { s.dirty = false }
+    d.show(.Locked)
+    assert d.screens.find_index({ s => !s.dirty }) is .None
+    for s in mut d.screens { s.dirty = false }
+    d.show(.None)
+    assert d.screens.find_index({ s => !s.dirty }) is .None
+}

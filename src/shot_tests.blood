@@ -9,7 +9,7 @@ test "a drag in any direction gives the same area, and a click gives none" {
 }
 
 test "clicking picks the tile under the pointer, elsewhere the screen" {
-    let d = Desktop { w: 1000, h: 600 }
+    let d = Desktop { screens: [Screen { w: 1000, h: 600 }] }
     assert d.frame_at(500, 300) == Rect { x: 0, y: 0, w: 1000, h: 600 }
     d.open(7)
     d.open(8)

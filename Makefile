@@ -1,5 +1,5 @@
 PROTOCOLS := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
-GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration idle-inhibit linux-dmabuf viewporter wlr-layer-shell ext-data-control wlr-data-control,native/generated/$(p).c native/generated/$(p).h)
+GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf viewporter wlr-layer-shell ext-data-control wlr-data-control,native/generated/$(p).c native/generated/$(p).h)
 
 .PHONY: build prepare check smoke
 build: prepare
@@ -11,6 +11,7 @@ native/generated/xwayland-shell.%: XML = $(PROTOCOLS)/staging/xwayland-shell/xwa
 native/generated/xdg-shell.%: XML = $(PROTOCOLS)/stable/xdg-shell/xdg-shell.xml
 native/generated/xdg-decoration.%: XML = $(PROTOCOLS)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
 
+native/generated/xdg-output.%: XML = $(PROTOCOLS)/unstable/xdg-output/xdg-output-unstable-v1.xml
 native/generated/idle-inhibit.%: XML = $(PROTOCOLS)/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml
 
 native/generated/linux-dmabuf.%: XML = $(PROTOCOLS)/stable/linux-dmabuf/linux-dmabuf-v1.xml
@@ -34,7 +35,7 @@ check: prepare
 	blood lint
 
 # Each runs on its own private display, socket and bus, so they run side by side.
-SMOKE := input popup layer bus greeter job sound shot notify settings files xwayland dnd
+SMOKE := input popup layer bus greeter job sound shot notify settings files xwayland dnd displays
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build
 	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)

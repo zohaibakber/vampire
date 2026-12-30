@@ -17,11 +17,16 @@ struct Event {
     key: i32 = 0, code: i32 = 0, x: i32 = 0, y: i32 = 0
     /// SHIFT, CTRL, ALT and SUPER bits.
     mods: i32 = 0
+    /// What the pointer's x and y are: a place on the display in that slot, or one of these.
+    on: i32 = 0
 }
+
+/// A place on the desktop that the displays share, and a movement across it.
+const ON_DESKTOP: i32 = -1
+const MOVED: i32 = -2
 
 extern service Host {
     fn display_scale(win: Window) -> f32 = "SDL_GetWindowDisplayScale"
-    fn physical(win: Window, mut w: i32, mut h: i32) -> bool = "vp_physical"
     fn init(flags: u32) -> bool = "SDL_Init"
     fn quit() = "SDL_Quit"
     fn error() -> std.ffi.CStr = "SDL_GetError"
@@ -43,14 +48,12 @@ extern service Host {
     /// 1 mixes colours by their alpha, 0 overwrites.
     fn blend(r: Renderer, mode: u32) -> bool = "SDL_SetRenderDrawBlendMode"
     fn fill(r: Renderer, rect: BoxF) -> bool = "SDL_RenderFillRect"
-    fn present(r: Renderer) -> bool = "vp_present"
+    fn present(r: Renderer) -> bool = "SDL_RenderPresent"
     fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
     fn has_touch() -> bool = "vp_has_touch"
 
     /// True when Vampire drives the display itself, not a window in another desktop.
     fn standalone() -> bool = "vp_standalone"
-    /// The last frame painted has reached the screen.
-    fn shown() -> bool = "vp_shown"
     /// The lock frame is on screen, so the system may sleep.
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
@@ -146,6 +149,35 @@ fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { 
     c.label(x, y, rgb, "${s[0..fit]}…")
 }
 
+/// What is plugged in, and putting frames on it. See native/output.c.
+extern service Outputs {
+    fn start(win: Window, r: Renderer) -> bool = "out_start"
+    fn stop() = "out_stop"
+    /// Look at what is connected. A display keeps its slot while it stays.
+    fn scan() = "out_scan"
+    /// The test's list of displays was rewritten.
+    fn changed() -> bool = "out_changed"
+    fn lid_closed() -> bool = "out_lid_closed"
+    /// "" for a slot with nothing connected.
+    fn name(slot: i32) -> std.ffi.CStr = "out_name"
+    fn edid(slot: i32, mut to: [u8]) -> u64 = "out_edid"
+    fn physical(slot: i32, mut mm_w: i32, mut mm_h: i32) = "out_physical"
+    fn mode(slot: i32, i: i32, mut w: i32, mut h: i32, mut mhz: i32, mut preferred: bool) -> bool = "out_mode"
+    /// Light it. x and y are only where a test's window goes.
+    fn enable(slot: i32, mode: i32, x: i32, y: i32) -> bool = "out_enable"
+    fn disable(slot: i32) = "out_disable"
+    /// Draw to this display until end.
+    fn begin(slot: i32) -> bool = "out_begin"
+    fn end(slot: i32) -> bool = "out_end"
+    /// It can take another frame.
+    fn ready(slot: i32) -> bool = "out_ready"
+    /// The last frame painted for every display has reached it.
+    fn shown() -> bool = "out_shown"
+    fn cursor(slot: i32, x: i32, y: i32) = "out_cursor"
+    /// The size of the whole desktop, for devices that report a position.
+    fn bounds(w: i32, h: i32) = "out_bounds"
+}
+
 extern service Wayland {
     fn start(r: Renderer) -> Option<std.ffi.CStr> = "vp_start"
     fn stop() = "vp_stop"
@@ -159,18 +191,23 @@ extern service Wayland {
     fn close(id: u64) = "vp_close"
     fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, active: bool) -> Option<std.ffi.CStr> = "vp_draw"
     fn draw_popups() = "vp_draw_popups"
-    fn popup_pointer(x: i32, y: i32) -> bool = "vp_popup_pointer"
+    fn popup_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_popup_pointer"
     fn dismiss_popups() -> bool = "vp_dismiss_popups"
-    fn focus(id: u64) = "vp_focus"
+    /// The focused display and window.
+    fn focus(slot: i32, id: u64) = "vp_focus"
     fn pointer(id: u64, x: i32, y: i32) = "vp_pointer"
     fn button(code: u32, down: bool) = "seat_button"
     fn forget_keys() = "seat_forget"
     fn axis(dx: i32, dy: i32) = "seat_axis"
     fn key(code: u32, down: bool) = "seat_key"
-    fn presented() = "vp_presented"
+    fn presented(slot: i32) = "vp_presented"
+    fn screen(slot: i32, x: i32, y: i32, w: i32, h: i32, mhz: i32, mm_w: i32, mm_h: i32, name: [u8], about: [u8]) = "vp_screen"
+    fn screen_gone(slot: i32) = "vp_screen_gone"
+    /// Nothing on screen takes input any more.
+    fn hide() = "vp_hide"
     fn prepare() = "vp_prepare"
     fn draw_layers(above: bool) = "vp_draw_layers"
-    fn layer_pointer(x: i32, y: i32, above: bool) -> bool = "vp_layer_pointer"
+    fn layer_pointer(slot: i32, x: i32, y: i32, above: bool) -> bool = "vp_layer_pointer"
     fn layer_focused() -> bool = "vp_layer_focused"
     fn exclusive(mut top: i32, mut right: i32, mut bottom: i32, mut left: i32) = "vp_exclusive"
     fn dmabuf() -> bool = "vp_dmabuf"
@@ -185,18 +222,18 @@ extern service Wayland {
     fn drag_has_icon() -> bool = "vp_drag_has_icon"
     fn drag_offer_info(only_pending: bool, mut src: u32, mut dst: u32, mut pref: u32) -> bool = "vp_drag_offer_info"
     fn drag_set_action(action: u32) = "vp_drag_set_action"
-    fn drag_layer(x: i32, y: i32, above: bool) -> bool = "vp_drag_layer"
-    fn drag_popup(x: i32, y: i32) -> bool = "vp_drag_popup"
+    fn drag_layer(screen: i32, x: i32, y: i32, above: bool) -> bool = "vp_drag_layer"
+    fn drag_popup(screen: i32, x: i32, y: i32) -> bool = "vp_drag_popup"
     fn drag_tile(id: u64, x: i32, y: i32) -> bool = "vp_drag_tile"
-    fn drag_none(x: i32, y: i32) = "vp_drag_none"
+    fn drag_none(screen: i32, x: i32, y: i32) = "vp_drag_none"
     fn drag_drop() = "vp_drag_drop"
     fn drag_cancel() = "vp_drag_cancel"
     fn drag_button_up(code: u32) = "vp_drag_button_up"
     fn touch_present(on: bool) = "vp_touch_present"
-    fn touch_layer_down(id: i32, x: i32, y: i32, above: bool) -> bool = "vp_touch_layer_down"
-    fn touch_popup_down(id: i32, x: i32, y: i32) -> bool = "vp_touch_popup_down"
+    fn touch_layer_down(id: i32, screen: i32, x: i32, y: i32, above: bool) -> bool = "vp_touch_layer_down"
+    fn touch_popup_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_popup_down"
     fn touch_tile_down(id: i32, tile_id: u64, x: i32, y: i32) -> bool = "vp_touch_tile_down"
-    fn touch_motion(id: i32, x: i32, y: i32) = "vp_touch_motion"
+    fn touch_motion(id: i32, screen: i32, x: i32, y: i32) = "vp_touch_motion"
     fn touch_up(id: i32) = "vp_touch_up"
     fn touch_cancel() = "vp_touch_cancel"
 }

@@ -60,13 +60,30 @@ Key bindings, the launcher and scripts share one set of commands:
 vampire ctl workspace 2    # from any terminal inside Vampire
 ```
 
+### Displays
+
+Plug a display in and it joins the desktop, to the right of the laptop's own. Each display shows its own workspace. Click a display or choose its workspace to move there. Unplugging one keeps its windows, and plugging it back brings its workspace back.
+
+To change the order, turn a display off or pick a mode, name it as the kernel does (`ls /sys/class/drm`):
+
+```toml
+[display.HDMI-A-1]
+order = 1             # leftmost, and the primary display
+mode = "2560x1440@144"
+
+[display.eDP-1]
+off = true            # ignored while it is the only display
+```
+
 ### Launcher
 
 Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is installed, and its own launcher otherwise. The package adds Vampire's commands to Switchblade. Set `launcher` under `[apps]` to `"builtin"` or to another command to change it.
 
 ## Current limits
 
-- One display. Input methods are unsupported. Nothing can be dragged to or from X11 apps, or out of Files.
+- Input methods are unsupported. Nothing can be dragged to or from X11 apps, or out of Files.
+- Displays share one text size, taken from the primary display. They cannot mirror or overlap, and there is one graphics card.
+- A touchscreen acts on the laptop's own display, or on the primary one.
 - `theme.font_size` scales Vampire's shell and apps, and defaults to the density of the display. Other apps still draw at scale 1.
 - X11 apps need `xorg-xwayland`. Copying to and from them handles plain text up to 8 MiB.
 - Enterprise Wi-Fi (802.1X), hidden networks and VPNs need another tool, such as `nmcli`.

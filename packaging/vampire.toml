@@ -43,6 +43,12 @@ terminal = ""             # empty picks the first one installed
 [screenshot]
 folder = ""               # empty is Screenshots in your pictures folder. "~/" works
 
+# One table for each display to change, named as in /sys/class/drm. See the README.
+# [display.HDMI-A-1]
+# order = 1            # 1 to 8, leftmost first. 1 is the primary display
+# off = false
+# mode = "2560x1440"   # or "2560x1440@144". Empty is what the display prefers
+
 [lock]
 after_minutes = 0         # lock when idle this long. 0 is off. Sleeping always locks.
 

@@ -35,20 +35,21 @@ fn touch_coord(raw: i32, span: i32) -> i32 {
     std.num.min(span - 1, ((clamped * span.to_i64() + TOUCH_SCALE / 2) / TOUCH_SCALE).to_i32())
 }
 
-/// Route drag motion to the topmost Wayland surface under (x, y).
-fn route_drag(d: Desktop, area: Rect, x: i32, y: i32) needs { Wayland } {
+/// Route drag motion to the topmost Wayland surface at a point of a display.
+fn route_drag(d: Desktop, screen: u64, x: i32, y: i32) needs { Wayland } {
+    let slot = d.screens[screen].slot
     if d.overlay != .None {
-        Wayland.drag_none(x, y)
+        Wayland.drag_none(slot, x, y)
         return
     }
-    if Wayland.drag_layer(x, y, true) || Wayland.drag_popup(x, y) { return }
-    if target(d, area, x, y) is .Some(hit) {
+    if Wayland.drag_layer(slot, x, y, true) || Wayland.drag_popup(slot, x, y) { return }
+    if target(d, screen, x, y) is .Some(hit) {
         if hit.id < SYSTEM && Wayland.drag_tile(hit.id, x, y) { return }
-        Wayland.drag_none(x, y)
+        Wayland.drag_none(slot, x, y)
         return
     }
-    if Wayland.drag_layer(x, y, false) { return }
-    Wayland.drag_none(x, y)
+    if Wayland.drag_layer(slot, x, y, false) { return }
+    Wayland.drag_none(slot, x, y)
 }
 
 @derive(Copy, Eq, Show)
@@ -57,6 +58,8 @@ enum TouchRole { Free, Shell, Slider, Client }
 @derive(Copy)
 struct TouchSlot {
     role: TouchRole = .Free
+    /// The display it is on, and where on it.
+    screen: u64 = 0
     x: i32 = 0
     y: i32 = 0
 }
@@ -67,33 +70,40 @@ struct Touch {
 
 fn touch_valid(id: i32) -> bool { id >= 0 && id.to_u64() < MAX_TOUCH }
 
-fn Touch.pos(t: Touch, id: i32) -> (i32, i32) {
-    if !touch_valid(id) { return (0, 0) }
+fn Touch.pos(t: Touch, id: i32) -> (u64, i32, i32) {
+    if !touch_valid(id) { return (0, 0, 0) }
     let slot = t.slots[id.to_u64()]
-    (slot.x, slot.y)
+    (slot.screen, slot.x, slot.y)
+}
+
+fn Touch.move_to(mut t: Touch, id: i32, screen: u64, x: i32, y: i32) {
+    if touch_valid(id) { t.slots[id.to_u64()] = TouchSlot { screen, x, y, ..t.slots[id.to_u64()] } }
 }
 
 fn Touch.clear(mut t: Touch) {
     for i in 0..MAX_TOUCH { t.slots[i] = TouchSlot {} }
 }
 
-/// Decide what a touch down on Vampire's own bars, panels, close buttons or tiles does.
-fn touch_shell_down(mut d: Desktop, area: Rect, x: i32, y: i32) -> (TouchRole, Action) {
+/// Decide what a touch down on the focused display, on Vampire's own bars, panels, close buttons or tiles does.
+fn touch_shell_down(mut d: Desktop, x: i32, y: i32) -> (TouchRole, Action) {
+    let area = d.work()
+    let fullscreen = d.screens[d.on].fullscreen
     if d.overlay != .None {
         let action = overlay_click(d, area, x, y, 272)
         return (if action is .SetVolume { .. } { TouchRole.Slider } else { TouchRole.Shell }, action)
     }
-    if !d.fullscreen && d.cfg.bar && y >= 0 && y < d.px(44) {
+    if !fullscreen && d.cfg.bar && y >= 0 && y < d.px(44) {
         let action = d.bar_click(x, y)
         if action != .Ignore { return (.Shell, action) }
         let desk = click(d, area, x, y)
         if desk is .Select { .. } { return (.Shell, desk) }
     }
-    let action = if d.fullscreen { Action.Ignore } else { click(d, area, x, y) }
+    let action = if fullscreen { Action.Ignore } else { click(d, area, x, y) }
     if action is .Focus { index, close } {
         if close { return (.Shell, action) }
-        d.desks[d.active].focus = index
-        let .Some(hit) = target(d, area, x, y) else { return (.Shell, .Redraw) }
+        let desk = d.active()
+        d.desks[desk].focus = index
+        let .Some(hit) = target(d, d.on, x, y) else { return (.Shell, .Redraw) }
         if hit.id == CALC {
             d.calc.click(hit.rect, x, y)
             return (.Shell, .Redraw)
@@ -101,20 +111,31 @@ fn touch_shell_down(mut d: Desktop, area: Rect, x: i32, y: i32) -> (TouchRole, A
         if hit.id == SYSTEM { return (.Shell, .Redraw) }
         return (.Client, .Redraw)
     }
-    if d.fullscreen && d.focused() != 0 && d.focused() < SYSTEM { return (.Client, .Ignore) }
+    if fullscreen && d.focused() != 0 && d.focused() < SYSTEM { return (.Client, .Ignore) }
     (.Free, action)
 }
 
-fn Touch.down(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
+fn Touch.down(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
     if !touch_valid(id) { return .Ignore }
     let idx = id.to_u64()
-    t.slots[idx] = TouchSlot { role: .Free, x, y }
+    t.slots[idx] = TouchSlot { role: .Free, screen, x, y }
+    if d.overlay == .Shoot && screen != d.on { return .Ignore }
     if d.overlay == .Shoot {
         t.slots[idx].role = .Shell
         return d.framed(BUTTON_DOWN, Event { code: 272, x, y })
     }
+    // Like a click, it moves the focus to its display, and one that leaves an open panel only closes it.
+    if screen != d.on {
+        d.on = screen
+        d.redraw()
+        if d.overlay != .None && !d.overlay.secure() {
+            t.slots[idx].role = .Shell
+            return .Show { overlay: d.resting() }
+        }
+    }
+    let slot = d.screens[screen].slot
     if serve && d.overlay == .None {
-        if Wayland.touch_layer_down(id, x, y, true) || Wayland.touch_popup_down(id, x, y) {
+        if Wayland.touch_layer_down(id, slot, x, y, true) || Wayland.touch_popup_down(id, slot, x, y) {
             t.slots[idx].role = .Client
             return .Redraw
         }
@@ -123,14 +144,14 @@ fn Touch.down(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32,
             return .Redraw
         }
     }
-    let (role, action) = touch_shell_down(mut d, area, x, y)
+    let (role, action) = touch_shell_down(mut d, x, y)
     if role == .Client {
         if serve {
-            let .Some(hit) = target(d, area, x, y) else {
+            let .Some(hit) = target(d, screen, x, y) else {
                 t.slots[idx].role = .Shell
                 return .Redraw
             }
-            Wayland.focus(hit.id)
+            Wayland.focus(slot, hit.id)
             t.slots[idx].role = if Wayland.touch_tile_down(id, hit.id, x, y) { .Client } else { .Shell }
             return .Redraw
         }
@@ -141,7 +162,7 @@ fn Touch.down(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32,
         t.slots[idx].role = role
         return action
     }
-    if serve && d.overlay == .None && Wayland.touch_layer_down(id, x, y, false) {
+    if serve && d.overlay == .None && Wayland.touch_layer_down(id, slot, x, y, false) {
         t.slots[idx].role = .Client
         return .Redraw
     }
@@ -149,25 +170,24 @@ fn Touch.down(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32,
     action
 }
 
-fn Touch.motion(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
+fn Touch.motion(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
     if !touch_valid(id) { return .Ignore }
     let idx = id.to_u64()
-    t.slots[idx].x = x
-    t.slots[idx].y = y
+    t.move_to(id, screen, x, y)
     if d.overlay == .Shoot && t.slots[idx].role == .Shell {
         return d.framed(MOTION, Event { code: 272, x, y })
     }
     match t.slots[idx].role {
-        .Slider if d.overlay == .Sound => .SetVolume { percent: slider_percent(d.sound_slider(panel(d, area)), x) },
+        .Slider if d.overlay == .Sound => .SetVolume { percent: slider_percent(d.sound_slider(panel(d, d.work())), x) },
         .Client if serve => {
-            Wayland.touch_motion(id, x, y)
+            Wayland.touch_motion(id, d.screens[screen].slot, x, y)
             .Ignore
         },
         _ => .Ignore,
     }
 }
 
-fn Touch.up(mut t: Touch, mut d: Desktop, area: Rect, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
+fn Touch.up(mut t: Touch, mut d: Desktop, id: i32, x: i32, y: i32, serve: bool) -> Action needs { Wayland } {
     if !touch_valid(id) { return .Ignore }
     let idx = id.to_u64()
     let role = t.slots[idx].role

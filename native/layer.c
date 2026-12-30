@@ -90,7 +90,7 @@ static void get_layer_surface(Client *c, Resource *manager, uint32_t id, Resourc
     if (!r) { free(l); wl_client_post_no_memory(c); return; }
     l->resource = r;
     l->rule.layer = l->pending.layer = layer;
-    l->owner = compositor->claim(manager, surface, l);
+    l->owner = compositor->claim(manager, surface, output, l);
     if (!l->owner) { wl_resource_destroy(r); free(l); return; }
     wl_resource_set_implementation(r, &surface_impl, l, surface_destroyed);
 }
@@ -164,11 +164,16 @@ void layer_exclude(const LayerRule *r, SDL_Rect *u) {
     }
 }
 
+void layer_close(Layer *l) {
+    if (l->closed) return;
+    l->closed = true;
+    zwlr_layer_surface_v1_send_closed(l->resource);
+}
+
 void layer_configure(Layer *l, struct wl_display *display, int width, int height) {
     if (!l->committed || l->closed) return;
     if (width <= 0 || height <= 0) {
-        l->closed = true;
-        zwlr_layer_surface_v1_send_closed(l->resource);
+        layer_close(l);
         return;
     }
     if (l->configured && l->width == width && l->height == height) return;

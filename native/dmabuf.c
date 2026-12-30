@@ -18,7 +18,7 @@
 typedef struct wl_resource Resource;
 typedef struct wl_client Client;
 
-#define PLANES 4
+#define PLANES DMABUF_PLANES
 #define MAX_PAIRS 1024
 
 struct DmaBuf {
@@ -28,9 +28,7 @@ struct DmaBuf {
 };
 
 typedef struct {
-    int fd[PLANES];
-    uint32_t offset[PLANES], stride[PLANES];
-    uint64_t modifier[PLANES];
+    DmaPlanes planes;
     bool used;
 } Params;
 
@@ -98,7 +96,7 @@ static bool advertised(uint32_t format, uint64_t modifier) {
 }
 
 // Everything here is untrusted; EGL checks what these bounds cannot.
-static bool plausible(const Params *p, int w, int h, uint32_t format, uint32_t flags, int *planes) {
+static bool plausible(const DmaPlanes *p, int w, int h, uint32_t format, uint32_t flags, int *planes) {
     if (flags || w <= 0 || h <= 0 || w > dma.max_size || h > dma.max_size) return false;
     int n = 0;
     while (n < PLANES && p->fd[n] >= 0) n++;
@@ -116,25 +114,39 @@ static bool plausible(const Params *p, int w, int h, uint32_t format, uint32_t f
     return true;
 }
 
-static SDL_Texture *import(const Params *p, int w, int h, uint32_t format, uint32_t flags) {
+// What importing a dmabuf needs, whether or not clients may send any.
+static bool load(SDL_Renderer *renderer) {
+    const char *name = SDL_GetRendererName(renderer);
+    if (!name || (strcmp(name, "opengl") && strcmp(name, "opengles2"))) return false;
+    dma.texture_property = strcmp(name, "opengl") ? SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_NUMBER
+                                                  : SDL_PROP_TEXTURE_OPENGL_TEXTURE_NUMBER;
+    dma.egl = SDL_EGL_GetCurrentDisplay(); // NULL under GLX
+    if (!dma.egl || !SDL_GL_ExtensionSupported("GL_OES_EGL_image")) return false;
+    dma.create_image = (PFNEGLCREATEIMAGEKHRPROC)SDL_EGL_GetProcAddress("eglCreateImageKHR");
+    dma.destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)SDL_EGL_GetProcAddress("eglDestroyImageKHR");
+    dma.image_target = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES");
+    dma.bind_texture = (void *)SDL_GL_GetProcAddress("glBindTexture");
+    dma.get_integer = (void *)SDL_GL_GetProcAddress("glGetIntegerv");
+    dma.get_error = (void *)SDL_GL_GetProcAddress("glGetError");
+    return dma.create_image && dma.destroy_image && dma.image_target && dma.bind_texture &&
+           dma.get_integer && dma.get_error;
+}
+
+SDL_Texture *dmabuf_import(SDL_Renderer *renderer, const DmaPlanes *p, int planes, int w, int h,
+                           uint32_t fourcc, SDL_PixelFormat format, SDL_TextureAccess access) {
     static const EGLint keys[PLANES][5] = {
 #define PLANE(n) {EGL_DMA_BUF_PLANE##n##_FD_EXT, EGL_DMA_BUF_PLANE##n##_OFFSET_EXT, \
         EGL_DMA_BUF_PLANE##n##_PITCH_EXT, EGL_DMA_BUF_PLANE##n##_MODIFIER_LO_EXT,  \
         EGL_DMA_BUF_PLANE##n##_MODIFIER_HI_EXT}
         PLANE(0), PLANE(1), PLANE(2), PLANE(3),
     };
-    int planes;
-    if (!plausible(p, w, h, format, flags, &planes)) return NULL;
-    bool alpha = false;
-    for (size_t i = 0; i < SDL_arraysize(formats); i++)
-        if (formats[i].fourcc == format) alpha = formats[i].alpha;
-
+    if (!load(renderer)) return NULL;
     EGLint attribs[7 + PLANES * 10];
     int n = 0;
 #define PUT(k, v) (attribs[n++] = (k), attribs[n++] = (EGLint)(v))
     PUT(EGL_WIDTH, w);
     PUT(EGL_HEIGHT, h);
-    PUT(EGL_LINUX_DRM_FOURCC_EXT, format);
+    PUT(EGL_LINUX_DRM_FOURCC_EXT, fourcc);
     for (int i = 0; i < planes; i++) {
         PUT(keys[i][0], p->fd[i]);
         PUT(keys[i][1], p->offset[i]);
@@ -148,12 +160,10 @@ static SDL_Texture *import(const Params *p, int w, int h, uint32_t format, uint3
     EGLImageKHR image = dma.create_image(dma.egl, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attribs);
     if (image == EGL_NO_IMAGE_KHR) return NULL;
 
-    // Sampled texels are already RGBA, so ABGR8888 keeps SDL from swizzling them.
-    SDL_Texture *t = SDL_CreateTexture(dma.renderer, alpha ? SDL_PIXELFORMAT_ABGR8888 : SDL_PIXELFORMAT_XBGR8888,
-                                       SDL_TEXTUREACCESS_STATIC, w, h);
+    SDL_Texture *t = SDL_CreateTexture(renderer, format, access, w, h);
     GLuint name = t ? (GLuint)SDL_GetNumberProperty(SDL_GetTextureProperties(t), dma.texture_property, 0) : 0;
     bool ok = false;
-    if (name && SDL_FlushRenderer(dma.renderer)) {
+    if (name && SDL_FlushRenderer(renderer)) {
         GLint bound = 0;
         dma.get_integer(GL_TEXTURE_BINDING_2D, &bound);
         while (dma.get_error() != GL_NO_ERROR) {}
@@ -167,11 +177,25 @@ static SDL_Texture *import(const Params *p, int w, int h, uint32_t format, uint3
         if (t) SDL_DestroyTexture(t);
         return NULL;
     }
-    SDL_SetTextureBlendMode(t, alpha ? SDL_BLENDMODE_BLEND_PREMULTIPLIED : SDL_BLENDMODE_NONE);
     return t;
 }
 
-static void close_planes(Params *p) {
+// A client's buffer, to sample from.
+static SDL_Texture *import(const DmaPlanes *p, int w, int h, uint32_t format, uint32_t flags) {
+    int planes;
+    if (!plausible(p, w, h, format, flags, &planes)) return NULL;
+    bool alpha = false;
+    for (size_t i = 0; i < SDL_arraysize(formats); i++)
+        if (formats[i].fourcc == format) alpha = formats[i].alpha;
+    // Sampled texels are already RGBA, so ABGR8888 keeps SDL from swizzling them.
+    SDL_Texture *t = dmabuf_import(dma.renderer, p, planes, w, h, format,
+                                   alpha ? SDL_PIXELFORMAT_ABGR8888 : SDL_PIXELFORMAT_XBGR8888,
+                                   SDL_TEXTUREACCESS_STATIC);
+    if (t) SDL_SetTextureBlendMode(t, alpha ? SDL_BLENDMODE_BLEND_PREMULTIPLIED : SDL_BLENDMODE_NONE);
+    return t;
+}
+
+static void close_planes(DmaPlanes *p) {
     for (int i = 0; i < PLANES; i++) {
         if (p->fd[i] >= 0) close(p->fd[i]);
         p->fd[i] = -1;
@@ -180,7 +204,7 @@ static void close_planes(Params *p) {
 
 static void params_destroyed(Resource *r) {
     Params *p = wl_resource_get_user_data(r);
-    close_planes(p);
+    close_planes(&p->planes);
     free(p);
 }
 
@@ -191,13 +215,13 @@ static void params_add(Client *c, Resource *r, int32_t fd, uint32_t plane, uint3
         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED, "params already used");
     else if (plane >= PLANES)
         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_IDX, "bad plane index");
-    else if (p->fd[plane] >= 0)
+    else if (p->planes.fd[plane] >= 0)
         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_SET, "plane already set");
     else {
-        p->fd[plane] = fd;
-        p->offset[plane] = offset;
-        p->stride[plane] = stride;
-        p->modifier[plane] = (uint64_t)hi << 32 | lo;
+        p->planes.fd[plane] = fd;
+        p->planes.offset[plane] = offset;
+        p->planes.stride[plane] = stride;
+        p->planes.modifier[plane] = (uint64_t)hi << 32 | lo;
         return;
     }
     close(fd);
@@ -212,12 +236,12 @@ static void make_buffer(Client *c, Resource *r, uint32_t id, int32_t w, int32_t 
         return;
     }
     p->used = true;
-    if (p->fd[0] < 0) {
+    if (p->planes.fd[0] < 0) {
         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, "no plane 0");
         return;
     }
-    SDL_Texture *t = import(p, w, h, format, flags);
-    close_planes(p);
+    SDL_Texture *t = import(&p->planes, w, h, format, flags);
+    close_planes(&p->planes);
     if (!t && !id) { zwp_linux_buffer_params_v1_send_failed(r); return; }
     DmaBuf *b = calloc(1, sizeof *b);
     Resource *buffer = b ? wl_resource_create(c, &wl_buffer_interface, 1, id) : NULL;
@@ -252,7 +276,7 @@ static void create_params(Client *c, Resource *manager, uint32_t id) {
     Resource *r = p ? wl_resource_create(c, &zwp_linux_buffer_params_v1_interface,
                                          wl_resource_get_version(manager), id) : NULL;
     if (!r) { free(p); wl_client_post_no_memory(c); return; }
-    for (int i = 0; i < PLANES; i++) p->fd[i] = -1;
+    for (int i = 0; i < PLANES; i++) p->planes.fd[i] = -1;
     wl_resource_set_implementation(r, &params_impl, p, params_destroyed);
 }
 
@@ -369,25 +393,11 @@ static bool software(void) {
 }
 
 static bool probe(void) {
-    const char *name = SDL_GetRendererName(dma.renderer);
-    if (!name || (strcmp(name, "opengl") && strcmp(name, "opengles2"))) return false;
-    dma.texture_property = strcmp(name, "opengl") ? SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_NUMBER
-                                                  : SDL_PROP_TEXTURE_OPENGL_TEXTURE_NUMBER;
-    dma.egl = SDL_EGL_GetCurrentDisplay(); // NULL under GLX
-    if (!dma.egl) return false;
+    if (!load(dma.renderer)) return false;
     const char *(EGLAPIENTRY *query_string)(EGLDisplay, EGLint) =
         (void *)SDL_EGL_GetProcAddress("eglQueryString");
     const char *extensions = query_string ? query_string(dma.egl, EGL_EXTENSIONS) : NULL;
-    if (!has(extensions, "EGL_EXT_image_dma_buf_import_modifiers") || software() ||
-        !SDL_GL_ExtensionSupported("GL_OES_EGL_image")) return false;
-    dma.create_image = (PFNEGLCREATEIMAGEKHRPROC)SDL_EGL_GetProcAddress("eglCreateImageKHR");
-    dma.destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)SDL_EGL_GetProcAddress("eglDestroyImageKHR");
-    dma.image_target = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES");
-    dma.bind_texture = (void *)SDL_GL_GetProcAddress("glBindTexture");
-    dma.get_integer = (void *)SDL_GL_GetProcAddress("glGetIntegerv");
-    dma.get_error = (void *)SDL_GL_GetProcAddress("glGetError");
-    if (!dma.create_image || !dma.destroy_image || !dma.image_target || !dma.bind_texture ||
-        !dma.get_integer || !dma.get_error) return false;
+    if (!has(extensions, "EGL_EXT_image_dma_buf_import_modifiers") || software()) return false;
     dma.max_size = SDL_GetNumberProperty(SDL_GetRendererProperties(dma.renderer),
                                          SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 4096);
     query_pairs();

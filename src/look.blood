@@ -8,8 +8,8 @@ struct Look {
     family: str = ""
     size: i32 = 0
     wallpaper: str = ""
-    /// The window size the built-in wallpaper was drawn for.
-    wide: i32 = 0, high: i32 = 0
+    /// The built-in wallpaper, drawn once for each display size.
+    sheets: Vec<(i32, i32, Texture)> = []
 }
 
 /// Fonts and pictures that the configuration names. Keeps the old ones when new ones fail.
@@ -35,20 +35,34 @@ fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host } {
         next = Host.texture(s.canvas.r, picture)
         if next is .None { return false }
     }
-    if s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
+    s.trim([])
+    if s.wallpaper != "night" && s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
     s.canvas.wallpaper = next
     s.wallpaper = cfg.wallpaper.clone()
-    s.wide = 0
     true
 }
 
-/// Fit the built-in wallpaper to the window.
+/// Fit the built-in wallpaper to the display about to be painted.
 fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
-    if s.wallpaper != "night" || (s.wide == w && s.high == h) { return }
-    s.wide = w
-    s.high = h
-    if s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
+    if s.wallpaper != "night" { return }
+    for sheet in s.sheets {
+        if sheet.0 == w && sheet.1 == h {
+            s.canvas.wallpaper = .Some(sheet.2)
+            return
+        }
+    }
     s.canvas.wallpaper = s.canvas.night_sheet(w, h)
+    if s.canvas.wallpaper is .Some(t) { s.sheets.push((w, h, t)) }
+}
+
+/// Free the wallpapers drawn for sizes that no display has any more.
+fn Look.trim(mut s: Look, screens: [Screen]) needs { Host } {
+    let kept: Vec<(i32, i32, Texture)> = []
+    for sheet in s.sheets {
+        if screens.find_index({ x => x.w == sheet.0 && x.h == sheet.1 }) is .Some(_) { kept.push((sheet.0, sheet.1, sheet.2)) }
+        else { Host.free_texture(sheet.2) }
+    }
+    s.sheets = kept
 }
 
 fn density_size(scale: f32) -> i32 {
@@ -65,12 +79,7 @@ fn physical_size(w: i32, h: i32, mm_w: i32, mm_h: i32) -> i32 {
     density_size(x * 25.4 / 96.0)
 }
 
-fn default_size(win: Window, r: Renderer, direct: bool) -> i32 needs { Host } {
+fn default_size(win: Window, primary: Screen, direct: bool) -> i32 needs { Host } {
     if !direct { return density_size(Host.display_scale(win)) }
-    let w = 0i32
-    let h = 0i32
-    let mm_w = 0i32
-    let mm_h = 0i32
-    if !Host.physical(win, mut mm_w, mut mm_h) || !Host.size(r, mut w, mut h) { return 14 }
-    physical_size(w, h, mm_w, mm_h)
+    physical_size(primary.w, primary.h, primary.mm_w, primary.mm_h)
 }

@@ -32,19 +32,19 @@ fn Framing.area(f: Framing) -> Option<Rect> {
 
 /// The whole tile under a point, title bar included, or the screen when there is none.
 fn Desktop.frame_at(d: Desktop, x: i32, y: i32) -> Rect {
-    let ws = d.desks[d.active]
-    let area = d.area(d.w, d.h)
-    let screen = Rect { x: 0, y: 0, w: d.w, h: d.h }
+    let ws = d.desks[d.active()]
+    let area = d.work()
+    let screen = Rect { x: 0, y: 0, w: d.width(), h: d.height() }
     let .Some(i) = ws.hit(area, x, y) else { return screen }
     let .Some(r) = ws.bounds(area, i) else { return screen }
     inset(r, d.cfg.gap)
 }
 
 fn Desktop.focused_frame(d: Desktop) -> Rect {
-    let ws = d.desks[d.active]
-    let screen = Rect { x: 0, y: 0, w: d.w, h: d.h }
+    let ws = d.desks[d.active()]
+    let screen = Rect { x: 0, y: 0, w: d.width(), h: d.height() }
     if ws.windows.is_empty() { return screen }
-    let .Some(r) = ws.bounds(d.area(d.w, d.h), ws.focus) else { return screen }
+    let .Some(r) = ws.bounds(d.work(), ws.focus) else { return screen }
     inset(r, d.cfg.gap)
 }
 
@@ -88,7 +88,7 @@ fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std
         return
     }
     match shot {
-        .Screen => d.keep(Rect { x: 0, y: 0, w: d.w, h: d.h }),
+        .Screen => d.keep(Rect { x: 0, y: 0, w: d.width(), h: d.height() }),
         .Window => d.keep(d.focused_frame()),
         .Area => {
             d.framing = Framing { x: -1, y: -1 }
@@ -105,8 +105,8 @@ fn Desktop.keep(mut d: Desktop, area: Rect) needs { Shots, std.sys.Fs, std.sys.E
 
 /// The mouse while framing: a drag keeps its area, a click the window under it.
 fn Desktop.framed(mut d: Desktop, kind: i32, e: Event) -> Action {
-    d.framing.x = std.num.clamp(e.x, 0, d.w)
-    d.framing.y = std.num.clamp(e.y, 0, d.h)
+    d.framing.x = std.num.clamp(e.x, 0, d.width())
+    d.framing.y = std.num.clamp(e.y, 0, d.height())
     if kind == BUTTON_DOWN {
         if e.code != 272 { return .Show { overlay: .None } }
         d.framing.from = .Some((d.framing.x, d.framing.y))

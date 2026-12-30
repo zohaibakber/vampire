@@ -56,9 +56,10 @@ fn shortcut(key: i32, shift: bool) -> Action {
 
 fn click(d: Desktop, area: Rect, x: i32, y: i32) -> Action {
     for desk in 0..if d.cfg.bar { d.desks.len() } else { 0 } {
-        if d.desk_button(desk, if d.w > 0 { d.w } else { area.w }).contains(x, y) { return .Select { desk, send: false } }
+        let wide = if d.width() > 0 { d.width() } else { area.w }
+        if d.desk_button(desk, wide).contains(x, y) { return .Select { desk, send: false } }
     }
-    let ws = d.desks[d.active]
+    let ws = d.desks[d.active()]
     let .Some(index) = ws.hit(area, x, y) else { return .Ignore }
     let .Some(b) = ws.bounds(area, index) else { return .Ignore }
     if !inset(b, d.cfg.gap).contains(x, y) { return .Ignore }
@@ -186,21 +187,26 @@ fn overlay_key(mut d: Desktop, key: i32, typed: str) -> Action {
 }
 
 @derive(Copy, Eq, Show)
-struct Target { id: u64, rect: Rect }
+struct Target { id: u64, rect: Rect, screen: u64 }
 
-fn target(d: Desktop, area: Rect, x: i32, y: i32) -> Option<Target> {
+/// The window at a point of a display.
+fn target(d: Desktop, screen: u64, x: i32, y: i32) -> Option<Target> {
     if d.overlay != .None { return .None }
-    let ws = d.desks[d.active]
-    if d.fullscreen { return .Some(Target { id: d.focused(), rect: Rect { x: 0, y: 0, w: d.w, h: d.h } }) }
+    let s = d.screens[screen]
+    let ws = d.desks[s.desk]
+    if s.fullscreen { return .Some(Target { id: ws.focused() ?? 0, rect: Rect { x: 0, y: 0, w: s.w, h: s.h }, screen }) }
+    let area = d.area(s)
     let .Some(i) = ws.hit(area, x, y) else { return .None }
     let .Some(tile_rect) = ws.bounds(area, i) else { return .None }
     let rect = d.content(tile_rect)
     if !rect.contains(x, y) { return .None }
-    .Some(Target { id: ws.windows[i], rect })
+    .Some(Target { id: ws.windows[i], rect, screen })
 }
 
 @derive(Copy)
 struct Pointer {
+    /// The display it acts on, and where on it.
+    screen: u64 = 0
     x: i32 = -1, y: i32 = -1
     grab: Option<Target> = .None
     buttons: u32 = 0
@@ -208,15 +214,16 @@ struct Pointer {
     sliding: bool = false
 }
 
-fn Pointer.route(p: Pointer, d: Desktop, area: Rect) needs { Wayland } {
+fn Pointer.route(p: Pointer, d: Desktop) needs { Wayland } {
     if d.overlay != .None {
         Wayland.pointer(0, 0, 0)
         return
     }
     let free = p.grab is .None
-    if free && (Wayland.layer_pointer(p.x, p.y, true) || Wayland.popup_pointer(p.x, p.y)) { return }
-    let hit = if p.grab is .Some(_) { p.grab } else { target(d, area, p.x, p.y) }
-    if free && hit is .None && Wayland.layer_pointer(p.x, p.y, false) { return }
+    let slot = d.screens[p.screen].slot
+    if free && (Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y)) { return }
+    let hit = if p.grab is .Some(_) { p.grab } else { target(d, p.screen, p.x, p.y) }
+    if free && hit is .None && Wayland.layer_pointer(slot, p.x, p.y, false) { return }
     if hit is .Some(t) {
         Wayland.pointer(t.id, p.x - t.rect.x, p.y - t.rect.y)
     } else {
@@ -224,12 +231,19 @@ fn Pointer.route(p: Pointer, d: Desktop, area: Rect) needs { Wayland } {
     }
 }
 
-/// Buttons and movement. A held button keeps the client it went down on.
+/// Buttons and movement, with x and y on the pointer's display. A held button keeps the client it
+/// went down on.
 fn Pointer.event(mut p: Pointer, mut d: Desktop, kind: i32, e: Event, serve: bool) -> Action needs { Wayland } {
     p.x = e.x
     p.y = e.y
     if d.overlay == .Shoot { return d.framed(kind, e) }
-    let area = d.area(d.w, d.h)
+    // A click moves the focus to its display. One that leaves an open panel behind only closes it.
+    if kind == BUTTON_DOWN && p.screen != d.on && p.grab is .None {
+        d.on = p.screen
+        d.redraw()
+        if d.overlay != .None && !d.overlay.secure() { return .Show { overlay: d.resting() } }
+    }
+    let area = d.work()
     let code = e.code.to_u32()
     if kind == BUTTON_DOWN { return p.press(mut d, area, code, serve) }
     if p.sliding && d.overlay == .Sound {
@@ -242,7 +256,7 @@ fn Pointer.event(mut p: Pointer, mut d: Desktop, kind: i32, e: Event, serve: boo
         p.buttons &= ~(1u32 << (code - 272))
         if p.buttons == 0 { p.grab = .None }
     }
-    p.route(d, area)
+    p.route(d)
     .Ignore
 }
 
@@ -260,7 +274,7 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
     match d.overlay {
         .Asleep => .Show { overlay: .Locked },
         .Locked => if d.standalone { .Ignore } else { .Show { overlay: .None } },
-        .Greet => if d.power_button(d.w).contains(x, y) { .Show { overlay: .Power } } else { .Ignore },
+        .Greet => if d.power_button(d.width()).contains(x, y) { .Show { overlay: .Power } } else { .Ignore },
         .Ask { act } => {
             let p = panel(d, area)
             for i in 0..2u64 {
@@ -292,8 +306,8 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
 fn Desktop.bar_click(d: Desktop, x: i32, y: i32) -> Action {
     // The button reaches into the corner of the screen, where it is easiest to hit.
     if x >= 0 && x < d.apps_button().x + d.apps_button().w + d.px(4) { return .Show { overlay: .Apps } }
-    if d.power_button(d.w).contains(x, y) { return .Show { overlay: .Power } }
-    for item in d.bar.items {
+    if d.power_button(d.width()).contains(x, y) { return .Show { overlay: .Power } }
+    for item in d.screens[d.on].items {
         if item.panel != .None && item.at.contains(x, y) { return .Show { overlay: item.panel } }
     }
     .Ignore
@@ -306,26 +320,30 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
         return action
     }
     if serve && p.grab is .None {
-        if Wayland.layer_pointer(p.x, p.y, true) || Wayland.popup_pointer(p.x, p.y) {
+        let slot = d.screens[p.screen].slot
+        if Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y) {
             p.buttons |= 1u32 << (code - 272)
             Wayland.button(code, true)
             return .Redraw
         }
         if Wayland.dismiss_popups() { return .Redraw }
     }
-    if serve && !d.fullscreen && d.cfg.bar && p.y >= 0 && p.y < d.px(44) {
+    let fullscreen = d.screens[d.on].fullscreen
+    if serve && !fullscreen && d.cfg.bar && p.y >= 0 && p.y < d.px(44) {
         let action = d.bar_click(p.x, p.y)
         if action != .Ignore { return action }
     }
-    let action = if d.fullscreen { Action.Ignore } else { click(d, area, p.x, p.y) }
+    let action = if fullscreen { Action.Ignore } else { click(d, area, p.x, p.y) }
     if !serve { return action }
     if p.grab is .None {
         if action is .Focus { index, close } {
             if close { return if code == 272 { action } else { .Ignore } }
-            d.desks[d.active].focus = index
+            let desk = d.active()
+            d.desks[desk].focus = index
         }
-        let .Some(t) = target(d, area, p.x, p.y) else {
-            if !(action is .Ignore) || !Wayland.layer_pointer(p.x, p.y, false) { return action }
+        let .Some(t) = target(d, d.on, p.x, p.y) else {
+            let slot = d.screens[d.on].slot
+            if !(action is .Ignore) || !Wayland.layer_pointer(slot, p.x, p.y, false) { return action }
             p.buttons |= 1u32 << (code - 272)
             Wayland.button(code, true)
             return .Redraw
@@ -336,8 +354,8 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
         }
         if t.id == SYSTEM { return .Redraw }
         p.grab = .Some(t)
-        Wayland.focus(t.id)
-        p.route(d, area)
+        Wayland.focus(d.screens[d.on].slot, t.id)
+        p.route(d)
     }
     p.buttons |= 1u32 << (code - 272)
     Wayland.button(code, true)

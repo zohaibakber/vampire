@@ -14,9 +14,8 @@ fn Desktop.desk_button(d: Desktop, i: u64, w: i32) -> Rect {
     Rect { x, y: d.px(7), w: if visible { d.px(36) } else { 0 }, h: d.px(30) }
 }
 
+/// The top bar's texts and their widths, measured once for every display.
 struct Bar {
-    items: Vec<BarItem> = []
-    screen: i32 = 0
     desks: u64 = 0
     labels: [str; 5] = ["", "", "", "", ""]
     widths: [i32; 5] = [0, 0, 0, 0, 0]
@@ -29,13 +28,13 @@ fn Desktop.bar_end(d: Desktop, w: i32) -> i32 {
 }
 
 /// The fifth measurement reserves the clock, which is drawn right aligned.
-fn Desktop.measure_bar(mut d: Desktop, c: Canvas) needs { Host } {
+fn Desktop.measure_bar(mut d: Desktop, c: Canvas, at: u64) needs { Host } {
     let changed = d.bar.size != c.size || d.bar.family != d.cfg.font
     if changed {
         d.bar.family = d.cfg.font.clone()
         d.bar.size = c.size
     }
-    let pack = changed || d.bar.screen != d.w || d.bar.desks != d.desks.len()
+    let pack = changed || d.bar.desks != d.desks.len()
     let g = d.gauges
     let labels = [g.network.clone(), d.sound_label(), g.battery.clone(), g.bluetooth.clone(), time_text(d.minutes, d.cfg.clock_24h)]
     for i in 0..labels.len {
@@ -46,9 +45,13 @@ fn Desktop.measure_bar(mut d: Desktop, c: Canvas) needs { Host } {
         }
     }
     if pack {
-        d.bar.screen = d.w
         d.bar.desks = d.desks.len()
-        d.bar.items = d.bar_items(d.w)
+        for s in mut d.screens { s.packed = -1 }
+    }
+    let wide = d.screens[at].w
+    if d.screens[at].packed != wide {
+        d.screens[at].items = d.bar_items(wide)
+        d.screens[at].packed = wide
     }
 }
 
@@ -98,29 +101,35 @@ fn Desktop.hint(d: Desktop) -> str {
     hint
 }
 
-priv fn top_bar(c: Canvas, d: Desktop, w: i32) needs { Host } {
+/// here: this is the focused display, where panels open.
+priv fn top_bar(c: Canvas, d: Desktop, at: u64, here: bool) needs { Host } {
     let t = c.t
+    let w = d.screens[at].w
     c.fill(0, 0, w, c.px(44), t.background)
-    if d.overlay == .Apps { c.box(d.apps_button(), t.tint(46)) }
+    if here && d.overlay == .Apps { c.box(d.apps_button(), t.tint(46)) }
     c.label(c.px(18), c.px(12), t.accent, "V A M P I R E")
     for i in 0..d.desks.len() {
         let button = d.desk_button(i, w)
         if button.w == 0 { break }
         let x = button.x
-        if d.active == i {
+        let showing = d.screens[at].desk == i
+        if showing {
             c.fill(x, button.y, button.w, button.h, t.tint(60))
             c.fill(x, button.y + button.h - c.px(2), button.w, c.px(2), t.accent)
+        } else if d.shown(i) is .Some(_) {
+            // On another display.
+            c.fill(x, button.y + button.h - c.px(2), button.w, c.px(2), t.line)
         }
-        c.label(x + c.px(14), c.px(12), if d.active == i { t.text } else { t.muted }, "${i + 1}")
+        c.label(x + c.px(14), c.px(12), if showing { t.text } else { t.muted }, "${i + 1}")
         if !d.desks[i].windows.is_empty() { c.fill(x + c.px(27), c.px(14), c.px(3), c.px(3), t.accent) }
     }
     let power = d.power_button(w)
-    if d.overlay == .Power { c.box(power, t.tint(46)) }
+    if here && d.overlay == .Power { c.box(power, t.tint(46)) }
     c.label(power.x + c.px(8), c.px(12), t.accent, "⏻")
     c.label(power.x - c.px(10) - d.bar.widths[4], c.px(12), t.text, d.bar.labels[4])
-    for item in d.bar.items {
+    for item in d.screens[at].items {
         let b = item.at
-        let open = item.panel != .None && d.overlay == item.panel
+        let open = here && item.panel != .None && d.overlay == item.panel
         if open { c.box(b, t.tint(46)) }
         let ink = if open { t.text } else { t.muted }
         if item.text.is_empty() { bell(c, b, if d.gauges.quiet { t.line } else { ink }, d.gauges.unread) }
@@ -136,39 +145,44 @@ priv fn bell(c: Canvas, b: Rect, ink: u32, unread: bool) needs { Host } {
     if unread { c.fill(b.x + b.w - c.px(9), b.y + c.px(6), c.px(5), c.px(5), c.t.accent) }
 }
 
-fn paint(c: Canvas, d: Desktop, w: i32, h: i32, serve: bool) needs { Host, Wayland, Shots } {
+/// Paint one display's frame. Panels, notices and the password box go on the focused one.
+fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Shots } {
     let t = c.t
-    if d.overlay == .Shoot {
+    let w = d.screens[at].w
+    let h = d.screens[at].h
+    let here = at == d.on
+    if d.overlay == .Shoot && here {
         d.paint_framing(c, w, h)
         return
     }
     if d.overlay.secure() || d.greeter {
-        cover(c, d, w, h)
+        cover(c, d, w, h, here)
+        if !here { return }
         match d.overlay {
-            .Power => power_menu(c, d, d.area(w, h)),
-            .Ask { act } => confirm(c, d, d.area(w, h), act),
+            .Power => power_menu(c, d, d.work()),
+            .Ask { act } => confirm(c, d, d.work(), act),
             _ => {},
         }
         if d.overlay == .Locked && d.gauges.osd.kind != .None { paint_osd(c, d.gauges.osd, w, h) }
         return
     }
-    if serve && d.fullscreen {
-        let _ = Wayland.draw(d.focused(), 0, 0, w, h, true)
+    let ws = d.desks[d.screens[at].desk]
+    if serve && d.screens[at].fullscreen {
+        let _ = Wayland.draw(ws.focused() ?? 0, 0, 0, w, h, here)
         Wayland.draw_popups()
         Wayland.draw_drag_icon()
         return
     }
-    let ws = d.desks[d.active]
-    let area = d.area(w, h)
+    let area = d.area(d.screens[at])
     c.fill(0, 0, w, h, t.background)
     if serve && ws.windows.is_empty() { c.backdrop(w, h) }
     if serve { Wayland.draw_layers(false) }
-    let expanded = d.overlay != .None && panel(d, area).h > area.h
-    if d.cfg.bar && !expanded { top_bar(c, d, w) }
+    let expanded = here && d.overlay != .None && panel(d, area).h > area.h
+    if d.cfg.bar && !expanded { top_bar(c, d, at, here) }
     for i in 0..ws.windows.len() {
         let .Some(r) = ws.bounds(area, i) else { continue }
         let id = ws.windows[i]
-        let active = ws.focus == i
+        let active = here && ws.focus == i
         let edge = inset(r, d.cfg.gap)
         let body = d.content(r)
         let bar = inset(edge, 1)
@@ -192,14 +206,19 @@ fn paint(c: Canvas, d: Desktop, w: i32, h: i32, serve: bool) needs { Host, Wayla
         }
         c.label_in(bar.x + c.px(13), bar.y + c.px(6), bar.w - c.px(48), t.text, caption)
     }
-    if !expanded && (d.show_hints(h) || !d.notice.is_empty()) {
+    let noted = here && !d.notice.is_empty()
+    if !expanded && (d.show_hints(h) || noted) {
         c.fill(0, h - c.px(36), w, c.px(36), t.background)
-        if !d.notice.is_empty() { c.label_in(c.px(18), h - c.px(29), w - c.px(36), t.accent, d.notice) }
+        if noted { c.label_in(c.px(18), h - c.px(29), w - c.px(36), t.accent, d.notice) }
         else if serve { c.label_in(c.px(18), h - c.px(29), w - c.px(36), t.muted, d.hints) }
         else { c.label_in(c.px(18), h - c.px(29), w - c.px(36), t.muted, "N  New      Tab  Focus      X  Close      1-4  Switch      Shift+1-4  Move      Esc  Exit") }
     }
-    if serve && d.overlay == .None { Wayland.draw_popups() }
+    if serve && (d.overlay == .None || !here) { Wayland.draw_popups() }
     if serve { Wayland.draw_layers(true) }
+    if !here {
+        if serve { Wayland.draw_drag_icon() }
+        return
+    }
     match d.overlay {
         .Apps => launcher(c, d, area),
         .Power => power_menu(c, d, area),
@@ -245,7 +264,8 @@ fn panel(d: Desktop, area: Rect) -> Rect {
     let wanted = if d.prompt is .Some(_) { d.px(190) } else if d.overlay is .Ask { .. } { d.px(150) }
         else { d.header() + (rows.to_i32() + 1) * d.px(40) }
     // Short displays can use the space over the bars.
-    let room = if wanted > area.h && d.h > area.h { Rect { y: 0, h: d.h, ..area } } else { area }
+    let tall = d.height()
+    let room = if wanted > area.h && tall > area.h { Rect { y: 0, h: tall, ..area } } else { area }
     let h = std.num.min(wanted, room.h)
     let p = Rect { x: area.x + (area.w - w) / 2, y: room.y + (room.h - h) / 2, w, h }
     if wanted <= h || d.prompt is .Some(_) || d.overlay is .Ask { .. } { return p }
@@ -431,7 +451,7 @@ priv fn text_box(c: Canvas, b: Rect, text: str, secret: bool, active: bool) need
 }
 
 /// The lock and login screens. Replaces the whole frame, so no window can show through.
-priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32) needs { Host } {
+priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } {
     let t = c.t
     if d.overlay == .Asleep {
         c.fill(0, 0, w, h, 0x000000)
@@ -456,7 +476,7 @@ priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32) needs { Host } {
         }
         return
     }
-    if !d.overlay.secure() { return } // the power menu takes the login box's place
+    if !here || !d.overlay.secure() { return } // the power menu takes the login box's place
     let l = d.login
     let wide = std.num.min(c.px(360), w - c.px(40))
     let box = Rect { x: (w - wide) / 2, y: if compact { std.num.max(c.px(84), h / 2 - c.px(20)) } else { h / 2 - c.px(30) }, w: wide, h: c.px(44) }

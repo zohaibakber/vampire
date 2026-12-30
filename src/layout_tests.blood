@@ -54,7 +54,7 @@ test "sending a window keeps the source active and desks remember focus" {
     d.open(20)
     d.desks[0].cycle()
     d.select(1, true)
-    assert d.active == 0
+    assert d.active() == 0
     assert d.desks[0].focused() == .Some(20)
     d.select(1, false)
     assert d.desks[1].focused() == .Some(10)
@@ -75,7 +75,7 @@ test "clicks in the gaps never close a window" {
     let d = Desktop {}
     d.open(1)
     d.open(2)
-    let area = d.area(1040, 660)
+    let area = d.area(Screen { w: 1040, h: 660 })
     assert click(d, area, 7, 60) == .Ignore
     assert click(d, area, 520, 60) == .Ignore
     assert click(d, area, 490, 60) == .Focus { index: 0, close: true }
@@ -85,7 +85,7 @@ test "clicks in the gaps never close a window" {
 
 test "short outputs keep the focused window reachable" {
     let ws = Workspace { windows: [1, 2, 3, 4], focus: 2 }
-    let area = Desktop {}.area(720, 240)
+    let area = Desktop {}.area(Screen { w: 720, h: 240 })
     assert ws.bounds(area, 0) == .None
     assert ws.bounds(area, 2) == .Some(area)
     assert ws.hit(area, 21, 80) == .Some(2)
@@ -101,7 +101,7 @@ test "focus always refers to a live window after a sequence of actions" (seed: u
             0 => d.open(id),
             1 => d.select(desk, false),
             2 => d.select(desk, true),
-            3 => d.desks[d.active].cycle(),
+            3 => d.desks[d.active()].cycle(),
             _ => if d.desks[desk].focused() is .Some(victim) { d.close(victim) },
         }
         for ws in d.desks {

@@ -1,12 +1,11 @@
 #include <SDL3/SDL.h>
-#include <drm/drm.h>
-#include <sys/ioctl.h>
 #include <linux/input-event-codes.h>
 #include <time.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <poll.h>
 #include <sys/wait.h>
+#include "output.h"
 #include "session.h"
 #include "xwayland.h"
 extern char **environ;
@@ -131,11 +130,19 @@ bool vp_has_touch(void) {
 // SDL exposes evdev codes on Wayland and XKB codes on X11.
 void job_take(void *data);
 void shot_take(void *data);
-// mods: 1 shift, 2 ctrl, 4 left alt, 8 super.
-typedef struct { int key, code, x, y, mods; } Event;
+// mods: 1 shift, 2 ctrl, 4 left alt, 8 super. on says what x and y of the pointer are:
+// a place on the display in that slot, a place among all displays (-1) or a movement (-2).
+// A finger's are millionths of the display's size; on is -2 for a touchscreen that names no display.
+typedef struct { int key, code, x, y, mods, on; } Event;
+#define INPUT_ID 0x76616d70u // session.c's events
+
+static int on(Uint32 which, SDL_WindowID window) {
+    if (which != INPUT_ID) return out_window_slot(window);
+    return window ? -1 : -2;
+}
 int vp_wait(int timeout, Event *out) {
     SDL_Event e;
-    vp_session_tick();
+    out_tick();
     if (woken) {
         woken = false;
         SDL_SignalSemaphore(parked);
@@ -145,13 +152,14 @@ int vp_wait(int timeout, Event *out) {
     case SDL_EVENT_USER:
         if (e.user.code == 12) job_take(e.user.data1);
         if (e.user.code == 20) shot_take(e.user.data1);
-        if (e.user.code) return e.user.code;
-        woken = true;
+        if (e.user.code == 17) out_tick(); // a finished flip frees its display for the next frame
+        else if (e.user.code) return e.user.code;
+        if (!e.user.code) woken = true;
         return 0;
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return 1;
-    case SDL_EVENT_WINDOW_EXPOSED:
-    case SDL_EVENT_WINDOW_RESIZED: return 2;
+    case SDL_EVENT_WINDOW_EXPOSED: return 2;
+    case SDL_EVENT_WINDOW_RESIZED: return 16; // a window is a display, so its mode changed
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
         if (e.key.repeat && !repeats) return 0;
@@ -173,22 +181,25 @@ int vp_wait(int timeout, Event *out) {
         }
         out->x = (int)e.button.x;
         out->y = (int)e.button.y;
+        out->on = on(e.button.which, e.button.windowID);
         return e.button.down ? 5 : 6;
     case SDL_EVENT_MOUSE_MOTION:
         out->x = (int)e.motion.x;
         out->y = (int)e.motion.y;
+        out->on = on(e.motion.which, e.motion.windowID);
         return 7;
     case SDL_EVENT_MOUSE_WHEEL:
         out->x = e.wheel.integer_x;
         out->y = -e.wheel.integer_y;
         return 8;
-    case SDL_EVENT_WINDOW_FOCUS_LOST: return 9;
+    case SDL_EVENT_WINDOW_FOCUS_LOST: return SDL_GetKeyboardFocus() ? 0 : 9;
     case SDL_EVENT_WINDOW_FOCUS_GAINED: return 10;
-    case SDL_EVENT_WINDOW_MOUSE_LEAVE: return 11;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: return SDL_GetMouseFocus() ? 0 : 11;
     case SDL_EVENT_FINGER_DOWN: {
         int slot = touch_claim(e.tfinger.touchID, e.tfinger.fingerID);
         if (slot < 0) return 0;
         out->code = slot;
+        out->on = on(e.tfinger.touchID == INPUT_ID ? INPUT_ID : 0, e.tfinger.windowID);
         out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
         out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
         return 21;
@@ -198,6 +209,7 @@ int vp_wait(int timeout, Event *out) {
         if (slot < 0) return 0;
         touch_slots[slot].active = false;
         out->code = slot;
+        out->on = on(e.tfinger.touchID == INPUT_ID ? INPUT_ID : 0, e.tfinger.windowID);
         out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
         out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
         return 22;
@@ -206,6 +218,7 @@ int vp_wait(int timeout, Event *out) {
         int slot = touch_find(e.tfinger.touchID, e.tfinger.fingerID);
         if (slot < 0) return 0;
         out->code = slot;
+        out->on = on(e.tfinger.touchID == INPUT_ID ? INPUT_ID : 0, e.tfinger.windowID);
         out->x = (int)SDL_lroundf(SDL_clamp(e.tfinger.x, 0.f, 1.f) * 1000000.f);
         out->y = (int)SDL_lroundf(SDL_clamp(e.tfinger.y, 0.f, 1.f) * 1000000.f);
         return 23;
@@ -260,22 +273,4 @@ bool vp_child_failed(void) {
         apps[i] = apps[--app_count];
     }
     return failed;
-}
-
-
-// Query the active connector on SDL's own KMS device without forcing a reprobe.
-bool vp_physical(SDL_Window *win, int *w, int *h) {
-    int fd = SDL_GetNumberProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_KMSDRM_DRM_FD_NUMBER, -1);
-    uint32_t ids[32];
-    struct drm_mode_card_res res = {.connector_id_ptr = (uintptr_t)ids, .count_connectors = 32};
-    if (fd < 0 || ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) || res.count_connectors > 32) return false;
-    for (unsigned i = 0; i < res.count_connectors; i++) {
-        struct drm_mode_modeinfo mode;
-        struct drm_mode_get_connector con = {.connector_id = ids[i], .count_modes = 1, .modes_ptr = (uintptr_t)&mode};
-        if (ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &con) || con.connection != 1 || !con.encoder_id) continue;
-        *w = con.mm_width;
-        *h = con.mm_height;
-        return true;
-    }
-    return false;
 }

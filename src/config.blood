@@ -108,6 +108,8 @@ struct Config {
     /// Minutes without input. 0 never locks.
     lock_after: i32 = 0
     autostart: Vec<str> = []
+    /// What each named display is set to.
+    displays: Vec<Rule> = []
     binds: Vec<Bind> = []
     /// Command lines that Action.Run refers to by index.
     commands: Vec<str> = []
@@ -375,6 +377,10 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
         for e in entries {
             let name = "${section.key}.${e.key}"
             let v = e.value
+            if section.key == "display" {
+                l.display(e.key, v)
+                continue
+            }
             match name {
                 "session.autostart" => {
                     if v is .Array { items } {
@@ -434,6 +440,45 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
             }
         }
     }
+}
+
+/// One [display.NAME] table.
+priv fn Loaded.display(mut l: Loaded, name: str, table: toml.Value) {
+    let .Table { entries } = table else {
+        l.problems.push("display.$name must be a table such as [display.HDMI-A-1]")
+        return
+    }
+    let at = l.config.displays.find_index({ r => r.name == name }) ?? l.config.displays.len()
+    if at == l.config.displays.len() { l.config.displays.push(Rule { name: name.clone() }) }
+    for e in entries {
+        let key = "display.$name.${e.key}"
+        match e.key {
+            "order" => l.config.displays[at].order = whole(mut l, e.value, key, 1, SCREENS.to_i64(), 0),
+            "off" => l.config.displays[at].off = flag(mut l, e.value, key, false),
+            "mode" => {
+                if parse_mode(quoted(mut l, e.value, key, "")) is .Some(m) {
+                    l.config.displays[at].w = m.0
+                    l.config.displays[at].h = m.1
+                    l.config.displays[at].mhz = m.2
+                } else { l.problems.push("$key must be a size such as \"2560x1440\" or \"2560x1440@120\"") }
+            },
+            _ => l.problems.push("unknown setting $key"),
+        }
+    }
+}
+
+/// "WxH" or "WxH@Hz" as a size and a rate in thousandths of a hertz, 0 when none is given.
+fn parse_mode(s: str) -> Option<(i32, i32, i32)> {
+    let parts = s.split("@")
+    let size = parts[0].split("x")
+    if parts.len() > 2 || size.len() != 2 { return .None }
+    let w = std.num.parse_u64(size[0]) ?? 0
+    let h = std.num.parse_u64(size[1]) ?? 0
+    let hz = if parts.len() == 2 { std.num.parse_f64(parts[1]) ?? -1.0 } else { 0.0 }
+    if w == 0 || w > 16384 || h == 0 || h > 16384 || !(hz >= 0.0 && hz <= 1000.0) || (parts.len() == 2 && hz == 0.0) {
+        return .None
+    }
+    .Some((w.to_i32(), h.to_i32(), (hz * 1000.0 + 0.5).to_i32()))
 }
 
 /// The first of names found in PATH, or "".

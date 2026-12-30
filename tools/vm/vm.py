@@ -19,6 +19,8 @@ Users: vamp / vamp. The project is at /opt/vampire, read-only.
 
 The 9p root does not survive S3: after "wake" the screen and the running
 processes carry on, but anything that needs the disk hangs or kills the guest.
+To test what follows a wake, run this first: a sleep then lasts five seconds and
+keeps the devices on.  vm.py sh "echo freezer > /sys/power/pm_test"
 """
 import base64, hashlib, json, os, shutil, socket, subprocess, sys, time, urllib.request
 from pathlib import Path

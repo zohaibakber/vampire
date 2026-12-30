@@ -45,21 +45,18 @@
 #define VT_LEAVE (SIGRTMIN + 12)
 #define VT_ENTER (SIGRTMIN + 13)
 
-enum { EVENT_REDRAW = 2, EVENT_SLEEPING = 13, EVENT_WOKE = 14, EVENT_LOCK = 15, EVENT_TOUCH_CHANGED = 25 };
+enum { EVENT_REDRAW = 2, EVENT_SLEEPING = 13, EVENT_WOKE = 14, EVENT_LOCK = 15, EVENT_DISPLAYS = 16, EVENT_FLIP = 17,
+       EVENT_TOUCH_CHANGED = 25 };
 
 static struct {
-    bool started, direct, fresh, shown;
-    // Something changed that must be painted before an old frame is composed again.
-    atomic_bool stale;
-    atomic_bool controlled, active, stop, release, remodeset, cursor_dirty, pointer_seen;
-    atomic_int width, height, cursor_x, cursor_y, touch_count;
+    bool started, direct;
+    atomic_bool controlled, active, stop, release, remodeset, stale, lid_closed;
+    atomic_int width, height, drm, touch_count;
+    atomic_uint flips;
     int wake, tty;
     atomic_int cards[CARDS];
     SDL_Semaphore *ready;
     SDL_Thread *thread;
-    SDL_Window *window;
-    SDL_Texture *frame;
-    SDL_Renderer *renderer;
     // Owned by the session thread from here on.
     sd_bus *bus;
     char *path, *seat;
@@ -69,15 +66,16 @@ static struct {
     int failures;
     uint64_t retry_at;
     struct udev *udev;
+    struct udev_monitor *hotplug;
     struct libinput *input;
     struct xkb_context *xkb;
     struct xkb_keymap *keymap, *us;
     struct xkb_state *state;
     struct libinput_device *keyboards[KEYBOARDS];
     struct libinput_device *touch_devs[TOUCH_DEVICES];
-    double x, y, wheel_x, wheel_y;
+    double dx, dy, wheel_x, wheel_y; // movement not yet a whole pixel
     bool left_alt;
-} s = {.wake = -1, .tty = -1, .inhibitor = -1, .cards = {-1, -1, -1, -1, -1, -1, -1, -1}};
+} s = {.wake = -1, .tty = -1, .inhibitor = -1, .drm = -1, .cards = {-1, -1, -1, -1, -1, -1, -1, -1}};
 
 static void push(int kind) {
     SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = kind}});
@@ -274,16 +272,20 @@ static void key(uint32_t evdev, bool down) {
                                        .mod = mod, .down = down}});
 }
 
-static void moved(double x, double y) {
-    int w = atomic_load(&s.width), h = atomic_load(&s.height);
-    s.x = SDL_clamp(x, 0, SDL_max(w - 1, 0));
-    s.y = SDL_clamp(y, 0, SDL_max(h - 1, 0));
-    atomic_store(&s.cursor_x, (int)s.x);
-    atomic_store(&s.cursor_y, (int)s.y);
-    atomic_store(&s.pointer_seen, true);
-    atomic_store(&s.cursor_dirty, true);
+// windowID tells the host what x and y are: a movement (0) or a place among the displays (1).
+static void moved(float x, float y, bool absolute) {
     SDL_PushEvent(&(SDL_Event){.motion = {.type = SDL_EVENT_MOUSE_MOTION, .which = INPUT_ID,
-                                          .x = (float)s.x, .y = (float)s.y}});
+                                          .windowID = absolute, .x = x, .y = y}});
+}
+
+// The host moves the pointer, as it knows where the displays are. Fractions are carried over.
+static void moved_by(double dx, double dy) {
+    s.dx += dx;
+    s.dy += dy;
+    int x = (int)s.dx, y = (int)s.dy;
+    s.dx -= x;
+    s.dy -= y;
+    if (x || y) moved(x, y, false);
 }
 
 static void button(uint32_t code, bool down) {
@@ -292,7 +294,7 @@ static void button(uint32_t code, bool down) {
     if (!which) return;
     SDL_PushEvent(&(SDL_Event){.button = {
         .type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP,
-        .which = INPUT_ID, .button = which, .down = down, .x = (float)s.x, .y = (float)s.y}});
+        .which = INPUT_ID, .button = which, .down = down}});
 }
 
 // Positive is right and down, in notches. Fingers report distances; 15 units make a notch.
@@ -362,6 +364,12 @@ static void touch_event(struct libinput_event *e, enum libinput_event_type type)
                                            .fingerID = (SDL_FingerID)(slot + 1), .x = x, .y = y}});
 }
 
+static void lid(struct libinput_event_switch *e) {
+    if (libinput_event_switch_get_switch(e) != LIBINPUT_SWITCH_LID) return;
+    atomic_store(&s.lid_closed, libinput_event_switch_get_switch_state(e) == LIBINPUT_SWITCH_STATE_ON);
+    push(EVENT_DISPLAYS);
+}
+
 static void read_input(void) {
     libinput_dispatch(s.input);
     struct libinput_event *e;
@@ -382,11 +390,11 @@ static void read_input(void) {
             break;
         }
         case LIBINPUT_EVENT_POINTER_MOTION:
-            moved(s.x + libinput_event_pointer_get_dx(p), s.y + libinput_event_pointer_get_dy(p));
+            moved_by(libinput_event_pointer_get_dx(p), libinput_event_pointer_get_dy(p));
             break;
         case LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE:
             moved(libinput_event_pointer_get_absolute_x_transformed(p, atomic_load(&s.width)),
-                  libinput_event_pointer_get_absolute_y_transformed(p, atomic_load(&s.height)));
+                  libinput_event_pointer_get_absolute_y_transformed(p, atomic_load(&s.height)), true);
             break;
         case LIBINPUT_EVENT_POINTER_BUTTON: {
             bool down = libinput_event_pointer_get_button_state(p) == LIBINPUT_BUTTON_STATE_PRESSED;
@@ -401,6 +409,7 @@ static void read_input(void) {
         case LIBINPUT_EVENT_TOUCH_UP:
         case LIBINPUT_EVENT_TOUCH_MOTION:
         case LIBINPUT_EVENT_TOUCH_CANCEL: touch_event(e, type); break;
+        case LIBINPUT_EVENT_SWITCH_TOGGLE: lid(libinput_event_get_switch_event(e)); break;
         default: break;
         }
         libinput_event_destroy(e);
@@ -485,6 +494,7 @@ static int on_sleep(sd_bus_message *m, void *data, sd_bus_error *error) {
         atomic_store(&s.stale, true);
         atomic_store(&s.remodeset, true);
         push(EVENT_WOKE);
+        push(EVENT_DISPLAYS);
         push(EVENT_REDRAW);
     }
     return 0;
@@ -582,6 +592,7 @@ static void apply_active(void) {
         drm_master(true);
         atomic_store(&s.stale, true);
         atomic_store(&s.remodeset, true);
+        push(EVENT_DISPLAYS); // cables may have moved meanwhile
         push(EVENT_REDRAW);
     }
 }
@@ -616,8 +627,10 @@ static bool take_control(void) {
         fputs("Vampire: cannot set up input devices.\n", stderr);
         return false;
     }
-    moved(atomic_load(&s.width) / 2, atomic_load(&s.height) / 2);
-    atomic_store(&s.pointer_seen, false);
+    s.hotplug = udev_monitor_new_from_netlink(s.udev, "udev");
+    if (!s.hotplug || udev_monitor_filter_add_match_subsystem_devtype(s.hotplug, "drm", NULL) < 0 ||
+        udev_monitor_enable_receiving(s.hotplug) < 0)
+        fputs("Vampire: displays plugged in from now on will not be noticed.\n", stderr);
     read_input();
     return true;
 }
@@ -652,9 +665,27 @@ static void teardown(void) {
         if (s.touch_devs[i]) s.touch_devs[i] = libinput_device_unref(s.touch_devs[i]);
     atomic_store(&s.touch_count, 0);
     if (s.input) s.input = libinput_unref(s.input);
+    s.hotplug = udev_monitor_unref(s.hotplug);
     if (atomic_load(&s.controlled))
         sd_bus_call_method(s.bus, LOGIND, s.path, SESSION, "ReleaseControl", NULL, NULL, "");
     s.bus = sd_bus_flush_close_unref(s.bus);
+}
+
+static void read_flips(int fd) {
+    char buffer[1024];
+    ssize_t n = read(fd, buffer, sizeof buffer);
+    for (char *at = buffer; n >= (ssize_t)sizeof(struct drm_event) && at < buffer + n;) {
+        struct drm_event event;
+        memcpy(&event, at, sizeof event);
+        if (event.length < sizeof event) break;
+        if (event.type == DRM_EVENT_FLIP_COMPLETE) {
+            struct drm_event_vblank done;
+            memcpy(&done, at, sizeof done);
+            atomic_fetch_or(&s.flips, 1u << (done.user_data & 31));
+            push(EVENT_FLIP);
+        }
+        at += event.length;
+    }
 }
 
 static int run(void *data) {
@@ -689,6 +720,8 @@ static int run(void *data) {
             {sd_bus_get_fd(s.bus), (short)sd_bus_get_events(s.bus), 0},
             {s.wake, POLLIN, 0},
             {s.input ? libinput_get_fd(s.input) : -1, POLLIN, 0},
+            {s.hotplug ? udev_monitor_get_fd(s.hotplug) : -1, POLLIN, 0},
+            {atomic_load(&s.drm), POLLIN, 0},
         };
         uint64_t until = UINT64_MAX, now = now_ms();
         int wait = -1;
@@ -700,10 +733,15 @@ static int run(void *data) {
             int left = deadlines[i] > now ? (int)(deadlines[i] - now) : 0;
             if (wait < 0 || left < wait) wait = left;
         }
-        if (poll(fds, 3, wait) < 0 && errno != EINTR) break;
+        if (poll(fds, SDL_arraysize(fds), wait) < 0 && errno != EINTR) break;
         uint64_t count;
         if (fds[1].revents && read(s.wake, &count, sizeof count) < 0) {}
         if (fds[2].revents) read_input();
+        if (fds[3].revents) {
+            udev_device_unref(udev_monitor_receive_device(s.hotplug));
+            push(EVENT_DISPLAYS);
+        }
+        if (fds[4].revents) read_flips(fds[4].fd);
     }
     teardown();
     return 0;
@@ -749,21 +787,8 @@ void vp_session_start(void) {
     s.direct = !strcmp(driver, "kmsdrm");
     atomic_store(&s.active, true);
     if (s.direct) {
-        int count = 0, w = 0, h = 0;
-        SDL_Window **windows = SDL_GetWindows(&count);
-        s.window = count ? windows[0] : NULL;
-        SDL_free(windows);
         SDL_SetEventFilter(only_ours, NULL);
-        // A flip then returns only once the frame is on screen, which vp_shown relies on.
-        SDL_SetHint(SDL_HINT_VIDEO_DOUBLE_BUFFER, "1");
         SDL_HideCursor(); // many drivers have no cursor plane, so Vampire draws its own
-        if (s.window) {
-            SDL_SetWindowFullscreen(s.window, true);
-            SDL_SyncWindow(s.window);
-            SDL_GetWindowSizeInPixels(s.window, &w, &h);
-        }
-        atomic_store(&s.width, w);
-        atomic_store(&s.height, h);
         find_cards();
     }
     s.wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -792,85 +817,20 @@ bool vp_session_has_touch(void) {
     return atomic_load(&s.touch_count) > 0;
 }
 
-static void draw_cursor(SDL_Renderer *r, int height) {
-    static const SDL_FPoint shape[] = {{0, 0}, {0, 17}, {4, 13}, {7, 20}, {10, 19}, {7, 12}, {12, 12}};
-    static const int fill[] = {0, 1, 2, 0, 2, 5, 0, 5, 6, 2, 3, 4, 2, 4, 5};
-    float scale = height > 1200 ? height / 1080.f : 1.f;
-    float x = atomic_load(&s.cursor_x), y = atomic_load(&s.cursor_y);
-    SDL_Vertex vertices[SDL_arraysize(shape)];
-    SDL_FPoint outline[SDL_arraysize(shape) + 1];
-    for (size_t i = 0; i < SDL_arraysize(shape); i++) {
-        outline[i] = (SDL_FPoint){x + shape[i].x * scale, y + shape[i].y * scale};
-        vertices[i] = (SDL_Vertex){outline[i], {1, 1, 1, 1}, {0, 0}};
-    }
-    outline[SDL_arraysize(shape)] = outline[0];
-    SDL_RenderGeometry(r, NULL, vertices, SDL_arraysize(vertices), fill, SDL_arraysize(fill));
-    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
-    SDL_RenderLines(r, outline, SDL_arraysize(outline));
+void session_drm(int fd) {
+    atomic_store(&s.drm, fd);
+    poke();
 }
 
-// The host draws into s.frame, so the pointer can move without the host repainting.
-static void compose(void) {
-    atomic_store(&s.cursor_dirty, false);
-    SDL_Renderer *r = s.renderer;
-    SDL_SetRenderTarget(r, NULL);
-    // SDL sets the mode with the first buffer before the GPU has finished it, which
-    // some drivers show as black until the next flip. So follow a mode set with one.
-    for (int left = s.fresh ? 2 : 1; left > 0; left--) {
-        SDL_RenderTexture(r, s.frame, NULL, NULL);
-        if (atomic_load(&s.pointer_seen)) draw_cursor(r, atomic_load(&s.height));
-        s.shown = SDL_RenderPresent(r);
-        if (!s.shown) atomic_store(&s.remodeset, true);
-    }
-    s.fresh = false;
-    SDL_SetRenderTarget(r, s.frame);
-}
+bool session_active(void) { return atomic_load(&s.active); }
+bool session_take_remodeset(void) { return atomic_exchange(&s.remodeset, false); }
+bool session_take_stale(void) { return atomic_exchange(&s.stale, false); }
+unsigned session_take_flips(void) { return atomic_exchange(&s.flips, 0); }
+bool session_lid_closed(void) { return atomic_load(&s.lid_closed); }
 
-bool vp_shown(void) {
-    return s.shown;
-}
-
-bool vp_present(SDL_Renderer *r) {
-    if (!s.direct) return s.shown = SDL_RenderPresent(r);
-    s.shown = false;
-    atomic_store(&s.stale, false);
-    int w = 0, h = 0;
-    float fw = 0, fh = 0;
-    SDL_GetWindowSizeInPixels(s.window, &w, &h);
-    if (s.frame) SDL_GetTextureSize(s.frame, &fw, &fh);
-    if (!s.frame || (int)fw != w || (int)fh != h) {
-        // What was drawn so far is not in the texture yet, so ask for another paint.
-        SDL_SetRenderTarget(r, NULL);
-        SDL_DestroyTexture(s.frame);
-        s.renderer = r;
-        s.frame = SDL_CreateTexture(r, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
-        atomic_store(&s.width, w);
-        atomic_store(&s.height, h);
-        if (!s.frame) return s.shown = SDL_RenderPresent(r);
-        SDL_SetRenderTarget(r, s.frame);
-        s.fresh = true;
-        push(EVENT_REDRAW);
-        return true;
-    }
-    // Switched away, the frame is still kept current so nothing stale shows on return.
-    if (atomic_load(&s.active)) compose();
-    else s.shown = true;
-    return true; // a failed flip must not end the session
-}
-
-void vp_session_tick(void) {
-    if (!s.direct || !s.window || !atomic_load(&s.active)) return;
-    if (atomic_exchange(&s.remodeset, false)) {
-        // A round trip through windowed makes SDL set the mode again on the next flip.
-        SDL_SetWindowFullscreen(s.window, false);
-        SDL_SyncWindow(s.window);
-        SDL_SetWindowFullscreen(s.window, true);
-        SDL_SyncWindow(s.window);
-        s.fresh = true;
-        push(EVENT_REDRAW);
-    } else if (s.frame && !atomic_load(&s.stale) && atomic_load(&s.cursor_dirty) && !SDL_HasEvent(SDL_EVENT_MOUSE_MOTION)) {
-        compose();
-    }
+void session_bounds(int w, int h) {
+    atomic_store(&s.width, w);
+    atomic_store(&s.height, h);
 }
 
 // Clients and Vampire read the keyboard layout from XKB_DEFAULT_*. Without a display

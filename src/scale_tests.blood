@@ -16,13 +16,13 @@ test "density defaults are bounded and bad physical dimensions are ignored" {
 test "scaled controls fit their panels and their centres select the drawn action" {
     let screens: [(i32, i32, i32); 6] = [(640, 480, 32), (1920, 1080, 14), (1920, 1080, 20), (1920, 1080, 32), (3840, 2160, 28), (800, 600, 10)]
     for (w, h, size) in screens {
-        let d = Desktop { w, h, gauges: Gauges { network: "Wi-Fi", sound: "50%", battery: "80%", bluetooth: "BT" } }
+        let d = Desktop { screens: [Screen { w, h }], gauges: Gauges { network: "Wi-Fi", sound: "50%", battery: "80%", bluetooth: "BT" } }
         d.configure(Config { font_size: size })
-        let area = d.area(w, h)
+        let area = d.area(Screen { w, h })
         d.bar.widths = [d.px(52), d.px(64), d.px(36), d.px(20), d.px(44)]
-        d.bar.items = d.bar_items(w)
+        d.screens[0].items = d.bar_items(w)
         let edge = d.bar_end(w)
-        for item in d.bar.items {
+        for item in d.screens[0].items {
             let b = item.at
             assert b.x + b.w <= edge && b.x >= d.desk_button(d.desks.len(), w).x
             if item.panel != .None {
@@ -52,7 +52,7 @@ test "scaled controls fit their panels and their centres select the drawn action
         d.open(CALC)
         let close = d.close_button(area)
         assert click(d, area, close.x + close.w / 2, close.y + close.h / 2) == .Focus { index: 0, close: true }
-        let body = d.content(d.area(w, h))
+        let body = d.content(d.area(Screen { w, h }))
         let seven = d.calc.button_rect(body, 4)
         d.calc.click(body, seven.x + seven.w / 2, seven.y + seven.h / 2)
         assert d.calc.entry == "7"

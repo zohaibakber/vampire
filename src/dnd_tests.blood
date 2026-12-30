@@ -32,35 +32,35 @@ test "touch coordinates clamp and scale cleanly across window sizes" {
 }
 
 test "touch on bars, panels, close buttons acts as click and tap focuses tile" {
-    let d = Desktop { w: 1040, h: 660 }
+    let d = Desktop { screens: [Screen { w: 1040, h: 660 }] }
     d.open(1)
     d.open(2)
-    let area = d.area(1040, 660)
+    let area = d.work()
     // Apps button in top bar.
     let apps = d.apps_button()
-    assert touch_shell_down(mut d, area, apps.x + 10, apps.y + 10) == (.Shell, .Show { overlay: .Apps })
+    assert touch_shell_down(mut d, apps.x + 10, apps.y + 10) == (.Shell, .Show { overlay: .Apps })
     // Power button in top bar.
     let pwr = d.power_button(1040)
-    assert touch_shell_down(mut d, area, pwr.x + 10, pwr.y + 10) == (.Shell, .Show { overlay: .Power })
+    assert touch_shell_down(mut d, pwr.x + 10, pwr.y + 10) == (.Shell, .Show { overlay: .Power })
     // Desk 2 button in top bar.
     let desk2 = d.desk_button(1, 1040)
-    assert touch_shell_down(mut d, area, desk2.x + 10, desk2.y + 10) == (.Shell, .Select { desk: 1, send: false })
+    assert touch_shell_down(mut d, desk2.x + 10, desk2.y + 10) == (.Shell, .Select { desk: 1, send: false })
     // Tap inside left tile (window 1) focuses it and routes to client.
     assert d.focused() == 2
     let .Some(b0) = d.desks[0].bounds(area, 0) else { assert false; return }
     let body0 = d.content(b0)
-    assert touch_shell_down(mut d, area, body0.x + 20, body0.y + 20) == (.Client, .Redraw)
+    assert touch_shell_down(mut d, body0.x + 20, body0.y + 20) == (.Client, .Redraw)
     assert d.focused() == 1
     // Touch on right tile's close button closes it without sending to client.
     let .Some(b1) = d.desks[0].bounds(area, 1) else { assert false; return }
     let close1 = d.close_button(b1)
-    assert touch_shell_down(mut d, area, close1.x + 5, close1.y + 5) == (.Shell, .Focus { index: 1, close: true })
+    assert touch_shell_down(mut d, close1.x + 5, close1.y + 5) == (.Shell, .Focus { index: 1, close: true })
     // Touch on an open panel selects rows or starts sliding volume.
     d.show(.Power)
     let row0 = d.row_at(panel(d, area), 0)
-    assert touch_shell_down(mut d, area, row0.x + 10, row0.y + 10) == (.Shell, .Power { act: .Lock })
+    assert touch_shell_down(mut d, row0.x + 10, row0.y + 10) == (.Shell, .Power { act: .Lock })
     d.show(.Sound)
     let bar = d.sound_slider(panel(d, area))
-    let (role, act) = touch_shell_down(mut d, area, bar.x + bar.w / 2, bar.y + 2)
+    let (role, act) = touch_shell_down(mut d, bar.x + bar.w / 2, bar.y + 2)
     assert role == .Slider && act is .SetVolume { .. }
 }

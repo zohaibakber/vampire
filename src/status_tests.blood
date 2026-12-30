@@ -213,7 +213,7 @@ test "sound panel keys and slider clicks adjust volume and mute" {
     assert overlay_key(mut d, KEY_ARROW_LEFT, "") == .Volume { delta: -VOLUME_STEP }
     assert overlay_key(mut d, 'm', "m") == .Mute
 
-    let area = d.area(1040, 660)
+    let area = d.area(Screen { w: 1040, h: 660 })
     let p = panel(d, area)
     let bar = d.sound_slider(p)
     assert slider_percent(bar, bar.x - 10) == 0

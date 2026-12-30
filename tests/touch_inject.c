@@ -1,4 +1,4 @@
-// Test-only LD_PRELOAD helper that injects SDL finger events and simulates a direct touch device.
+// Test-only LD_PRELOAD helper that injects SDL finger and session pointer events and simulates a direct touch device.
 // Activated only when VAMPIRE_TOUCH_FIFO is set in the environment.
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
@@ -66,6 +66,27 @@ static void push_finger(SDL_EventType type, uint64_t fid, float x, float y) {
     real_push_event(&e);
 }
 
+// As session.c reports a pointer: a place on the desktop that all displays share, and buttons.
+#define SESSION_ID 0x76616d70u
+static void push_pointer(SDL_EventType type, float x, float y) {
+    resolve();
+    if (!real_push_event) return;
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    if (type == SDL_EVENT_MOUSE_MOTION) {
+        e.motion.which = SESSION_ID;
+        e.motion.windowID = 1;
+        e.motion.x = x;
+        e.motion.y = y;
+    } else {
+        e.button.which = SESSION_ID;
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+    }
+    real_push_event(&e);
+}
+
 static void handle_line(const char *line) {
     char cmd[32] = "";
     unsigned long long fid = 0;
@@ -83,6 +104,12 @@ static void handle_line(const char *line) {
         push_finger(SDL_EVENT_FINGER_MOTION, fid, x, y);
     } else if (!strcmp(cmd, "up") && sscanf(line, "%*s %llu %f %f", &fid, &x, &y) == 3) {
         push_finger(SDL_EVENT_FINGER_UP, fid, x, y);
+    } else if (!strcmp(cmd, "point") && sscanf(line, "%*s %f %f", &x, &y) == 2) {
+        push_pointer(SDL_EVENT_MOUSE_MOTION, x, y);
+    } else if (!strcmp(cmd, "press")) {
+        push_pointer(SDL_EVENT_MOUSE_BUTTON_DOWN, 0, 0);
+    } else if (!strcmp(cmd, "release")) {
+        push_pointer(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0);
     } else if (!strcmp(cmd, "cancel")) {
         push_finger(SDL_EVENT_FINGER_CANCELED, 0, 0.f, 0.f);
     }

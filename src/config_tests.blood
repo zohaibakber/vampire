@@ -86,7 +86,7 @@ test "fewer workspaces never lose a window" {
     d.open(7)
     d.configure(Config { workspaces: 2 })
     assert d.desks.len() == 2
-    assert d.active == 1
+    assert d.active() == 1
     assert d.desks[1].windows == [7]
 }
 

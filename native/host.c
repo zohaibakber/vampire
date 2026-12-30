@@ -166,7 +166,9 @@ int vp_wait(int timeout, Event *out) {
         woken = false;
         SDL_SignalSemaphore(parked);
     }
-    if (!wait_event(&e, timeout)) return 0;
+    bool any = wait_event(&e, timeout);
+    out_tick(); // before anything is done about what came
+    if (!any) return 0;
     static bool dense;
     // High-density SDL windows receive logical positions but draw in renderer pixels.
     if (dense && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
@@ -179,7 +181,7 @@ int vp_wait(int timeout, Event *out) {
         switch (e.user.code) {
         case EVENT_NONE: woken = true; return 0;
         case EVENT_REPLY: return 0;
-        case EVENT_FLIP: out_tick(); return 0; // its display can take the next frame
+        case EVENT_FLIP: return 0; // its display can take the next frame
         case EVENT_JOB_DONE: job_take(e.user.data1); break;
         case EVENT_SHOT_SAVED: shot_take(e.user.data1); break;
         case EVENT_EXPOSED: scene_forget(-1); break;

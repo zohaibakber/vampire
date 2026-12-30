@@ -178,14 +178,17 @@ void kms_stop(void) {
     for (int i = 0; i < CARDS; i++) kms.cards[i].fd = -1; // the kernel closes what is open
 }
 
-// Cards come and go with docks. While another session has the displays, a new one is its to open.
-static void find_cards(void) {
+void kms_close_gone(void) {
     for (int i = 0; i < CARDS; i++) {
         Card *c = &kms.cards[i];
         if (c->fd < 0 || !c->gone || c->renders) continue;
         session_drm_gone(c->fd);
         c->fd = -1;
     }
+}
+
+// Cards come and go with docks. While another session has the displays, a new one is its to open.
+static void find_cards(void) {
     DIR *dir = session_active() ? opendir("/dev/dri") : NULL;
     for (struct dirent *e; dir && (e = readdir(dir));) {
         struct stat st;
@@ -215,12 +218,13 @@ static bool read_connector(int card, uint32_t id, Connector *to) {
     if (values[NON_DESKTOP]) return false; // a headset
     struct drm_mode_modeinfo *modes = calloc(c.count_modes, sizeof *modes);
     uint32_t *encoders = calloc(c.count_encoders + 1, sizeof *encoders);
-    uint32_t room = c.count_modes;
+    uint32_t room = c.count_modes, encoder_room = c.count_encoders;
     c.modes_ptr = (uintptr_t)modes;
     c.encoders_ptr = (uintptr_t)encoders;
     c.count_props = 0;
     // The kernel fills nothing if the counts grew in between; the next hotplug event reads again.
-    bool ok = modes && encoders && !drm(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) && c.count_modes <= room;
+    bool ok = modes && encoders && !drm(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) && c.count_modes <= room &&
+              c.count_encoders <= encoder_room;
     if (ok) {
         *to = (Connector){.card = card, .id = id, .mm_w = c.mm_width, .mm_h = c.mm_height,
                             .failed = values[LINK_STATUS] != DRM_MODE_LINK_STATUS_GOOD};
@@ -387,10 +391,10 @@ static struct gbm_bo *allocate(const Head *h, int how) {
         return bo ? bo : gbm_bo_create(kms.gbm, h->w, h->h, GBM_FORMAT_XRGB8888, 0); // NVIDIA refuses the flags
     }
     if (!h->formats || !kms.cards[h->card].modifiers) return NULL;
-    uint64_t modifiers[64];
+    uint64_t modifiers[256];
     int count = 0, format = format_index(formats(h), DRM_FORMAT_XRGB8888);
     const struct drm_format_modifier *m = (void *)((char *)h->formats + formats(h)->modifiers_offset);
-    for (uint32_t i = 0; format >= 0 && i < formats(h)->count_modifiers && count < 64; i++)
+    for (uint32_t i = 0; format >= 0 && i < formats(h)->count_modifiers && count < (int)SDL_arraysize(modifiers); i++)
         if (blob_has(formats(h), format, m[i].modifier)) modifiers[count++] = m[i].modifier;
     return count ? gbm_bo_create_with_modifiers2(kms.gbm, h->w, h->h, GBM_FORMAT_XRGB8888, modifiers, count, both) : NULL;
 }
@@ -504,6 +508,9 @@ static uint32_t damage_blob(const Head *h, const Commit *c) {
     return make_blob(fd_of(h), rects, c->changed->count * sizeof *rects);
 }
 
+// What its event brings back.
+static uint64_t ticket(const Head *h) { return (uint64_t)h->flip << 5 | h->slot; }
+
 static bool commit(const Head *h, const Commit *c) {
     const Card *card = &kms.cards[h->card];
     Request r = {0};
@@ -541,7 +548,7 @@ static bool commit(const Head *h, const Commit *c) {
     }
     struct drm_mode_atomic a = {.count_objs = r.nobjects, .objs_ptr = (uintptr_t)r.objects,
                                 .count_props_ptr = (uintptr_t)r.counts, .props_ptr = (uintptr_t)r.properties,
-                                .prop_values_ptr = (uintptr_t)r.values, .user_data = h->slot};
+                                .prop_values_ptr = (uintptr_t)r.values, .user_data = ticket(h)};
     a.flags = (c->test ? DRM_MODE_ATOMIC_TEST_ONLY : DRM_MODE_PAGE_FLIP_EVENT) |
               (h->modeset ? DRM_MODE_ATOMIC_ALLOW_MODESET : c->test ? 0 : DRM_MODE_ATOMIC_NONBLOCK);
     bool ok = !drm(card->fd, DRM_IOCTL_MODE_ATOMIC, &a);
@@ -558,14 +565,18 @@ static bool legacy(const Head *h, const Commit *c) {
     if (h->modeset) {
         struct drm_mode_crtc set = {.crtc_id = h->crtc.id, .fb_id = c->fb, .set_connectors_ptr = (uintptr_t)&connector,
                                     .count_connectors = 1, .mode = h->mode, .mode_valid = 1};
+        // Another desktop's pointer would stay on top.
+        drm(fd_of(h), DRM_IOCTL_MODE_CURSOR, &(struct drm_mode_cursor){.flags = DRM_MODE_CURSOR_BO, .crtc_id = h->crtc.id});
         return !drm(fd_of(h), DRM_IOCTL_MODE_SETCRTC, &set);
     }
     struct drm_mode_crtc_page_flip flip = {.crtc_id = h->crtc.id, .fb_id = c->fb,
-                                           .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = h->slot};
+                                           .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = ticket(h)};
     return !drm(fd_of(h), DRM_IOCTL_MODE_PAGE_FLIP, &flip);
 }
 
 bool kms_show(Head *h, const Commit *c) {
+    static uint32_t flips;
+    if (!c->test) h->flip = ++flips;
     if (!(h->atomic ? commit(h, c) : legacy(h, c))) return false;
     if (c->test) return true;
     h->flipping = h->atomic || !h->modeset;
@@ -650,6 +661,12 @@ static bool shared(int fd, const Resources *r, uint32_t crtc, uint32_t connector
     return false;
 }
 
+static bool holds(const Head *h, uint32_t plane) {
+    bool held = h->primary.id == plane || h->cursor.id == plane;
+    for (int i = 0; i < h->nothers; i++) held |= h->others[i].id == plane;
+    return held;
+}
+
 static void take_planes(Head *h, int index) {
     int fd = fd_of(h);
     uint32_t ids[PLANES];
@@ -662,7 +679,7 @@ static void take_planes(Head *h, int index) {
         bool taken = false;
         for (int k = 0; k < SCREENS; k++) {
             const Head *other = kms.heads[k];
-            taken |= other && other->card == h->card && (other->primary.id == ids[i] || other->cursor.id == ids[i]);
+            taken |= other && other->card == h->card && holds(other, ids[i]);
         }
         if (taken) continue;
         uint64_t values[PROPERTIES];
@@ -725,4 +742,12 @@ void kms_dark(Head *h) {
 
 void kms_blank(const Connector *c) {
     if (!lit(c->card, c->crtc)) turn_off(kms.cards[c->card].fd, c->crtc);
+}
+
+void kms_clear(Head *h) {
+    Resources r;
+    if (!resources(fd_of(h), &r)) return;
+    for (int i = 0; i < r.ncrtcs; i++) turn_off(fd_of(h), r.crtcs[i]);
+    for (int i = 0; i < SCREENS; i++)
+        if (kms.heads[i] && kms.heads[i]->card == h->card) kms.heads[i]->modeset = true;
 }

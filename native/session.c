@@ -50,7 +50,7 @@ static struct {
     bool started, direct;
     atomic_bool controlled, active, stop, release, remodeset, stale, lid_closed;
     atomic_int width, height, touch_count;
-    atomic_uint flips, sequence[32];
+    atomic_uint flips, flip[32], sequence[32];
     atomic_ullong flipped[32];
     int wake, tty;
     atomic_int cards[CARDS]; // -1 is a free place, and what is less than that is to be closed
@@ -91,12 +91,14 @@ static void complain(const char *what, int err) {
 }
 
 // Since Linux 5.8 the process that was master of a card may drop and retake it without privileges.
-// Async-signal-safe.
-static void drm_master(bool take) {
+// Async-signal-safe. False while another process still holds one.
+static bool drm_master(bool take) {
+    bool free = true;
     for (int i = 0; i < CARDS; i++) {
         int fd = atomic_load(&s.cards[i]);
-        if (fd >= 0) ioctl(fd, take ? DRM_IOCTL_SET_MASTER : DRM_IOCTL_DROP_MASTER, 0);
+        if (fd >= 0 && ioctl(fd, take ? DRM_IOCTL_SET_MASTER : DRM_IOCTL_DROP_MASTER, 0) && errno == EBUSY) free = false;
     }
+    return free;
 }
 
 // The kernel waits for this answer before switching, so the console that follows finds
@@ -578,10 +580,11 @@ static void apply_active(void) {
             s.retry_at = now_ms() + (s.failures < INPUT_TRIES ? 200 : 5000);
         }
     }
-    if (!atomic_exchange(&s.active, true)) {
-        drm_master(true);
+    if (!atomic_load(&s.active)) {
+        if (!drm_master(true)) { s.retry_at = now_ms() + 100; return; }
         atomic_store(&s.stale, true);
         atomic_store(&s.remodeset, true);
+        atomic_store(&s.active, true);
         push(EVENT_DISPLAYS); // cables may have moved meanwhile
         push(EVENT_EXPOSED);
     }
@@ -672,6 +675,7 @@ static void read_flips(int fd) {
             int slot = done.user_data & 31;
             atomic_store(&s.flipped[slot], done.tv_sec * 1000000000ull + done.tv_usec * 1000ull);
             atomic_store(&s.sequence[slot], done.sequence);
+            atomic_store(&s.flip[slot], done.user_data >> 5);
             atomic_fetch_or(&s.flips, 1u << slot);
             push(EVENT_FLIP);
         }
@@ -742,8 +746,8 @@ static int run(void *data) {
             push(EVENT_DISPLAYS);
         }
         for (int i = 0; i < CARDS; i++) {
-            if (fds[4 + i].revents & POLLIN) read_flips(fds[4 + i].fd);
-            else if (fds[4 + i].revents) dead |= 1u << i; // pulled out
+            if (fds[4 + i].revents & ~POLLIN) dead |= 1u << i; // pulled out
+            else if (fds[4 + i].revents) read_flips(fds[4 + i].fd);
         }
     }
     teardown();
@@ -836,11 +840,13 @@ void session_drm_gone(int fd) {
     poke();
 }
 
-bool session_active(void) { return atomic_load(&s.active); }
+// After a switch or sleep the displays are only usable once out_tick knows about it.
+bool session_active(void) { return atomic_load(&s.active) && !atomic_load(&s.remodeset); }
 bool session_take_remodeset(void) { return atomic_exchange(&s.remodeset, false); }
 bool session_take_stale(void) { return atomic_exchange(&s.stale, false); }
 unsigned session_take_flips(void) { return atomic_exchange(&s.flips, 0); }
-uint64_t session_flip(int slot, uint32_t *sequence) {
+uint64_t session_flip(int slot, uint32_t *flip, uint32_t *sequence) {
+    *flip = atomic_load(&s.flip[slot]);
     *sequence = atomic_load(&s.sequence[slot]);
     return atomic_load(&s.flipped[slot]);
 }

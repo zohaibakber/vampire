@@ -128,9 +128,14 @@ fn Loop.run(mut l: Loop) -> u8
     }
 }
 
-/// Light what is plugged in, lay it out and tell clients.
+/// See what is plugged in. Asking the displays takes a while.
 priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
     Outputs.scan()
+    l.light()
+}
+
+/// Light what is plugged in, lay it out and tell clients.
+priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland } {
     let outputs = plugged()
     let found = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
     // With nothing to show, keep the desktop as it was for whatever comes back.
@@ -714,7 +719,7 @@ priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, std.sys.Fs, std
         }
         l.d.configure(cfg.clone())
         choose_launcher(mut l.d)
-        l.plug()
+        l.light()
     }
     report(mut l.d, problems)
     l.d.redraw()

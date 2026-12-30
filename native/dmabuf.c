@@ -117,10 +117,10 @@ static int count_planes(const DmaPlanes *p) {
 }
 
 uint32_t dmabuf_framebuffer(DmaBuf *b, int slot) {
-    if (b->planes.fd[0] < 0 || !out_takes(slot, without_alpha(b->format), b->planes.modifier[0])) return 0;
-    if (!b->fb) {
+    if (!out_takes(slot, without_alpha(b->format), b->planes.modifier[0])) return 0;
+    if (b->planes.fd[0] >= 0) {
         b->fb = kms_client_fb(&b->planes, count_planes(&b->planes), b->texture->w, b->texture->h, without_alpha(b->format));
-        if (!b->fb) close_planes(&b->planes); // not asked again
+        close_planes(&b->planes); // asked once
     }
     return b->fb;
 }

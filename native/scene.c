@@ -336,7 +336,10 @@ static void verify(void) {
 const Image *scene_only(void) {
     if (!scene.recording || !scene.now.count) return NULL;
     const Op *top = &scene.now.ops[scene.now.count - 1];
-    return top->kind == IMAGE && SDL_RectsEqual(&top->solid, &scene.all) ? &top->image : NULL;
+    SDL_FRect all;
+    SDL_RectToFRect(&scene.all, &all);
+    return top->kind == IMAGE && SDL_RectsEqual(&top->solid, &scene.all) && SDL_RectsEqualFloat(&top->image.to, &all)
+         ? &top->image : NULL;
 }
 
 bool scene_covered_by(uint64_t id) {

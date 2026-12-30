@@ -143,6 +143,7 @@ void out_scan(void) {
     }
     for (int i = 0; i < SCREENS; i++)
         if (!seen[i] && out.screens[i].connected) forget(&out.screens[i]);
+    if (out.kind == KMS) kms_close_gone();
 }
 
 // True when the test's list of displays was rewritten.
@@ -211,11 +212,13 @@ static void settle(Screen *s) {
 
 static void release(Screen *s) {
     if (s->head) {
-        settle(s);
         kms_dark(s->head);
+        settle(s); // for what was on it,
         s->changing = true;
-        settle(s);
+        settle(s); // and what was on its way
     }
+    if (s->prefers) vp_prefer(s->prefers, -1);
+    s->prefers = 0;
     SDL_DestroyTexture(s->frame);
     s->frame = NULL;
     s->head = NULL;
@@ -261,6 +264,7 @@ bool out_enable(int slot, int mode, int x, int y) {
     }
     for (int i = 0; s->head && i < 2; i++) area_add(&s->head->buffers[i].stale, (SDL_Rect){0, 0, w, h});
     scene_forget(slot);
+    s->plug.failed = false;
     return s->on = true;
 }
 
@@ -343,7 +347,7 @@ static void put_on(Screen *s, DmaBuf *b) {
 
 // The frame onto the next buffer, and that buffer onto the display. The frame is kept apart so
 // that a pointer without a plane can move without the host repainting.
-static bool attempt(Screen *s) {
+static bool attempt(Screen *s, bool fence) {
     Head *h = s->head;
     Buffer *b = &h->buffers[h->back], *front = &h->buffers[h->back ^ 1];
     SDL_Renderer *r = out.renderer;
@@ -369,7 +373,7 @@ static bool attempt(Screen *s) {
         area_add(&parts, b->cursor);
         area_add(&changed, b->cursor);
         if (b->pixels) kms_copy(h, b, &parts);
-        else if (kms_waits(h)) c.fence = dmabuf_fence(r);
+        else if (fence) c.fence = dmabuf_fence(r);
         // Not every driver makes the display wait for the drawing.
         if (!b->pixels && c.fence < 0) dmabuf_wait(r);
         c.fb = b->fb;
@@ -378,10 +382,7 @@ static bool attempt(Screen *s) {
     SDL_SetRenderTarget(r, NULL);
     if (!kms_show(h, &c)) {
         int error = errno;
-        if (c.fence >= 0) {
-            close(c.fence);
-            if (error != EACCES && error != EPERM && error != EBUSY) kms_no_fences(h); // the next try waits here
-        }
+        if (c.fence >= 0) close(c.fence);
         errno = error;
         return false;
     }
@@ -397,17 +398,26 @@ static bool attempt(Screen *s) {
 static void compose(Screen *s) {
     Head *h = s->head;
     if (!session_active()) return;
-    while (!attempt(s)) {
+    bool fence = kms_waits(h), cleared = s->trouble;
+    int tries = 0;
+    for (; !attempt(s, fence); tries++) {
         // Another session has the displays now. Coming back sets the mode anew.
         if (errno == EACCES || errno == EPERM) { h->modeset = true; return; }
-        if (!h->modeset) h->modeset = true;
-        else if (h->cursor.id) kms_no_pointer(h); // some can have it only without something else
+        if (fence && errno != EBUSY) fence = false;
+        else if (!h->modeset) h->modeset = true; // which also waits for whatever was busy
+        else if (!cleared) {
+            cleared = true;
+            kms_clear(h);
+            for (int i = 0; i < SCREENS; i++)
+                if (out.screens[i].head && out.screens[i].head->modeset) vp_cursor_moved(i, i); // paint it again
+        } else if (h->cursor.id) kms_no_pointer(h); // some can have it only without something else
         else {
             if (!s->trouble) fprintf(stderr, "Vampire: cannot show anything on %s: %s\n", s->plug.name, strerror(errno));
             s->trouble = true;
             return; // the next frame tries again
         }
     }
+    if (tries == 1 && !fence) kms_no_fences(h); // that was all it took
     s->trouble = false;
     out.cursor_dirty[s - out.screens] = false;
     if (!h->flipping) s->landed = out_now();
@@ -520,7 +530,7 @@ bool out_synced(void) { return out.kind == KMS; }
 // Whether it can take another frame now.
 bool out_ready(int slot) {
     Screen *s = at(slot);
-    return s && s->on && !(out_flipping(slot) && session_active());
+    return s && s->on && !out_flipping(slot) && (out.kind != KMS || session_active());
 }
 
 // Every display shows the last frame painted for it.
@@ -584,10 +594,16 @@ void out_tick(void) {
     for (int i = 0; i < SCREENS; i++) {
         Screen *s = &out.screens[i];
         if (!(slots & (1u << i)) || !out_flipping(i)) continue;
+        uint32_t flip;
+        Landing l = {.period = period(s)};
+        l.at = session_flip(i, &flip, &l.sequence);
+        if (flip != s->head->flip) continue; // of what it showed before a switch or another mode
         s->head->flipping = false;
         settle(s);
-        Landing l = {.vsync = true, .period = period(s), .direct = s->shown};
-        s->landed = l.at = session_flip(i, &l.sequence);
+        l.direct = s->shown;
+        l.vsync = l.at; // a driver without a clock says 0
+        if (!l.at) l.at = out_now();
+        s->landed = l.at;
         vp_landed(i, l);
     }
 }
@@ -600,9 +616,8 @@ bool out_moved(int slot) {
 void out_point(int slot) {
     Screen *s = at(slot);
     if (!s->direct) { compose(s); return; }
-    out.cursor_dirty[slot] = false;
-    // There is no frame to draw the pointer on, so ask for one.
-    if (!point(s) || !kms_show(s->head, &(Commit){.fence = -1})) vp_cursor_moved(slot, slot);
+    if (point(s) && kms_show(s->head, &(Commit){.fence = -1})) out.cursor_dirty[slot] = false;
+    else vp_cursor_moved(slot, slot); // there is no frame to draw the pointer on, so ask for one
 }
 
 bool out_takes(int slot, uint32_t fourcc, uint64_t modifier) {

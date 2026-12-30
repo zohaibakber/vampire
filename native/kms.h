@@ -54,6 +54,7 @@ typedef struct {
     int slot, card, w, h;
     bool modeset;  // its mode has to be set again
     bool flipping; // what was last put on it has not landed yet
+    uint32_t flip; // the number of that, which its event carries too
     Buffer buffers[2];
     int back; // which of them is not on the display
     // The pointer, on a plane of its own.
@@ -74,6 +75,11 @@ Head *kms_light(int slot, const Connector *c, const struct drm_mode_modeinfo *mo
 void kms_dark(Head *h);
 // Turns off what the console or the firmware left on it.
 void kms_blank(const Connector *c);
+// Turns off all of its card, for when what another desktop left there is in the way. Every display
+// of the card has to be shown anew.
+void kms_clear(Head *h);
+// Lets go of cards that were pulled out, once nothing uses them.
+void kms_close_gone(void);
 
 typedef struct {
     uint32_t fb;         // 0 leaves the one there is

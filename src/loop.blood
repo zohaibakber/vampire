@@ -201,6 +201,7 @@ priv fn Loop.clients(mut l: Loop) -> bool needs { Wayland } {
         }
     }
     l.sync_drag()
+    sync_ime_popups()
     true
 }
 

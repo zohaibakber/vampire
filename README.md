@@ -79,9 +79,13 @@ off = true            # ignored while it is the only display
 
 Vampire uses [Switchblade](https://github.com/anomalyco/switchblade) when it is installed, and its own launcher otherwise. The package adds Vampire's commands to Switchblade. Set `launcher` under `[apps]` to `"builtin"` or to another command to change it.
 
+### Input methods
+
+Install `fcitx5` and your language engine (such as `fcitx5-chinese-addons` or `fcitx5-mozc`). In a full session, Vampire starts `fcitx5` automatically and sets `XMODIFIERS=@im=fcitx` for X11 apps; native Wayland apps (GTK4, Qt 6, SDL, terminals, Files and Settings) use `text-input-v3` without `GTK_IM_MODULE` or `QT_IM_MODULE`. To use another input method such as IBus, or when running in a window, add it to `autostart` under `[session]` in `vampire.toml`.
+
 ## Current limits
 
-- Input methods are unsupported. Nothing can be dragged to or from X11 apps, or out of Files.
+- Nothing can be dragged to or from X11 apps, or out of Files. The built-in launcher does not use external input methods.
 - Displays share one text size, taken from the primary display. They cannot mirror or overlap, and there is one graphics card.
 - A touchscreen acts on the laptop's own display, or on the primary one.
 - `theme.font_size` scales Vampire's shell and apps, and defaults to the density of the display. Other apps still draw at scale 1.

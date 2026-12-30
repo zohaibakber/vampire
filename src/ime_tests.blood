@@ -1,0 +1,40 @@
+namespace vampire
+
+test "ime popup sits below the cursor when there is room" {
+    let cur = Rect { x: 120, y: 200, w: 2, h: 20 }
+    assert ime_popup_place(cur, 200, 100, 1040, 660) == (120, 220)
+}
+
+test "ime popup flips above the cursor when there is no room below" {
+    let cur = Rect { x: 120, y: 580, w: 2, h: 20 }
+    assert ime_popup_place(cur, 200, 100, 1040, 660) == (120, 480)
+}
+
+test "ime popup stays inside horizontal and vertical display edges" {
+    // Near right edge: slides left to fit.
+    let right = Rect { x: 950, y: 100, w: 2, h: 20 }
+    assert ime_popup_place(right, 200, 100, 1040, 660) == (840, 120)
+    // Negative cursor x (scrolled off left): clamps to 0.
+    let left = Rect { x: -40, y: 100, w: 2, h: 20 }
+    assert ime_popup_place(left, 200, 100, 1040, 660) == (0, 120)
+    // Near bottom-right corner: flips up AND slides left.
+    let corner = Rect { x: 960, y: 600, w: 2, h: 20 }
+    assert ime_popup_place(corner, 200, 100, 1040, 660) == (840, 500)
+}
+
+test "ime popup picks the larger side and clamps when larger than the screen" {
+    // Cursor at y=200 on a 400px screen, popup is 250px tall: 200px above > 180px below -> flips above, clamps to 0.
+    let mid = Rect { x: 50, y: 200, w: 2, h: 20 }
+    assert ime_popup_place(mid, 100, 250, 800, 400) == (50, 0)
+    // Popup bigger than the display in both axes clamps to (0, 0).
+    assert ime_popup_place(Rect { x: 30, y: 30, w: 2, h: 20 }, 900, 700, 800, 600) == (0, 0)
+}
+
+test "fcitx5 autostart only runs in a standalone session when no IME is configured" {
+    assert should_autostart_fcitx5(true, [], "")
+    assert should_autostart_fcitx5(true, ["waybar", "mako"], "@im=fcitx")
+    assert !should_autostart_fcitx5(false, [], "")
+    assert !should_autostart_fcitx5(true, ["fcitx5 -d"], "")
+    assert !should_autostart_fcitx5(true, ["ibus-daemon -rxRd"], "")
+    assert !should_autostart_fcitx5(true, [], "@im=ibus")
+}

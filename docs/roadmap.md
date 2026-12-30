@@ -14,7 +14,7 @@ Each milestone ends with a demonstration. Keep one Blood package until you have 
 - [x] **Show real content** · Learn protocol state and buffer ownership. Support shared-memory surfaces and the [xdg-shell](https://wayland.app/protocols/xdg-shell) toplevel lifecycle. Display two simple clients, resize them and close one without losing the other.
 - [x] **Route input** · Learn event dispatch. Click between clients and type into each. Implement a Wayland seat, keymap, pointer coordinates and focus transitions. Verify only the focused client receives keystrokes and a workspace switch hides the previous workspace.
 
-- [x] **Run real apps** · Learn protocol roles and process launching. Add popups, window geometry, subsurfaces, the clipboard and server-side title bars. Launch installed apps by name. Dolphin, Ark, System Settings, Ghostty and Foot open and take input.
+- [x] **Run real apps** · Learn protocol roles and process launching. Add popups, window geometry, subsurfaces, input methods, the clipboard and server-side title bars. Launch installed apps by name. Dolphin, Ark, System Settings, Ghostty and Foot open and take input.
 - [x] **Accept GPU buffers** · Learn buffer sharing between processes. Import `linux-dmabuf` buffers so browsers, video and games can use the GPU.
 
 ## 3. A standalone Arch session

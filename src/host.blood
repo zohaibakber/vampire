@@ -36,6 +36,8 @@ extern service Host {
     fn hint(name: std.ffi.CStr, value: [u8]) -> bool = "vp_hint"
     /// Report held keys again and again, as apps want for typing.
     fn repeats(on: bool) = "vp_repeats"
+    fn text_input(win: Window, on: bool, x: i32, y: i32, w: i32, h: i32, cursor: i32) = "vp_text_input"
+    fn text_event() -> std.ffi.CStr = "vp_text"
     fn clip(r: Renderer, rect: ClipRect) -> bool = "SDL_SetRenderClipRect"
     fn copy(text: [u8]) -> bool = "text_copy"
     fn paste() -> std.ffi.CStr = "text_paste"
@@ -179,7 +181,7 @@ extern service Outputs {
 }
 
 extern service Wayland {
-    fn start(r: Renderer) -> Option<std.ffi.CStr> = "vp_start"
+    fn start(r: Renderer, greeter: bool) -> Option<std.ffi.CStr> = "vp_start"
     fn stop() = "vp_stop"
     fn fd() -> i32 = "vp_fd"
     fn event_loop() -> EventLoop = "vp_event_loop"
@@ -236,6 +238,11 @@ extern service Wayland {
     fn touch_motion(id: i32, screen: i32, x: i32, y: i32) = "vp_touch_motion"
     fn touch_up(id: i32) = "vp_touch_up"
     fn touch_cancel() = "vp_touch_cancel"
+    fn ime_popup_info(index: i32, mut sw: i32, mut sh: i32, mut cx: i32, mut cy: i32, mut cw: i32, mut ch: i32, mut pw: i32, mut ph: i32) -> bool = "vp_ime_popup_info"
+    fn ime_popup_place(index: i32, x: i32, y: i32) = "vp_ime_popup_place"
+    fn draw_ime_popups() = "vp_draw_ime_popups"
+    fn ime_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_ime_pointer"
+    fn touch_ime_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_ime_down"
 }
 
 /// The system bus. Replies carry the caller's id. See native/bus.c.

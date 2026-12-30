@@ -47,3 +47,17 @@ bool seat_validate_drag(struct wl_client *client, struct wl_resource *origin, ui
 void seat_end_pointer_grab(void);
 uint32_t seat_next_serial(void);
 uint32_t seat_now(void);
+
+// Helpers for input-method keyboard grabs and virtual keyboards (ime.c).
+struct xkb_context;
+bool seat_valid(struct wl_resource *r);
+const char *seat_keymap_text(size_t *size, uint64_t *id);
+void seat_modifiers(uint32_t *depressed, uint32_t *latched, uint32_t *locked, uint32_t *group);
+void seat_repeat_info(int *rate, int *delay);
+struct xkb_context *seat_xkb_context(void);
+void seat_release_app_keys(void);
+void seat_sync_app_modifiers(void);
+void seat_virtual_key(uint64_t keymap_id, uint32_t format, const char *keymap_text, size_t keymap_size,
+                      uint32_t time, uint32_t evdev, bool down);
+void seat_virtual_modifiers(uint64_t keymap_id, uint32_t format, const char *keymap_text, size_t keymap_size,
+                            uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);

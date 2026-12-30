@@ -170,6 +170,8 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
     if serve && d.screens[at].fullscreen {
         let _ = Wayland.draw(ws.focused() ?? 0, 0, 0, w, h, here)
         Wayland.draw_popups()
+        sync_ime_popups()
+        Wayland.draw_ime_popups()
         Wayland.draw_drag_icon()
         return
     }
@@ -215,6 +217,10 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
     }
     if serve && (d.overlay == .None || !here) { Wayland.draw_popups() }
     if serve { Wayland.draw_layers(true) }
+    if serve && d.overlay == .None {
+        sync_ime_popups()
+        Wayland.draw_ime_popups()
+    }
     if !here {
         if serve { Wayland.draw_drag_icon() }
         return

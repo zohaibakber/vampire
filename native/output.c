@@ -227,7 +227,7 @@ bool out_enable(int slot, int mode, int x, int y) {
     Screen *s = at(slot);
     if (!s || mode < 0 || mode >= s->plug.count) return false;
     int w = s->plug.modes[mode].hdisplay, h = s->plug.modes[mode].vdisplay;
-    bool same = s->on && s->w == w && s->h == h && !memcmp(&s->mode, &s->plug.modes[mode], sizeof s->mode);
+    bool same = s->on && !s->plug.failed && s->w == w && s->h == h && !memcmp(&s->mode, &s->plug.modes[mode], sizeof s->mode);
     int px = 0, py = 0;
     if (same && s->window) SDL_GetWindowPosition(s->window, &px, &py);
     if (out.kind == TEST && !(same && px == x && py == y)) { // showing it again would take X's focus
@@ -378,7 +378,10 @@ static bool attempt(Screen *s) {
     SDL_SetRenderTarget(r, NULL);
     if (!kms_show(h, &c)) {
         int error = errno;
-        if (c.fence >= 0) close(c.fence);
+        if (c.fence >= 0) {
+            close(c.fence);
+            if (error != EACCES && error != EPERM && error != EBUSY) kms_no_fences(h); // the next try waits here
+        }
         errno = error;
         return false;
     }

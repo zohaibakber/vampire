@@ -22,6 +22,7 @@ typedef struct {
     struct drm_mode_modeinfo modes[MODES];
     uint8_t edid[EDID];
     size_t edid_size;
+    bool failed; // the cable's link broke down, so the mode has to be set again even if it is the same
 } Connector;
 
 // card is what SDL opened; gbm and renderer draw on it.
@@ -44,7 +45,7 @@ enum {
     CRTC_ID, FB_ID, SRC_X, SRC_Y, SRC_W, SRC_H, CRTC_X, CRTC_Y, CRTC_W, CRTC_H, IN_FENCE_FD, FB_DAMAGE_CLIPS,
     HOTSPOT_X, HOTSPOT_Y, ROTATION, ALPHA, PLANE_TYPE, IN_FORMATS,
     MODE_ID, ACTIVE, GAMMA_LUT, DEGAMMA_LUT, CTM, VRR_ENABLED,
-    CONNECTOR_EDID, NON_DESKTOP, PROPERTIES
+    CONNECTOR_EDID, NON_DESKTOP, LINK_STATUS, PROPERTIES
 };
 typedef struct { uint32_t id, property[PROPERTIES]; } Object;
 
@@ -82,8 +83,9 @@ typedef struct {
 } Commit;
 // Goes on at the next refresh, with wherever the pointer is. False leaves a reason in errno.
 bool kms_show(Head *h, const Commit *c);
-// It can wait for a fence.
+// It can wait for a fence. Some drivers offer that and then refuse.
 bool kms_waits(const Head *h);
+void kms_no_fences(Head *h);
 // What was drawn there reaches the display's own memory, where it has some.
 void kms_copy(Head *h, Buffer *b, const Area *drawn);
 

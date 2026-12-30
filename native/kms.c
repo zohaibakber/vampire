@@ -53,7 +53,7 @@ static const char *const property_names[PROPERTIES] = {
     [HOTSPOT_Y] = "HOTSPOT_Y", [ROTATION] = "rotation", [ALPHA] = "alpha", [PLANE_TYPE] = "type",
     [IN_FORMATS] = "IN_FORMATS", [MODE_ID] = "MODE_ID", [ACTIVE] = "ACTIVE", [GAMMA_LUT] = "GAMMA_LUT",
     [DEGAMMA_LUT] = "DEGAMMA_LUT", [CTM] = "CTM", [VRR_ENABLED] = "VRR_ENABLED", [CONNECTOR_EDID] = "EDID",
-    [NON_DESKTOP] = "non-desktop",
+    [NON_DESKTOP] = "non-desktop", [LINK_STATUS] = "link-status",
 };
 
 static Object object(int fd, uint32_t id, uint32_t type, uint64_t values[PROPERTIES]) {
@@ -222,7 +222,8 @@ static bool read_connector(int card, uint32_t id, Connector *to) {
     // The kernel fills nothing if the counts grew in between; the next hotplug event reads again.
     bool ok = modes && encoders && !drm(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) && c.count_modes <= room;
     if (ok) {
-        *to = (Connector){.card = card, .id = id, .mm_w = c.mm_width, .mm_h = c.mm_height};
+        *to = (Connector){.card = card, .id = id, .mm_w = c.mm_width, .mm_h = c.mm_height,
+                            .failed = values[LINK_STATUS] != DRM_MODE_LINK_STATUS_GOOD};
         to->count = SDL_min(c.count_modes, MODES);
         memcpy(to->modes, modes, to->count * sizeof *modes);
         snprintf(to->name, sizeof to->name, "%s-%u",
@@ -517,6 +518,7 @@ static bool commit(const Head *h, const Commit *c) {
         put(&r, &h->crtc, CTM, 0);
         put(&r, &h->crtc, VRR_ENABLED, 0);
         put(&r, &h->connector, CRTC_ID, h->crtc.id);
+        put(&r, &h->connector, LINK_STATUS, DRM_MODE_LINK_STATUS_GOOD);
         for (int i = 0; i < h->nothers; i++) put_plane(&r, h, &h->others[i], 0, (SDL_Rect){0});
     }
     if (c->fb) {
@@ -572,6 +574,7 @@ bool kms_show(Head *h, const Commit *c) {
 }
 
 bool kms_waits(const Head *h) { return h->atomic && h->primary.property[IN_FENCE_FD]; }
+void kms_no_fences(Head *h) { h->primary.property[IN_FENCE_FD] = 0; }
 
 // ---- The pointer ----
 

@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "dmabuf.h"
 #include "output.h"
@@ -31,9 +32,10 @@ typedef struct {
 
 typedef struct {
     bool connected, on;
-    bool modeset, flipping, again, stale, painted;
+    bool modeset, flipping, stale, painted;
     char name[32];
     int mm_w, mm_h, count, w, h;
+    uint64_t landed; // when its last frame did
     // KMS
     uint32_t connector, crtc, current, usable; // usable is a mask of CRTC indexes
     struct drm_mode_modeinfo modes[MODES], mode;
@@ -256,14 +258,20 @@ void out_physical(int slot, int *mm_w, int *mm_h) {
     *mm_h = s ? s->mm_h : 0;
 }
 
+// In thousandths of a hertz.
+static int refresh(const struct drm_mode_modeinfo *m) {
+    uint64_t total = (uint64_t)m->htotal * m->vtotal * (m->flags & DRM_MODE_FLAG_DBLSCAN ? 2 : 1);
+    return total ? (int)(m->clock * 1000000ull * (m->flags & DRM_MODE_FLAG_INTERLACE ? 2 : 1) / total) : 60000;
+}
+static uint64_t period(const Screen *s) { return 1000000000000ull / SDL_max(refresh(&s->mode), 1000); }
+
 bool out_mode(int slot, int i, int *w, int *h, int *mhz, bool *preferred) {
     Screen *s = at(slot);
     if (!s || i < 0 || i >= s->count) return false;
     const struct drm_mode_modeinfo *m = &s->modes[i];
-    uint64_t total = (uint64_t)m->htotal * m->vtotal * (m->flags & DRM_MODE_FLAG_DBLSCAN ? 2 : 1);
     *w = m->hdisplay;
     *h = m->vdisplay;
-    *mhz = total ? (int)(m->clock * 1000000ull * (m->flags & DRM_MODE_FLAG_INTERLACE ? 2 : 1) / total) : 60000;
+    *mhz = refresh(m);
     *preferred = m->type & DRM_MODE_TYPE_PREFERRED;
     return true;
 }
@@ -288,7 +296,7 @@ static void release(Screen *s) {
     for (int i = 0; i < 2; i++) drop_buffer(&s->buffers[i]);
     SDL_DestroyTexture(s->frame);
     s->frame = NULL;
-    s->on = s->flipping = s->again = s->painted = false;
+    s->on = s->flipping = s->painted = false;
     s->crtc = 0;
 }
 
@@ -419,8 +427,6 @@ static void compose(Screen *s) {
     int slot = s - out.screens;
     out.cursor_dirty[slot] = false;
     if (!session_active()) return;
-    // A display still waiting for its last frame takes this one when that is done.
-    if (s->flipping) { s->again = true; return; }
     static void (*finish)(void);
     if (!finish) finish = (void (*)(void))SDL_GL_GetProcAddress("glFinish");
     Buffer *b = &s->buffers[s->back];
@@ -460,6 +466,7 @@ bool out_begin(int slot) {
     Screen *s = at(slot);
     if (!s || !s->on) return false;
     out.painting = slot;
+    s->landed = out_now(); // until a flip says otherwise
     return SDL_SetRenderTarget(out.renderer, out.kind == WINDOW ? NULL : s->frame);
 }
 
@@ -495,6 +502,17 @@ bool out_end(int slot) {
     return true; // a failed flip must not end the session
 }
 
+uint64_t out_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+
+bool out_flipping(int slot) { return at(slot) && at(slot)->flipping; }
+uint64_t out_landed(int slot) { return at(slot) ? at(slot)->landed : 0; }
+// Whether displays say when a frame landed. Otherwise that is when it was painted.
+bool out_synced(void) { return out.kind == KMS; }
+
 // Whether it can take another frame now.
 bool out_ready(int slot) {
     Screen *s = at(slot);
@@ -506,21 +524,9 @@ bool out_shown(void) {
     for (int i = 0; i < SCREENS; i++) {
         const Screen *s = &out.screens[i];
         if (!s->on || (out.kind == KMS && !session_active())) continue;
-        if (!s->painted || s->stale || s->flipping || s->again || (out.kind == KMS && s->modeset)) return false;
+        if (!s->painted || s->stale || s->flipping || (out.kind == KMS && s->modeset)) return false;
     }
     return true;
-}
-
-void out_flips(unsigned slots) {
-    for (int i = 0; i < SCREENS; i++) {
-        Screen *s = &out.screens[i];
-        if (!(slots & (1u << i)) || !s->flipping) continue;
-        s->flipping = false;
-        if (s->again) {
-            s->again = false;
-            if (!s->stale) compose(s);
-        }
-    }
 }
 
 void out_cursor_look(CursorLook look) {
@@ -564,18 +570,25 @@ void out_tick(void) {
     if (session_take_remodeset())
         for (int i = 0; i < SCREENS; i++) {
             out.screens[i].modeset = true;
-            out.screens[i].flipping = out.screens[i].again = false;
+            out.screens[i].flipping = false;
         }
-    out_flips(session_take_flips());
+    unsigned slots = session_take_flips();
+    for (int i = 0; i < SCREENS; i++) {
+        Screen *s = &out.screens[i];
+        if (!(slots & (1u << i)) || !s->flipping) continue;
+        s->flipping = false;
+        Landing l = {.vsync = true, .period = period(s)};
+        s->landed = l.at = session_flip(i, &l.sequence);
+        vp_landed(i, l);
+    }
 }
 
-// Show where the pointer went on a display that has nothing else to paint. One that does must
-// be painted instead: each frame shown takes a whole refresh, and the pointer comes along.
-void out_point(int slot) {
+// Whether the pointer moved on a display since its last frame, and showing that frame with it.
+bool out_moved(int slot) {
     Screen *s = at(slot);
-    if (out.kind != KMS || !s || SDL_HasEvent(SDL_EVENT_MOUSE_MOTION)) return;
-    if (out.cursor_dirty[slot] && s->on && s->painted && !s->stale && !s->modeset) compose(s);
+    return out.kind == KMS && s && out.cursor_dirty[slot] && s->on && s->painted && !s->stale && !s->modeset;
 }
+void out_point(int slot) { compose(at(slot)); }
 
 // Before the renderer goes.
 void out_stop(void) {

@@ -208,10 +208,15 @@ extern service Outputs {
     fn end(slot: i32) -> bool = "out_end"
     /// It can take another frame.
     fn ready(slot: i32) -> bool = "out_ready"
+    /// Nanoseconds. Displays tell on the same clock when a frame landed.
+    fn now() -> u64 = "out_now"
+    fn landed(slot: i32) -> u64 = "out_landed"
+    fn synced() -> bool = "out_synced"
     /// The last frame painted for every display has reached it.
     fn shown() -> bool = "out_shown"
     fn cursor(slot: i32, x: i32, y: i32) = "out_cursor"
-    /// Moves the picture of the pointer on a display that is not about to be painted.
+    /// Whether the pointer moved since the last frame, and showing that frame again with it.
+    fn moved(slot: i32) -> bool = "out_moved"
     fn point(slot: i32) = "out_point"
     /// The size of the whole desktop, for devices that report a position.
     fn bounds(w: i32, h: i32) = "out_bounds"

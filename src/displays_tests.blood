@@ -184,3 +184,65 @@ test "Host.wait and native code agree on what an event is called" {
     }
     assert seen.len() == ours.len() + 3
 }
+
+const SIXTY: u64 = 16_666_666
+
+test "a frame is painted shortly before the refresh it is for" {
+    let p = Pace { landed: 1_000_000_000 }
+    assert p.due(1_001_000_000, SIXTY) == 1_000_000_000 + SIXTY - p.lead
+    // Too late for that one by a little: paint at once and perhaps still make it.
+    assert p.due(1_015_000_000, SIXTY) <= 1_015_000_000
+    // A refresh or two without a frame keeps the beat.
+    assert p.due(1_020_000_000, SIXTY) == 1_000_000_000 + 2 * SIXTY - p.lead
+    // After a pause there is nothing to wait for.
+    assert p.due(1_500_000_000, SIXTY) == 1_500_000_000
+    // Before any frame landed, and with a clock that is a little behind.
+    assert Pace {}.due(5_000_000_000, SIXTY) == 5_000_000_000
+    assert p.due(999_000_000, SIXTY) == 1_000_000_000 + SIXTY - p.lead
+}
+
+/// Frames that take `paint` to paint and `after` more to be ready. How many refreshes were missed.
+fn frames(mut p: Pace, count: u64, paint: u64, after: u64) -> u64 {
+    let missed = 0u64
+    let now = p.landed
+    for _ in 0..count {
+        now = std.num.max(now, p.due(now, SIXTY))
+        p.paint(now, SIXTY)
+        p.took(paint)
+        let refresh = p.landed + SIXTY
+        while refresh < now + paint + after { refresh += SIXTY; missed += 1 }
+        p.land(refresh, SIXTY)
+        now = refresh + 100_000
+    }
+    missed
+}
+
+test "how early a frame is begun follows how long frames take" {
+    let p = Pace { landed: 1_000_000_000 }
+    let _ = frames(mut p, 2 * WINDOW, 500_000, 0)
+    assert p.lead == 500_000 + MARGIN
+    // Heavier painting is known at once, whatever the graphics card adds within a few frames.
+    assert frames(mut p, 300, 6_000_000, 0) <= 1
+    assert frames(mut p, 300, 6_000_000, 5_000_000) <= 8
+    // One that needs nearly all of the time is begun as soon as the last one landed.
+    let _ = frames(mut p, 60, 14_900_000, 0)
+    assert frames(mut p, 300, 14_900_000, 0) == 0
+    // And back.
+    let _ = frames(mut p, 80 * WINDOW, 500_000, 0)
+    assert p.lead == 500_000 + MARGIN
+}
+
+test "without a refresh to go by, frames keep the display's rate" {
+    let s = Screen { mhz: 144000 }
+    assert s.period() == 6_944_444
+    let p = Pace { synced: false }
+    let now = 1_000_000_000u64
+    let begun = now
+    for _ in 0..144 {
+        now = std.num.max(now + 300_000, p.due(now + 300_000, s.period()))
+        p.paint(now, s.period())
+        p.took(300_000)
+        p.land(now, s.period())
+    }
+    assert now - begun == 143 * s.period() + 300_000
+}

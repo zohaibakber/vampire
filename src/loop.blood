@@ -78,20 +78,25 @@ fn Loop.run(mut l: Loop) -> u8
         let painted = false
         let soon: Option<u64> = .None
         for i in 0..l.d.screens.len() {
-            if !l.d.screens[i].dirty {
-                Outputs.point(l.d.screens[i].slot)
+            let slot = l.d.screens[i].slot
+            let period = l.d.screens[i].period()
+            l.d.screens[i].pace.land(Outputs.landed(slot), period)
+            if !Outputs.ready(slot) || !(l.d.screens[i].dirty || Outputs.moved(slot)) { continue }
+            let clock = Outputs.now()
+            // Waiting is by the millisecond, so half of one is too little to wait for.
+            let wait = (l.d.screens[i].pace.due(clock, period).saturating_sub(clock) + 500_000) / 1_000_000
+            if wait > 0 {
+                soon = .Some(std.num.min(wait, soon ?? wait))
                 continue
             }
-            if !Outputs.ready(l.d.screens[i].slot) { continue }
-            let wait = l.d.screens[i].frame_at.saturating_sub(now)
-            if wait == 0 {
-                l.d.screens[i].frame_at = now + l.d.screens[i].frame_ms()
+            l.d.screens[i].pace.paint(clock, period)
+            if l.d.screens[i].dirty {
                 if !l.frame(i) { return host_error() }
                 painted = true
-                wait = l.d.screens[i].frame_at.saturating_sub(now)
-                if !l.d.screens[i].dirty { continue }
-            }
-            soon = .Some(std.num.min(wait, soon ?? wait))
+            } else { Outputs.point(slot) }
+            l.d.screens[i].pace.took(Outputs.now() - clock)
+            // Painting can ask for another frame.
+            if l.d.screens[i].dirty { soon = .Some(0) }
         }
         if painted && l.serve {
             Wayland.focus(l.d.screens[l.d.on].slot, if l.focused && l.d.overlay == .None { l.d.focused() } else { 0 })
@@ -155,6 +160,7 @@ priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
     l.d.plug(found)
     let wide = 0i32
     let high = 0i32
+    for s in mut l.d.screens { s.pace.synced = Outputs.synced() }
     for s in l.d.screens {
         if l.serve { Wayland.screen(s.slot, s.x, s.y, s.w, s.h, s.mhz, s.mm_w, s.mm_h, s.name, s.about) }
         wide = std.num.max(wide, s.x + s.w)

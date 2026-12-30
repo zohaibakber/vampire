@@ -18,5 +18,7 @@ SDL_Rect screen_box(int slot);
 // The slot a client's wl_output stands for, or -1.
 int screen_of(struct wl_resource *output);
 void screen_enter(struct wl_resource *surface, int slot, bool entered);
+// Every wl_output through which this client knows the display.
+void screen_each(int slot, struct wl_client *client, void (*fn)(struct wl_resource *output, void *data), void *data);
 // Told of every wl_output a client binds.
 void screen_on_bound(void (*fn)(int slot, struct wl_resource *output));

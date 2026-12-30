@@ -50,16 +50,76 @@ struct Screen {
     /// The top bar's buttons, and the width they were packed for.
     items: Vec<BarItem> = []
     packed: i32 = -1
-    /// Something on it is out of date, and when it may next be drawn.
+    /// Something on it is out of date.
     dirty: bool = true
-    frame_at: u64 = 0
+    pace: Pace = Pace {}
 }
 
 /// Big enough to draw in.
 fn Screen.usable(s: Screen) -> bool { s.w >= 320 && s.h >= 152 }
 
-/// Clients that redraw nonstop are held to the display's refresh rate.
-fn Screen.frame_ms(s: Screen) -> u64 { (1000000 / std.num.max(s.mhz, 1000)).to_u64() }
+/// How long it shows each frame, in nanoseconds.
+fn Screen.period(s: Screen) -> u64 { 1_000_000_000_000 / std.num.max(s.mhz, 1000).to_u64() }
+
+const MARGIN: u64 = 1_500_000
+const WINDOW: u64 = 60
+
+/// When a display gets its next frame: shortly before it refreshes, so that what apps draw
+/// until then is in it. How shortly is learned from how long frames take and which came too late.
+@derive(Copy)
+struct Pace {
+    /// Off for a window, which does not say when a frame landed. Then only the rate is kept.
+    synced: bool = true
+    /// When the last frame landed, and the refresh the one under way is meant for, or 0.
+    landed: u64 = 0
+    aim: u64 = 0
+    /// How long before the refresh to begin. What painting does not account for is extra.
+    lead: u64 = 4_000_000
+    extra: u64 = 0
+    /// The slowest painting among the last frames, and how many those are.
+    worst: u64 = 0
+    seen: u64 = 0
+}
+
+/// When to paint for the first refresh that can still be made.
+fn Pace.due(p: Pace, now: u64, period: u64) -> u64 {
+    // After a pause there is nothing to wait for.
+    if now >= p.landed + 4 * period { return now }
+    let next = p.landed + period * (now.saturating_sub(p.landed) / period + 1)
+    if p.synced { next - std.num.min(p.lead, period) } else { next }
+}
+
+fn Pace.paint(mut p: Pace, now: u64, period: u64) {
+    let due = p.due(now, period)
+    // One begun late says nothing about how long a frame takes.
+    p.aim = if p.synced && now < p.landed + 4 * period && now < due + 1_000_000 { due + std.num.min(p.lead, period) } else { 0 }
+}
+
+/// Painting took this long.
+fn Pace.took(mut p: Pace, time: u64) {
+    p.worst = std.num.max(p.worst, time)
+    p.lead = std.num.max(p.lead, time + p.extra + MARGIN)
+}
+
+/// The last frame landed then.
+fn Pace.land(mut p: Pace, at: u64, period: u64) {
+    if at == p.landed { return }
+    if p.aim > 0 {
+        if at > p.aim + period / 2 {
+            p.extra = std.num.min(p.extra + 1_000_000, period)
+            p.lead += 1_000_000
+        }
+        p.seen += 1
+        if p.seen == WINDOW {
+            p.extra = p.extra.saturating_sub(250_000)
+            p.lead = p.worst + p.extra + MARGIN
+            p.worst = 0
+            p.seen = 0
+        }
+    }
+    p.landed = at
+    p.aim = 0
+}
 
 /// A laptop's own panel, which a closed lid hides.
 fn internal(name: str) -> bool { name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI") }

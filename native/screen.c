@@ -182,14 +182,18 @@ int screen_of(Resource *output) {
     return -1;
 }
 
-void screen_enter(Resource *surface, int slot, bool entered) {
+void screen_each(int slot, Client *client, void (*fn)(Resource *output, void *data), void *data) {
     if (slot < 0 || slot >= SCREENS || !heads[slot]) return;
     Resource *r;
-    wl_resource_for_each(r, &heads[slot]->outputs) {
-        if (wl_resource_get_client(r) != wl_resource_get_client(surface)) continue;
-        if (entered) wl_surface_send_enter(surface, r);
-        else wl_surface_send_leave(surface, r);
-    }
+    wl_resource_for_each(r, &heads[slot]->outputs)
+        if (wl_resource_get_client(r) == client) fn(r, data);
+}
+
+static void enter(Resource *output, void *surface) { wl_surface_send_enter(surface, output); }
+static void leave(Resource *output, void *surface) { wl_surface_send_leave(surface, output); }
+
+void screen_enter(Resource *surface, int slot, bool entered) {
+    screen_each(slot, wl_resource_get_client(surface), entered ? enter : leave, surface);
 }
 
 void screen_on_bound(void (*fn)(int slot, Resource *output)) { bound = fn; }

@@ -2,6 +2,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 // Main thread. Idempotent; starts on the first call, which must follow window creation.
 void vp_session_start(void);
@@ -18,5 +19,7 @@ bool session_active(void);         // our VT is showing
 bool session_take_remodeset(void); // the display modes are gone
 bool session_take_stale(void);     // old frames must not be shown again
 unsigned session_take_flips(void); // slots whose flip finished
+// When a slot's last flip finished, in nanoseconds, and the display's own count of refreshes.
+uint64_t session_flip(int slot, uint32_t *sequence);
 void session_bounds(int w, int h); // of all displays, for absolute pointers
 bool session_lid_closed(void);

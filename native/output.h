@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "present.h"
 
 #define SCREENS 8
 
@@ -18,4 +19,7 @@ void vp_cursor_moved(int old, int slot);
 void out_cursor_look(CursorLook look);
 // Flips finished, cursor moves and VT switches. Called by the host loop before it waits.
 void out_tick(void);
-void out_flips(unsigned slots);
+// The last frame for this display is still on its way.
+bool out_flipping(int slot);
+uint64_t out_now(void); // nanoseconds, on the clock that displays report in
+void vp_landed(int slot, Landing landing);

@@ -15,6 +15,7 @@
 #include "dmabuf.h"
 #include "layer.h"
 #include "output.h"
+#include "present.h"
 #include "screen.h"
 #include "scale.h"
 #include "generated/input-method-v2.h"
@@ -41,7 +42,7 @@ typedef struct {
 typedef struct {
     Resource *buffer;
     struct wl_listener gone;
-    struct wl_list frames;
+    struct wl_list frames, feedback;
     SDL_FRect source; // viewport crop of the buffer; empty means all of it
     int w, h;         // viewport destination; 0 means unset
     int scale;        // buffer pixels per surface unit, before viewport
@@ -52,7 +53,7 @@ typedef struct {
 } State;
 
 typedef struct {
-    struct wl_list link, frames;
+    struct wl_list link, frames, feedback;
     State pending, ready; // requested; committed and, for a synchronized subsurface, awaiting its parent
     Resource *surface, *xdg, *top, *popup, *sub, *viewport, *fractional;
     Layer *layer;
@@ -144,12 +145,13 @@ static void discard(State *c) {
 
 static void drop_frame(Resource *r) { wl_list_remove(wl_resource_get_link(r)); }
 
-static void finish_frames(struct wl_list *frames, bool send) {
+static void drop_frames(struct wl_list *frames) {
     Resource *cb, *next;
-    wl_resource_for_each_safe(cb, next, frames) {
-        if (send) wl_callback_send_done(cb, (uint32_t)SDL_GetTicks());
-        wl_resource_destroy(cb);
-    }
+    wl_resource_for_each_safe(cb, next, frames) wl_resource_destroy(cb);
+}
+
+static struct wl_list *pending_feedback(Resource *surface) {
+    return &((Surface *)wl_resource_get_user_data(surface))->pending.feedback;
 }
 
 static void drop_texture(Surface *s) {
@@ -301,9 +303,12 @@ static void destroyed(Resource *r) {
         s->surface = NULL;
         drop_buffer(&s->pending);
         discard(&s->ready);
-        finish_frames(&s->pending.frames, false);
-        finish_frames(&s->ready.frames, false);
-        finish_frames(&s->frames, false);
+        drop_frames(&s->pending.frames);
+        drop_frames(&s->ready.frames);
+        drop_frames(&s->frames);
+        present_discard(&s->pending.feedback);
+        present_discard(&s->ready.feedback);
+        present_discard(&s->feedback);
         free(s->pending.input);
         free(s->ready.input);
         free(s->input);
@@ -600,6 +605,9 @@ static void show(Surface *s) {
     State *c = &s->ready;
     wl_list_insert_list(s->frames.prev, &c->frames);
     wl_list_init(&c->frames);
+    present_discard(&s->feedback); // it was for the content before
+    wl_list_insert_list(&s->feedback, &c->feedback);
+    wl_list_init(&c->feedback);
     move_input(c, &s->input);
     damage(s);
     // Discard what will never be shown, such as popups whose client has not seen popup_done yet.
@@ -721,6 +729,9 @@ static void commit(Surface *s) {
     to->h = from->h;
     wl_list_insert_list(to->frames.prev, &from->frames);
     wl_list_init(&from->frames);
+    present_discard(&to->feedback);
+    wl_list_insert_list(&to->feedback, &from->feedback);
+    wl_list_init(&from->feedback);
     if (from->input_set) {
         move_input(from, &to->input);
         to->input_set = true;
@@ -801,6 +812,9 @@ static int request(const void *type, void *target, uint32_t op,
             wl_list_init(&s->frames);
             wl_list_init(&s->pending.frames);
             wl_list_init(&s->ready.frames);
+            wl_list_init(&s->feedback);
+            wl_list_init(&s->pending.feedback);
+            wl_list_init(&s->ready.feedback);
             wl_list_insert(surfaces.prev, &s->link);
             s->pending.scale = 1;
             s->id = ++serial;
@@ -1157,7 +1171,7 @@ void vp_draw_cursor(int slot, int x, int y) {
     put(s, slot);
     render(s, (SDL_FRect){0, 0, s->w, s->h},
            (SDL_FRect){x + pixels(s, s->offset_x), y + pixels(s, s->offset_y), s->w, s->h});
-    finish_frames(&s->frames, true);
+    present_drawn(slot, &s->frames, &s->feedback);
 }
 
 static bool claim_drag_icon(Resource *icon, bool commit) {
@@ -1223,7 +1237,7 @@ const char *vp_start(SDL_Renderer *r, bool greeter) {
     if (!display || wl_display_init_shm(display) < 0 ||
         !seat_init(display) || (!greeter && !ime_init(display, &ime_host)) ||
         !clipboard_init(display) || !decoration_init(display) ||
-        !screen_init(display) || !scale_init(display, fraction_for) ||
+        !present_init(display, pending_feedback) || !screen_init(display) || !scale_init(display, fraction_for) ||
         !wl_global_create(display, &zwp_idle_inhibit_manager_v1_interface, 1, NULL, bind_inhibit) ||
         !wl_global_create(display, &wl_compositor_interface, 6, (void *)&wl_compositor_interface, bind_global) ||
         !wl_global_create(display, &wl_subcompositor_interface, 1, (void *)&wl_subcompositor_interface, bind_global) ||
@@ -1747,12 +1761,17 @@ void vp_presented(int screen) {
     wl_list_for_each(s, &surfaces, link) {
         if (s->screen != screen) continue;
         // Withhold frame callbacks while a workspace is hidden.
-        if (s->drawn) finish_frames(&s->frames, true);
+        if (s->drawn) present_drawn(screen, &s->frames, &s->feedback);
         else if (s->visible && s->active) configure(s, s->width, s->height, false);
         s->shown = s->drawn;
         s->drawn = false;
     }
+    if (!out_flipping(screen)) vp_landed(screen, (Landing){.at = out_now()});
     wl_display_flush_clients(display);
+}
+
+void vp_landed(int slot, Landing landing) {
+    if (display) present_landed(slot, landing);
 }
 
 // Nothing may take input any more: the screen is locking.
@@ -1799,6 +1818,7 @@ void vp_screen_gone(int screen) {
         put(s, -1);
         s->shown = s->drawn = false;
     }
+    vp_landed(screen, (Landing){.at = out_now()});
     screen_remove(screen);
     wl_display_flush_clients(display);
 }

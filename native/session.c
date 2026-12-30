@@ -50,7 +50,8 @@ static struct {
     bool started, direct;
     atomic_bool controlled, active, stop, release, remodeset, stale, lid_closed;
     atomic_int width, height, drm, touch_count;
-    atomic_uint flips;
+    atomic_uint flips, sequence[32];
+    atomic_ullong flipped[32];
     int wake, tty;
     atomic_int cards[CARDS];
     SDL_Semaphore *ready;
@@ -679,7 +680,10 @@ static void read_flips(int fd) {
         if (event.type == DRM_EVENT_FLIP_COMPLETE) {
             struct drm_event_vblank done;
             memcpy(&done, at, sizeof done);
-            atomic_fetch_or(&s.flips, 1u << (done.user_data & 31));
+            int slot = done.user_data & 31;
+            atomic_store(&s.flipped[slot], done.tv_sec * 1000000000ull + done.tv_usec * 1000ull);
+            atomic_store(&s.sequence[slot], done.sequence);
+            atomic_fetch_or(&s.flips, 1u << slot);
             push(EVENT_FLIP);
         }
         at += event.length;
@@ -824,6 +828,11 @@ bool session_active(void) { return atomic_load(&s.active); }
 bool session_take_remodeset(void) { return atomic_exchange(&s.remodeset, false); }
 bool session_take_stale(void) { return atomic_exchange(&s.stale, false); }
 unsigned session_take_flips(void) { return atomic_exchange(&s.flips, 0); }
+uint64_t session_flip(int slot, uint32_t *sequence) {
+    *sequence = atomic_load(&s.sequence[slot]);
+    return atomic_load(&s.flipped[slot]);
+}
+
 bool session_lid_closed(void) { return atomic_load(&s.lid_closed); }
 
 void session_bounds(int w, int h) {

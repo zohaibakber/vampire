@@ -1,5 +1,5 @@
 PROTOCOLS := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
-GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf fractional-scale viewporter wlr-layer-shell ext-data-control wlr-data-control text-input-v3 input-method-v2 virtual-keyboard-v1,native/generated/$(p).c native/generated/$(p).h) native/generated/viewporter-client.h
+GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf fractional-scale viewporter wlr-layer-shell ext-data-control wlr-data-control text-input-v3 input-method-v2 virtual-keyboard-v1 presentation-time,native/generated/$(p).c native/generated/$(p).h) native/generated/viewporter-client.h
 
 .PHONY: build prepare check smoke
 build: prepare
@@ -16,6 +16,7 @@ native/generated/idle-inhibit.%: XML = $(PROTOCOLS)/unstable/idle-inhibit/idle-i
 
 native/generated/linux-dmabuf.%: XML = $(PROTOCOLS)/stable/linux-dmabuf/linux-dmabuf-v1.xml
 native/generated/fractional-scale.%: XML = $(PROTOCOLS)/staging/fractional-scale/fractional-scale-v1.xml
+native/generated/presentation-time.%: XML = $(PROTOCOLS)/stable/presentation-time/presentation-time.xml
 native/generated/viewporter.%: XML = $(PROTOCOLS)/stable/viewporter/viewporter.xml
 native/generated/wlr-layer-shell.%: XML = native/protocols/wlr-layer-shell-unstable-v1.xml
 
@@ -43,7 +44,7 @@ check: prepare
 	blood lint
 
 # Each runs on its own private display, socket and bus, so they run side by side.
-SMOKE := input popup layer bus greeter job sound shot notify settings files files_drag xwayland dnd displays scale ime
+SMOKE := input popup present layer bus greeter job sound shot notify settings files files_drag xwayland dnd displays scale ime
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build
 	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)

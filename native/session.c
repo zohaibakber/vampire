@@ -322,12 +322,18 @@ static void added(struct libinput_device *device) {
             }
 }
 
+// The event has the device too, so unref would return it.
+static void drop_device(struct libinput_device **held) {
+    if (*held) libinput_device_unref(*held);
+    *held = NULL;
+}
+
 static void removed(struct libinput_device *device) {
     for (int i = 0; i < KEYBOARDS; i++)
-        if (s.keyboards[i] == device) s.keyboards[i] = libinput_device_unref(device);
+        if (s.keyboards[i] == device) drop_device(&s.keyboards[i]);
     for (int i = 0; i < TOUCH_DEVICES; i++)
         if (s.touch_devs[i] == device) {
-            s.touch_devs[i] = libinput_device_unref(device);
+            drop_device(&s.touch_devs[i]);
             if (atomic_fetch_sub(&s.touch_count, 1) == 1) push(EVENT_TOUCH_CHANGED);
         }
 }
@@ -643,10 +649,8 @@ static bool setup(void) {
 
 static void teardown(void) {
     uninhibit();
-    for (int i = 0; i < KEYBOARDS; i++)
-        if (s.keyboards[i]) s.keyboards[i] = libinput_device_unref(s.keyboards[i]);
-    for (int i = 0; i < TOUCH_DEVICES; i++)
-        if (s.touch_devs[i]) s.touch_devs[i] = libinput_device_unref(s.touch_devs[i]);
+    for (int i = 0; i < KEYBOARDS; i++) drop_device(&s.keyboards[i]);
+    for (int i = 0; i < TOUCH_DEVICES; i++) drop_device(&s.touch_devs[i]);
     atomic_store(&s.touch_count, 0);
     if (s.input) s.input = libinput_unref(s.input);
     s.hotplug = udev_monitor_unref(s.hotplug);

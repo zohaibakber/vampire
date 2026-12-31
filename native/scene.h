@@ -22,6 +22,7 @@ typedef struct {
 } Image;
 void scene_image(SDL_Renderer *renderer, const Image *image);
 void scene_clip(const SDL_Rect *clip);
+void scene_clip_round(const SDL_Rect *clip, int radius);
 const Image *scene_only(void);
 void scene_skip(void);
 bool scene_covered_by(uint64_t id);

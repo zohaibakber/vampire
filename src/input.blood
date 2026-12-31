@@ -32,11 +32,12 @@ enum Action {
     Mute,
     MicMute,
     Brightness { delta: i32 },
+    SetBrightness { percent: i32 },
 }
 
 fn is_media_action(action: Action) -> bool {
     action is .Volume { .. } || action is .SetVolume { .. }
-        || action == .Mute || action == .MicMute || action is .Brightness { .. }
+        || action == .Mute || action == .MicMute || action is .Brightness { .. } || action is .SetBrightness { .. }
         || action is .Media { .. }
 }
 
@@ -82,16 +83,22 @@ fn Desktop.pick(d: Desktop, row: u64) -> Action {
             if i < BUILTINS_COUNT { parse_action(COMMANDS[i].1) ?? .Ignore } else { .Launch { app: i } }
         },
         .Power => if row < d.acts().len() { .Power { act: d.acts()[row] } } else { .Ignore },
+        .Display => if row == 0 { .Appearance { mode: .Toggle } } else { .Ignore },
         .Network | .Bluetooth | .Sound | .Notices => if row < d.rows.len() { .Choose { row } } else { .Ignore },
         _ => .Ignore,
     }
+}
+
+// What the open popover's slider sets.
+fn Desktop.slid(d: Desktop, percent: i32) -> Action {
+    if d.overlay == .Display { .SetBrightness { percent } } else { .SetVolume { percent } }
 }
 
 fn Desktop.lines(d: Desktop) -> u64 {
     match d.overlay {
         .Apps => d.hits.len(),
         .Power => d.acts().len(),
-        .Network | .Bluetooth | .Sound | .Notices => d.rows.len(),
+        .Network | .Bluetooth | .Sound | .Display | .Notices => d.rows.len(),
         _ => 0,
     }
 }
@@ -165,6 +172,8 @@ fn overlay_key(mut d: Desktop, key: i32, typed: str) -> Action {
         KEY_ARROW_DOWN | KEY_TAB if rows > 0 => { d.choice = (d.choice + 1) % rows },
         KEY_ARROW_LEFT if d.overlay == .Sound => return .Volume { delta: -VOLUME_STEP },
         KEY_ARROW_RIGHT if d.overlay == .Sound => return .Volume { delta: VOLUME_STEP },
+        KEY_ARROW_LEFT if d.overlay == .Display => return .Brightness { delta: -BRIGHTNESS_STEP },
+        KEY_ARROW_RIGHT if d.overlay == .Display => return .Brightness { delta: BRIGHTNESS_STEP },
         'm' if d.overlay == .Sound => return .Mute,
         _ => {
             if d.overlay != .Apps { return .Ignore }
@@ -272,9 +281,9 @@ fn Pointer.event(mut p: Pointer, mut d: Desktop, kind: i32, e: Event, serve: boo
         if kind == BUTTON_UP && code == 272 && d.pressed != .Ignore { return d.commit_press(hit) }
         if kind == MOTION { d.point(hit) }
     }
-    if p.sliding && d.overlay == .Sound {
+    if p.sliding && (d.overlay == .Sound || d.overlay == .Display) {
         p.sliding = kind == MOTION
-        return .SetVolume { percent: slider_percent(d.sound_slider(panel(d, area)), e.x) }
+        return d.slid(slider_percent(d.sound_slider(panel(d, area)), e.x))
     }
     if !serve { return .Ignore }
     if kind == BUTTON_UP && p.buttons != 0 {
@@ -323,10 +332,10 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
                     }
                 }
             }
-            if d.overlay == .Sound {
+            if d.overlay == .Sound || (d.overlay == .Display && d.gauges.brightness >= 0) {
                 let bar = d.sound_slider(p)
-                if inset(bar, -d.px(12)).contains(x, y) { return .SetVolume { percent: slider_percent(bar, x) } }
-                if d.sound_mute(p).contains(x, y) { return .Mute }
+                if inset(bar, -d.px(12)).contains(x, y) { return d.slid(slider_percent(bar, x)) }
+                if d.overlay == .Sound && d.sound_mute(p).contains(x, y) { return .Mute }
             }
             let first = d.first_row(p)
             for i in 0..d.visible_rows(p) {
@@ -356,7 +365,7 @@ fn Desktop.bar_click(d: Desktop, x: i32, y: i32) -> Action {
 fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: bool) -> Action needs { Wayland } {
     if serve && d.overlay != .None {
         let action = overlay_click(d, area, p.x, p.y, code)
-        p.sliding = action is .SetVolume { .. }
+        p.sliding = action is .SetVolume { .. } || action is .SetBrightness { .. }
         if action == .Ignore || p.sliding || d.overlay.secure() { return action }
         return d.arm(action)
     }

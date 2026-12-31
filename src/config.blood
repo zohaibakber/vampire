@@ -2,13 +2,13 @@ namespace vampire
 
 @derive(Copy, Eq, Show)
 struct Theme {
-    background: u32 = 0x110F15
-    surface: u32 = 0x18151F
-    raised: u32 = 0x231F29
-    line: u32 = 0x39333F
-    text: u32 = 0xF6EEF0
-    muted: u32 = 0xB3A5AF
-    accent: u32 = 0xFF617B
+    background: u32 = 0x0B0A0C
+    surface: u32 = 0x161418
+    raised: u32 = 0x232026
+    line: u32 = 0x2E2B32
+    text: u32 = 0xF3F1F5
+    muted: u32 = 0x9D98A5
+    accent: u32 = 0xDF2443
 }
 
 fn Theme.tint(t: Theme, strength: u32) -> u32 { blend(t.background, t.accent, strength) }
@@ -80,11 +80,11 @@ struct Config {
     main: i32 = ALT
     theme: Theme = Theme {}
     appearance: str = ""
-    font: str = "sans-serif"
+    font: str = "Inter"
     font_size: i32 = 14
     app_scale: i32 = 0
     workspaces: u64 = 4
-    gap: i32 = 5
+    gap: i32 = 4
     split: i32 = 50
     bar: bool = true
     clock_24h: bool = true
@@ -198,7 +198,10 @@ fn parse_action(command: str) -> Option<Action> {
         return match rest {
             "up" => .Some(.Brightness { delta: BRIGHTNESS_STEP }),
             "down" => .Some(.Brightness { delta: -BRIGHTNESS_STEP }),
-            _ => .None,
+            _ => {
+                let n = std.num.parse_u64(rest) ?? 0
+                if n == 0 || n > 100 { .None } else { .Some(.SetBrightness { percent: n.to_i32() }) }
+            },
         }
     }
     if words[0] == "media" {
@@ -229,6 +232,8 @@ fn parse_action(command: str) -> Option<Action> {
         "notifications" => .Show { overlay: .Notices },
         "quiet" => .Quiet,
         "sound" => .Show { overlay: .Sound },
+        "display" => .Show { overlay: .Display },
+        "battery" => .Show { overlay: .Battery },
         "files" => .Start { app: .Files },
         "settings" => .Start { app: .Settings },
         "terminal" => .Terminal,

@@ -4,10 +4,41 @@
 
 #define NEXT "vampire.fallback"
 
+// Inter ships inside the program, so every Vampire surface has it with nothing to install.
+static const unsigned char regular[] = {
+#embed "../assets/fonts/Inter-Regular.otf"
+};
+static const unsigned char medium[] = {
+#embed "../assets/fonts/Inter-Medium.otf"
+};
+static const unsigned char semibold[] = {
+#embed "../assets/fonts/Inter-SemiBold.otf"
+};
+static const unsigned char display[] = {
+#embed "../assets/fonts/InterDisplay-SemiBold.otf"
+};
+
+typedef enum { REGULAR, MEDIUM, SEMIBOLD, DISPLAY } Weight;
+static const struct { const unsigned char *data; size_t size; int weight; } faces[] = {
+    [REGULAR] = {regular, sizeof regular, FC_WEIGHT_REGULAR},
+    [MEDIUM] = {medium, sizeof medium, FC_WEIGHT_MEDIUM},
+    [SEMIBOLD] = {semibold, sizeof semibold, FC_WEIGHT_DEMIBOLD},
+    [DISPLAY] = {display, sizeof display, FC_WEIGHT_DEMIBOLD},
+};
+
 typedef struct {
     char *path;
     int face;
 } Seen;
+
+// Letters sit where Inter spaces them and not on whole pixels, which is what keeps small text even.
+static void polish(TTF_Font *font) { if (font) TTF_SetFontHinting(font, TTF_HINTING_LIGHT_SUBPIXEL); }
+
+static TTF_Font *open_own(Weight w, float size) {
+    TTF_Font *font = TTF_OpenFontIO(SDL_IOFromConstMem(faces[w].data, faces[w].size), true, size);
+    polish(font);
+    return font;
+}
 
 static TTF_Font *open_match(const char *family, FcChar32 sample, float size, Seen seen[], int *count, int cap, int weight) {
     FcPattern *want = FcPatternCreate(), *got = NULL;
@@ -42,6 +73,7 @@ static TTF_Font *open_match(const char *family, FcChar32 sample, float size, See
             SDL_SetNumberProperty(p, TTF_PROP_FONT_CREATE_FACE_NUMBER, face);
             font = TTF_OpenFontWithProperties(p);
             SDL_DestroyProperties(p);
+            polish(font);
             char *copy = SDL_strdup((char *)path);
             if (copy) seen[(*count)++] = (Seen){copy, face};
         }
@@ -52,14 +84,17 @@ static TTF_Font *open_match(const char *family, FcChar32 sample, float size, See
     return font;
 }
 
-static TTF_Font *open_weight(const char *family, size_t len, float size, bool fallbacks, int weight) {
+static TTF_Font *open_weight(const char *family, size_t len, float size, bool fallbacks, Weight which) {
     if (!family || !len || family[len - 1] || size <= 0.f) return NULL;
     static const FcChar32 samples[] = {0x2022, 0x2026, 0x23FB, 0x221A, 0x0416, 0x03A9, 0x05D0, 0x0627, 0x0905,
         0x0995, 0x0BA4, 0x0C24, 0x0E01, 0x10D0, 0x0531, 0x4E2D, 0x3042, 0xAC00};
+    int weight = faces[which].weight;
     int cap = (int)SDL_arraysize(samples) + 1;
     Seen seen[SDL_arraysize(samples) + 1];
     int count = 0;
-    TTF_Font *font = open_match(family, 0, size, seen, &count, cap, weight), *last = font;
+    TTF_Font *font = SDL_strcasecmp(family, "Inter") ? NULL : open_own(which, size);
+    if (!font) font = open_match(family, 0, size, seen, &count, cap, weight);
+    TTF_Font *last = font;
     if (!font) SDL_SetError("no usable font. Install one, for example noto-fonts");
     for (size_t i = 0; font && fallbacks && i < SDL_arraysize(samples); i++) {
         if (TTF_FontHasGlyph(font, samples[i])) continue;
@@ -77,11 +112,19 @@ static TTF_Font *open_weight(const char *family, size_t len, float size, bool fa
 }
 
 TTF_Font *font_open(const char *family, size_t len, float size, bool fallbacks) {
-    return open_weight(family, len, size, fallbacks, FC_WEIGHT_REGULAR);
+    return open_weight(family, len, size, fallbacks, REGULAR);
+}
+
+TTF_Font *font_medium(const char *family, size_t len, float size) {
+    return open_weight(family, len, size, true, MEDIUM);
 }
 
 TTF_Font *font_heading(const char *family, size_t len, float size) {
-    return open_weight(family, len, size, true, FC_WEIGHT_DEMIBOLD);
+    return open_weight(family, len, size, true, SEMIBOLD);
+}
+
+TTF_Font *font_display(const char *family, size_t len, float size) {
+    return open_weight(family, len, size, false, DISPLAY);
 }
 
 void font_close(TTF_Font *font) {
@@ -122,6 +165,10 @@ const char *font_families(void) {
             len += n;
             buf[len++] = '\n';
         }
+    }
+    if (buf && len + 7 <= cap) {
+        SDL_memcpy(buf + len, "Inter\n", 6);
+        len += 6;
     }
     if (buf) buf[len] = 0;
     if (fs) FcFontSetDestroy(fs);

@@ -1349,7 +1349,13 @@ const char *vp_title(uint64_t id) {
     return s && s->title ? s->title : "";
 }
 
-void vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
+// Where the next window is shown while its tile moves. The client is only ever told where the tile ends up.
+static SDL_Rect look;
+void vp_look(int x, int y, int w, int h) { look = (SDL_Rect){x, y, w, h}; }
+
+void vp_draw(uint64_t id, int x, int y, int w, int h, int radius, bool active) {
+    SDL_Rect at = SDL_RectEmpty(&look) ? (SDL_Rect){x, y, w, h} : look;
+    look = (SDL_Rect){0};
     Surface *s;
     wl_list_for_each(s, &surfaces, link) {
         if (s->id != id || !s->visible) continue;
@@ -1361,10 +1367,10 @@ void vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
             s->height = h;
         } else configure(s, w, h, active);
         s->drawn = s->shown = true;
-        s->host_x = x;
-        s->host_y = y;
+        s->host_x = x = at.x;
+        s->host_y = y = at.y;
         SDL_Rect g = geometry(s);
-        scene_clip(&(SDL_Rect){x, y, w, h});
+        scene_clip_round(&at, radius);
         draw_subsurfaces(s, x - g.x, y - g.y, true, 0);
         if (s->texture) render(s, (SDL_FRect){g.x, g.y, g.w, g.h},
                                (SDL_FRect){x, y, tile_extent(s, g.w, w), tile_extent(s, g.h, h)});

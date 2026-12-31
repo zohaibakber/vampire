@@ -56,6 +56,9 @@ struct Desktop {
     confirm_after: u64 = 0
     close_after: u64 = 0
     fade: Fade = Fade {}
+    now: u64 = 0
+    newborn: u64 = 0
+    halo: Place = Place {}
     desks: Vec<Workspace> = [Workspace {}, Workspace {}, Workspace {}, Workspace {}]
     screens: Vec<Screen> = [Screen {}]
     on: u64 = 0
@@ -133,9 +136,9 @@ fn Desktop.area(d: Desktop, s: Screen) -> Rect {
     let e = s.edges
     let w = s.w
     let h = s.h
-    let top = std.num.max(if d.cfg.bar { d.px(48) } else { d.px(6) }, e.y + d.px(4))
-    let bottom = std.num.max(if d.show_hints(h) { d.px(40) } else { d.px(6) }, e.h + d.px(4))
-    Rect { x: d.px(6) + e.x, y: top, w: w - d.px(12) - e.x - e.w, h: h - top - bottom }
+    let top = std.num.max(if d.cfg.bar { d.px(BAR_HEIGHT) } else { d.px(4) }, e.y + d.px(4))
+    let bottom = std.num.max(if d.show_hints(h) { d.px(40) } else { d.px(4) }, e.h + d.px(4))
+    Rect { x: d.px(4) + e.x, y: top, w: w - d.px(8) - e.x - e.w, h: h - top - bottom }
 }
 
 fn Desktop.work(d: Desktop) -> Rect { d.area(d.screens[d.on]) }
@@ -145,6 +148,7 @@ fn Desktop.content(d: Desktop, r: Rect) -> Rect {
 }
 
 fn Desktop.open(mut d: Desktop, id: u64) {
+    d.newborn = id
     d.desks[d.active()].add(id)
 }
 

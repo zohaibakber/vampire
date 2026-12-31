@@ -17,7 +17,10 @@ test "automatic scaling keeps a usable workspace on small high-density screens" 
     assert size == 14 && Config { font_size: size }.scale() == 120
     let d = Desktop { screens: [Screen { w: 1366, h: 768 }] }
     d.configure(Config { font_size: size })
-    assert d.content(d.work()) == Rect { x: 12, y: 54, w: 1342, h: 702 }
+    let inside = d.cfg.gap + 1
+    let top = d.px(BAR_HEIGHT) + inside
+    let edge = d.px(4) + inside
+    assert d.content(d.work()) == Rect { x: edge, y: top, w: 1366 - 2 * edge, h: 768 - top - edge }
     assert physical_size(768, 1366, 140, 260) == 14
     assert physical_size(1920, 1080, 260, 146) == 19
     assert physical_size(3840, 2160, 508, 286) == 28
@@ -51,7 +54,7 @@ test "scaled controls fit their panels and their centres select the drawn action
             for i in 0..rows {
                 let b = d.row_at(p, i)
                 assert p.contains(b.x, b.y) && p.contains(b.x + b.w - 1, b.y + b.h - 1)
-                assert b.y + b.h <= p.y + p.h - d.px(40)
+                assert b.y + b.h <= p.y + p.h - d.footing()
                 assert overlay_click(d, area, b.x + b.w / 2, b.y + b.h / 2, 272) == d.pick(d.first_row(p) + i)
             }
         }

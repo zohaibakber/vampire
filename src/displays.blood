@@ -36,6 +36,7 @@ struct Screen {
     edges: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
     fullscreen: bool = false
     items: Vec<BarItem> = []
+    places: Vec<Place> = []
     packed: i32 = -1
     dirty: bool = true
     pace: Pace = Pace {}

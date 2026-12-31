@@ -24,6 +24,7 @@ const TOUCH_MOTION: i32 = 23
 const TOUCH_CANCEL: i32 = 24
 const TOUCH_CHANGED: i32 = 25
 const DRAGGED: i32 = 30
+const DEVICE_NEWS: i32 = 31
 
 @derive(Copy, Eq)
 enum Followed { Nothing, Ours, XClient }
@@ -47,7 +48,7 @@ struct Loop {
 }
 
 fn Loop.run(mut l: Loop) -> u8
-    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
@@ -336,6 +337,7 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     let free = l.d.overlay == .None || !here
     let focused = l.d.desks[l.d.screens[at].desk].focused() ?? 0
     l.d.screens[at].fullscreen = l.serve && free && !l.d.overlay.secure() && Wayland.fullscreen(focused)
+    let moving = l.d.arrange(at, Host.ticks())
     if l.d.cfg.bar { l.d.measure_bar(l.look.canvas, at) }
     l.services.notices.size = l.d.cfg.font_size
     paint(l.look.canvas, l.d, at, l.serve)
@@ -343,13 +345,13 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     if here && l.d.shoot is .Some(shot) { l.d.take_shot(r, shot) }
     if l.serve { Wayland.presented(slot) }
     if !Outputs.end(slot) { return false }
-    if l.d.fade.running && l.d.fade.screen == at { l.d.screens[at].dirty = true }
+    if moving || (l.d.fade.running && l.d.fade.screen == at) { l.d.screens[at].dirty = true }
     if framing != (l.d.overlay == .Shoot) { l.d.redraw_focused() }
     true
 }
 
 priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
-    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs }
+    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs }
 {
     let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
     if ((kind > EXPOSED && kind < JOB_DONE) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
@@ -448,6 +450,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             l.d.redraw_focused()
         },
         SOUND_NEWS => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
+        DEVICE_NEWS => if l.services.status.devices(Devices.news(), Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
         SLEEPING | WOKE | LOCK_ASKED => {
             l.lock()
             l.sleeping = kind == SLEEPING
@@ -604,7 +607,7 @@ priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
 }
 
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
-    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if action is .Ignore { return true }
     if !l.d.accepts(action, Host.ticks()) { return true }
@@ -705,7 +708,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.close_focused()
         },
         .Ignore | .Redraw | .Submit | .Shoot { .. } | .Choose { .. } | .Forget { .. } | .Respond { .. }
-            | .Volume { .. } | .SetVolume { .. } | .Mute | .MicMute | .Brightness { .. } | .Media { .. } | .Quiet => {},
+            | .Volume { .. } | .SetVolume { .. } | .Mute | .MicMute | .Brightness { .. } | .SetBrightness { .. } | .Media { .. } | .Quiet => {},
     }
     l.d.transition(was, Host.ticks())
     true

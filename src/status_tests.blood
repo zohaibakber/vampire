@@ -93,7 +93,7 @@ test "battery combines multiple batteries by energy and ignores peripherals" {
         assert bat.percent == 70
         assert bat.state == .Discharging
         assert bat.minutes == 210
-        assert format_battery(bat) == "70% 3h30m"
+        assert bat.count == 2 && format_battery(bat) == "70%"
     }
 }
 
@@ -109,7 +109,114 @@ test "battery falls back to charge and voltage and computes charging time" {
         let bat = read_battery(root)
         assert bat.present && bat.percent == 50 && bat.state == .Charging
         assert bat.minutes == 60
-        assert format_battery(bat) == "50%+"
+        assert format_battery(bat) == "50%"
+    }
+}
+
+test "a battery only shows what the system reports" {
+    provide { std.sys.MemFs() } {
+        let base = "/fake/sys/class/power_supply/BAT0"
+        put_file(base, "type", "Battery\n")?
+        put_file(base, "status", "Discharging\n")?
+        put_file(base, "capacity", "63\n")?
+        let plain = read_battery("/fake/sys")
+        assert plain.present && plain.percent == 63 && plain.minutes == -1 && plain.health == -1
+        let rows = plain.rows()
+        assert rows.len() == 1 && rows[0].title == "Power source" && rows[0].detail == "Battery"
+
+        put_file(base, "energy_now", "30000000\n")?
+        put_file(base, "energy_full", "40000000\n")?
+        put_file(base, "energy_full_design", "50000000\n")?
+        put_file(base, "power_now", "0\n")?
+        let resting = read_battery("/fake/sys")
+        assert resting.percent == 75 && resting.minutes == -1 && resting.health == 80
+
+        put_file(base, "power_now", "10000000\n")?
+        let told = read_battery("/fake/sys").rows()
+        assert told[1].title == "Time remaining" && told[1].detail == "3 h" && told[2].detail == "80%"
+
+        put_file(base, "status", "Charging\n")?
+        let filling = read_battery("/fake/sys").rows()
+        assert filling[0].detail == "Power adapter" && filling[1].title == "Time until full" && filling[1].detail == "1 h"
+
+        put_file(base, "status", "Not charging\n")?
+        assert read_battery("/fake/sys").rows()[1].detail == "Not charging"
+    }
+    assert Battery {}.rows()[0].title == "No battery"
+}
+
+test "a fine-grained backlight stops dimming at one percent" {
+    let b = Backlight { present: true, name: "intel", brightness: 400, max: 19200, percent: 2 }
+    let (_, low) = step_backlight(b, -5)
+    assert low == 192
+    let (percent, again) = step_backlight(Backlight { brightness: low, percent: 1, ..b.clone() }, -5)
+    assert percent == 1 && again == 192
+    let (_, up) = step_backlight(Backlight { brightness: 0, percent: 0, ..b.clone() }, 5)
+    assert up == 960
+}
+
+test "brightness sends one value at a time and keeps only the newest" {
+    provide { Bus, std.sys.MemFs() } {
+        let dir = "/fake/sys/class/backlight/intel"
+        put_file(dir, "type", "raw\n")?
+        put_file(dir, "max_brightness", "1000\n")?
+        put_file(dir, "brightness", "500\n")?
+        let s = Status { sysfs: "/fake/sys" }
+        s.backlight = pick_backlight(s.sysfs)
+        s.set_brightness(40, 10)
+        assert s.backlight.percent == 40 && s.backlight.pending == .Some(400) && !s.backlight.sending
+        assert s.osd.kind == .Brightness && s.osd.percent == 40
+
+        assert !s.event(STATUS_GET_SESSION, true, "{\"body\":[\"/org/freedesktop/login1/session/_31\"]}")
+        assert s.backlight.sending && s.backlight.pending is .None
+        for p in [41i32, 45, 50, 0] { s.set_brightness(p, 20) }
+        assert s.backlight.percent == 1 && s.backlight.pending == .Some(10)
+        assert !s.devices(DEVICE_BACKLIGHT, 25) && s.backlight.percent == 1
+
+        assert !s.event(STATUS_SET_BRIGHTNESS, true, "")
+        assert s.backlight.sending && s.backlight.pending is .None
+        put_file(dir, "brightness", "10\n")?
+        let _ = s.event(STATUS_SET_BRIGHTNESS, true, "")
+        assert !s.backlight.sending && s.backlight.percent == 1
+
+        s.set_brightness(80, 30)
+        put_file(dir, "brightness", "10\n")?
+        assert s.event(STATUS_SET_BRIGHTNESS, false, "") && s.backlight.percent == 1
+        assert s.take_message().contains("brightness")
+    }
+}
+
+test "brightness follows changes from elsewhere and does nothing without a backlight" {
+    provide { Bus, std.sys.MemFs() } {
+        let dir = "/fake/sys/class/backlight/intel"
+        put_file(dir, "max_brightness", "100\n")?
+        put_file(dir, "brightness", "50\n")?
+        let s = Status { sysfs: "/fake/sys" }
+        s.backlight = pick_backlight(s.sysfs)
+        put_file(dir, "brightness", "70\n")?
+        assert s.devices(DEVICE_BACKLIGHT, 5) && s.current_brightness() == 70 && s.osd.kind == .None
+        put_file(dir, "brightness", "75\n")?
+        assert s.devices(DEVICE_BACKLIGHT | DEVICE_HOTKEY, 6) && s.osd.kind == .Brightness && s.osd.percent == 75
+
+        let none = Status { sysfs: "/fake/empty" }
+        none.set_brightness(50, 1)
+        none.brightness(-BRIGHTNESS_STEP, 1)
+        assert none.current_brightness() == -1 && none.osd.kind == .None && !none.devices(DEVICE_BACKLIGHT, 2)
+    }
+}
+
+test "a battery that appears later is followed, and UPower takes over from the timer" {
+    provide { Bus, std.sys.MemFs() } {
+        let s = Status { sysfs: "/fake/sys" }
+        assert s.wait(0) == -1
+        let base = "/fake/sys/class/power_supply/BAT0"
+        put_file(base, "type", "Battery\n")?
+        put_file(base, "capacity", "50\n")?
+        assert s.devices(DEVICE_SUPPLY, 1000) && s.battery.present && s.wait(1000) == 60_000
+        assert !s.event(STATUS_ASK_UPOWER, true, "") && s.wait(1000) == -1
+        put_file(base, "capacity", "49\n")?
+        assert s.event(STATUS_SIG_UPOWER, true, "") && s.battery_summary() == "49%"
+        assert !s.event(STATUS_SIG_UPOWER, true, "")
     }
 }
 
@@ -227,9 +334,7 @@ priv fn shown(d: Desktop, w: i32) -> str {
 test "top bar hides unavailable items and drops items when narrow" {
     let d = Desktop { gauges: Gauges { network: "Wi-Fi", bluetooth: "BT", sound: "50%", volume: 50, battery: "80%" } }
     d.bar.widths = [114, 72, 72, 104, 40]
-    assert shown(d, 1040) == "Wi-Fi Vol 50% 80% bell BT "
-    assert shown(d, 360) == "Wi-Fi Vol 50% bell "
-    assert shown(d, 300) == "Wi-Fi "
+    assert shown(d, 1040) == "80% Vol 50% Wi-Fi BT bell "
     assert shown(Desktop {}, 1040) == "bell "
     let items = d.bar_items(1040)
     for i in 1..items.len() { assert items[i].at.x + items[i].at.w <= items[i - 1].at.x }

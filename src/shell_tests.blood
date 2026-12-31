@@ -14,7 +14,7 @@ test "status popovers hang under their bar item and stay on screen" {
         d.show(overlay)
         let .Some(item) = d.anchor() else { assert false; return }
         let p = panel(d, area)
-        assert p.y == 42 && p.x >= area.x && p.x + p.w <= area.x + area.w
+        assert p.y == BAR_HEIGHT + 6 && p.x >= area.x && p.x + p.w <= area.x + area.w
         assert p.x + p.w == item.x + item.w
     }
     d.screens[0].items = [BarItem { at: Rect { x: 60, y: 3, w: 30, h: 30 }, text: "Wi-Fi", panel: .Network }]
@@ -45,7 +45,7 @@ test "a popover grows with its rows and the launcher and power menu stay centred
     assert d.visible_rows(empty) == 1
     for i in 0..12u64 { d.rows.push(Row { title: "Note $i" }) }
     let full = panel(d, area)
-    assert d.visible_rows(full) == 8 && full.y == empty.y && full.h == empty.h + 7 * 40
+    assert d.visible_rows(full) == 8 && full.y == empty.y && full.h == empty.h + 7 * d.row_height()
     for overlay in [Overlay.Apps, Overlay.Power, Overlay.Ask { act: .Restart }] {
         d.show(overlay)
         let p = panel(d, area)

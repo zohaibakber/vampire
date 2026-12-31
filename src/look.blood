@@ -9,40 +9,59 @@ struct Look {
     family: str = ""
     size: i32 = 0
     wallpaper: str = ""
+    ground: u32 = 0
+    glow: u32 = 0
     sheets: Vec<(i32, i32, Texture)> = []
 }
+
+// The type scale: 13 for text, 11.5 for captions, 15 for titles, 18 for what you type into the launcher.
+fn points(size: i32, at: f32) -> f32 { size.to_f32() * at / 14.0 }
 
 fn Canvas.close_styles(mut c: Canvas) needs { Host } {
     if c.heading is .Some(f) { Host.close_font(f) }
     if c.small is .Some(f) { Host.close_font(f) }
+    if c.strong is .Some(f) { Host.close_font(f) }
+    if c.lead is .Some(f) { Host.close_font(f) }
     c.heading = .None
+    c.strong = .None
+    c.lead = .None
     c.small = .None
 }
 
 fn Canvas.styles(mut c: Canvas, family: str) needs { Host } {
     c.close_styles()
-    c.heading = Host.heading("$family\0", c.px(17).to_f32())
-    c.small = Host.font("$family\0", c.px(12).to_f32(), true)
+    c.heading = Host.heading("$family\0", points(c.size, 15.0))
+    c.strong = Host.medium("$family\0", points(c.size, 13.0))
+    c.lead = Host.font("$family\0", points(c.size, 18.0), true)
+    c.small = Host.font("$family\0", points(c.size, 11.5), true)
 }
 
 fn Canvas.title(c: Canvas) -> Canvas { Canvas { font: c.heading ?? c.font, ..c } }
+fn Canvas.search(c: Canvas) -> Canvas { Canvas { font: c.lead ?? c.font, ..c } }
+fn Canvas.firm(c: Canvas) -> Canvas { Canvas { font: c.strong ?? c.font, ..c } }
 fn Canvas.caption(c: Canvas) -> Canvas { Canvas { font: c.small ?? c.font, ..c } }
 
 fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
-        let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return false }
+        let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, 13.0), true) else { return false }
         Host.close_font(s.canvas.font)
         s.canvas.font = font
         s.canvas.size = cfg.font_size
         s.canvas.styles(cfg.font)
         if s.canvas.big is .Some(old) {
             Host.close_font(old)
-            s.canvas.big = Host.font("${cfg.font}\0", pixels(cfg.font_size, BIG).to_f32(), false)
+            s.canvas.big = Host.display("${cfg.font}\0", pixels(cfg.font_size, BIG).to_f32())
         }
         s.family = cfg.font.clone()
         s.size = cfg.font_size
     }
+    if cfg.wallpaper == "night" && s.wallpaper == "night" && (cfg.theme.background != s.ground || cfg.theme.accent != s.glow) {
+        s.trim([])
+        s.canvas.wallpaper = .None
+    }
+    s.ground = cfg.theme.background
+    s.glow = cfg.theme.accent
     if cfg.wallpaper == s.wallpaper { return true }
     let next: Option<Texture> = .None
     if cfg.wallpaper != "none" && cfg.wallpaper != "night" {

@@ -3,20 +3,20 @@ autostart = []
 
 [theme]
 appearance = "dark"
-background = "#110f15"
-surface = "#18151f"
-raised = "#231f29"
-line = "#39333f"
-text = "#f6eef0"
-muted = "#b3a5af"
-accent = "#ff617b"
-font = "sans-serif"
+background = "#0b0a0c"
+surface = "#161418"
+raised = "#232026"
+line = "#2e2b32"
+text = "#f3f1f5"
+muted = "#9d98a5"
+accent = "#df2443"
+font = "Inter"
 font_size = 14
 wallpaper = "night"
 
 [layout]
 workspaces = 4
-gap = 5
+gap = 4
 split_percent = 50
 
 [panel]

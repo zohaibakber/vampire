@@ -7,6 +7,9 @@ struct Gauges {
     sound: str = ""
     battery: str = ""
     volume: i32 = -1
+    brightness: i32 = -1
+    charge: i32 = -1
+    charging: bool = false
     muted: bool = false
     osd: Osd = Osd {}
     unread: bool = false
@@ -21,17 +24,19 @@ struct Services {
     notices: Notices = Notices {}
 }
 
-fn Services.start(mut v: Services) needs { Host, Wayland, Bus, Sound, Notify, Portal, std.sys.Fs } {
+fn Services.start(mut v: Services) needs { Host, Wayland, Devices, Bus, Sound, Notify, Portal, std.sys.Fs, std.sys.Env } {
     v.live = true
     v.net.start()
     v.blue.start()
     v.status.start(Host.ticks())
     v.notices.start(Wayland.event_loop())
     let _ = Portal.start(Wayland.event_loop())
+    let _ = Devices.start(Wayland.event_loop())
 }
 
-fn Services.stop(mut v: Services) needs { Sound, Notify, Portal } {
+fn Services.stop(mut v: Services) needs { Devices, Sound, Notify, Portal } {
     if !v.live { return }
+    Devices.stop()
     v.status.stop()
     v.notices.stop()
     Portal.stop()
@@ -79,6 +84,9 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
         sound: v.status.sound_summary()
         battery: v.status.battery_summary()
         volume: v.status.current_volume()
+        brightness: v.status.current_brightness()
+        charge: if v.status.battery.present { v.status.battery.percent } else { -1 }
+        charging: v.status.battery.state == .Charging
         muted: v.status.current_muted()
         osd: v.status.osd.clone()
         unread: v.notices.has_unread()
@@ -101,6 +109,8 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
             error = v.blue.take_error()
         },
         .Sound => rows = v.status.rows(),
+        .Battery => rows = v.status.battery.rows(),
+        .Display => rows = [Row { title: "Dark appearance", detail: if d.cfg.prefer_dark() { "On" } else { "Off" }, on: d.cfg.prefer_dark() }],
         .Notices => rows = v.notices.rows(),
         _ => return changed,
     }
@@ -147,12 +157,14 @@ fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs {
         .Mute => v.status.mute(now),
         .MicMute => v.status.mic(now),
         .Brightness { delta } => v.status.brightness(delta, now),
+        .SetBrightness { percent } => v.status.set_brightness(percent, now),
         .Media { cmd } => v.notices.media(cmd),
         .Quiet => v.notices.toggle_quiet(),
         .Choose { row } => match d.overlay {
             .Network => v.net.choose(row),
             .Bluetooth => v.blue.choose(row),
             .Sound => v.status.choose(row),
+            .Battery | .Display => {},
             _ => v.notices.choose(row),
         },
         .Forget { row } => match d.overlay {

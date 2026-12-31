@@ -25,7 +25,7 @@ jobs:
         run: |
           pacman -Syu --needed --noconfirm clang git wayland wayland-protocols \
             sdl3 sdl3_ttf libxkbcommon libxcb libinput systemd-libs pam fontconfig \
-            libpulse libdrm mesa libglvnd libjpeg-turbo libwebp
+            libpulse libdrm mesa libglvnd libjpeg-turbo libwebp ttf-dejavu
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,14 +47,20 @@ jobs:
       - name: Fetch locked packages
         run: blood pkg fetch
 
-      - name: Compile Vampire and run checks
+      - name: Compile Vampire
         env:
           BLOOD_OFFLINE: '1'
         run: |
           make -j"$(nproc)" build
-          make check
-          git diff --exit-code -- package.lock
           tar -czf vampire-linux-x86_64.tar.gz vampire
+
+      - name: Check, test and lint
+        env:
+          BLOOD_OFFLINE: '1'
+        run: |
+          # The Files tests need write permissions to be enforced even in a root container.
+          setpriv --bounding-set=-all make check
+          git diff --exit-code -- package.lock
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

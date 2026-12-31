@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""A drive in memory that can be made to stall or fail, for tests/files.sh.
-
-usage: files_fuse.py MOUNTPOINT CONTROL_DIR OWNER_PID
-
-Mounts, then serves in the background until OWNER_PID is gone. It needs a user and mount
-namespace with root inside. The test steers it with files in CONTROL_DIR:
-  hold   lines "op [name-prefix]": such requests are not answered while the line is there
-  fail   lines "op errno [name-prefix]": such requests fail
-Every request that is held is noted in CONTROL_DIR/held.
-"""
 import ctypes, errno, os, select, stat, struct, sys, time
 
 OPS = {1: 'lookup', 3: 'getattr', 4: 'setattr', 5: 'readlink', 6: 'symlink', 9: 'mkdir', 10: 'unlink', 11: 'rmdir',
@@ -54,7 +44,7 @@ class Drive:
         try:
             os.write(self.fd, struct.pack('<IiQ', 16 + len(data), -error, unique) + data)
         except FileNotFoundError:
-            pass  # The caller gave up meanwhile.
+            pass
 
     def add(self, parent, name, mode):
         if name in parent.children:
@@ -102,7 +92,7 @@ class Drive:
         if op == 'create':
             _, mode, umask, _ = struct.unpack_from('<4I', body)
             made = self.add(node, body[16:-1], stat.S_IFREG | mode & ~umask & 0o7777)
-            return made.entry() + struct.pack('<QII', 0, 1, 0)  # direct I/O: every read and write comes here
+            return made.entry() + struct.pack('<QII', 0, 1, 0)
         if op in ('unlink', 'rmdir'):
             gone = self.child(node, body[:-1])
             if op == 'rmdir' and gone.children:
@@ -166,9 +156,9 @@ class Drive:
     def take(self, request):
         _, code, unique, nodeid = struct.unpack_from('<IIQQ', request)
         body = request[40:]
-        if code in (2, 42):  # forget: no answer
+        if code in (2, 42):
             return
-        if code == 36:  # interrupt: the caller is being killed, so let it go
+        if code == 36:
             target = struct.unpack_from('<Q', body)[0]
             for held in [h for h in self.held if h[0] == target]:
                 self.held.remove(held)
@@ -198,7 +188,7 @@ def main():
     fd = os.open('/dev/fuse', os.O_RDWR)
     libc = ctypes.CDLL(None, use_errno=True)
     options = f'fd={fd},rootmode=40000,user_id=0,group_id=0'.encode()
-    if libc.mount(b'slow', os.fsencode(where), b'fuse', 6, options):  # nosuid, nodev
+    if libc.mount(b'slow', os.fsencode(where), b'fuse', 6, options):
         sys.exit(f'cannot mount: {os.strerror(ctypes.get_errno())}')
     if os.fork():
         return

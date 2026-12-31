@@ -1,7 +1,5 @@
 namespace vampire
 
-// Displays page for Vampire Settings: arrangement diagram, mode/rate selection and 15s revert.
-
 const DISPLAY_REVERT_MS: u64 = 15_000
 
 struct DisplayDrag {
@@ -34,7 +32,6 @@ fn revert_seconds_left(r: DisplayRevert, now: u64) -> i32 {
 
 fn revert_expired(r: DisplayRevert, now: u64) -> bool { r.active && now >= r.deadline }
 
-/// Rounded hundredths of a hertz, so 143999 mHz displays as 144 Hz while 59950 stays 59.95 Hz.
 priv fn hz_centi(mhz: i32) -> i32 { (std.num.max(mhz, 0) + 5) / 10 }
 
 fn format_hz_number(mhz: i32) -> str {
@@ -65,7 +62,6 @@ fn can_turn_off(displays: Vec<DisplayInfo>, name: str) -> bool {
     false
 }
 
-/// Distinct resolutions offered by a display, largest first.
 fn unique_resolutions(modes: Vec<VideoMode>) -> Vec<Resolution> {
     let out: Vec<Resolution> = []
     for m in modes {
@@ -86,7 +82,6 @@ fn unique_resolutions(modes: Vec<VideoMode>) -> Vec<Resolution> {
     out
 }
 
-/// Refresh rates that exist for one resolution, highest first, deduplicated by display precision.
 fn rates_for_resolution(modes: Vec<VideoMode>, w: i32, h: i32) -> Vec<i32> {
     let out: Vec<i32> = []
     for m in modes {
@@ -98,7 +93,6 @@ fn rates_for_resolution(modes: Vec<VideoMode>, w: i32, h: i32) -> Vec<i32> {
     out
 }
 
-/// Keeps the current refresh rate if the new resolution offers it, otherwise picks its highest.
 fn pick_rate_for_resolution(modes: Vec<VideoMode>, w: i32, h: i32, current_mhz: i32) -> Option<i32> {
     let rates = rates_for_resolution(modes, w, h)
     if rates.is_empty() { return .None }
@@ -109,7 +103,6 @@ fn pick_rate_for_resolution(modes: Vec<VideoMode>, w: i32, h: i32, current_mhz: 
     .Some(rates[0])
 }
 
-/// Places lit displays side by side to scale inside `area`, top-aligned and centered as a group.
 fn layout_display_tiles(displays: Vec<DisplayInfo>, area: Rect) -> Vec<DisplayTile> {
     let lit: Vec<u64> = []
     for i in 0..displays.len() { if displays[i].on { lit.push(i) } }
@@ -150,7 +143,6 @@ fn layout_display_tiles(displays: Vec<DisplayInfo>, area: Rect) -> Vec<DisplayTi
     out
 }
 
-/// Slot index 0..tiles.len() where a tile dragged to horizontal center `drag_cx` lands.
 fn drag_target_slot(tiles: Vec<DisplayTile>, drag_slot: u64, drag_cx: i32) -> u64 {
     let slot = 0u64
     for i in 0..tiles.len() {
@@ -349,7 +341,6 @@ priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Col
         return
     }
 
-    // Track pointer drag state across frames.
     if u.drag == 3000 && u.held && !app.drag_display.name.is_empty() && tiles.len() > 1 {
         let dx = u.x - app.drag_display.start_x
         if !app.drag_display.active && (dx >= 6 || dx <= -6) { app.drag_display.active = true }
@@ -568,7 +559,6 @@ priv fn SettingsApp.draw_selected_display(mut app: SettingsApp, mut u: Ui, mut c
     let resolutions = unique_resolutions(d.modes)
     let rates = rates_for_resolution(d.modes, d.w, d.h)
 
-    // Handle menu picks before drawing the buttons so changes queue in this pass.
     if u.chosen(3042) is .Some(idx) && idx < resolutions.len() {
         let res = resolutions[idx]
         if res.w != d.w || res.h != d.h {

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# End-to-end notifications and MPRIS test on a private Xvfb + private session bus.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,7 +24,7 @@ trap cleanup EXIT
 
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR="$TMP"
-export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMP/none"  # the real one would change the bar mid-test
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMP/none"
 export HOME="$TMP/home"
 mkdir -p "$HOME"
 

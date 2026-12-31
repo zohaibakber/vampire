@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Several displays end to end: placement, hotplug, lock, lid and settings. A private Xvfb holds one
-# window for each display that VAMPIRE_TEST_DISPLAYS lists, side by side as on the desktop.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -29,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
-generate() { # xml, name
+generate() {
     wayland-scanner client-header "$1" "$tmp/$2-client.h"
     wayland-scanner private-code "$1" "$tmp/$2.c"
 }
@@ -46,16 +43,15 @@ cc "${cflags[@]}" "$root/tests/input_probe.c" "$tmp/xdg-shell.c" -o "$tmp/xtest"
 read -ra sdl_cflags <<<"$(pkg-config --cflags sdl3)"
 cc "${cflags[@]}" -shared -fPIC "${sdl_cflags[@]}" "$root/tests/touch_inject.c" -o "$tmp/inject.so" -ldl -lpthread
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME=$tmp/state
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 mkdir -p "$XDG_CONFIG_HOME/vampire"
-settings() { # extra lines
+settings() {
     printf '[theme]\nwallpaper = "none"\n[apps]\nlauncher = "builtin"\n%b' "${1:-}" >"$XDG_CONFIG_HOME/vampire/vampire.toml"
 }
 settings
-plug() { # one line for each display
+plug() {
     printf '%s\n' "$@" >"$tmp/displays.new"
     mv "$tmp/displays.new" "$tmp/displays"
 }
@@ -63,7 +59,7 @@ laptop='eDP-1 1280x800 290x180'
 monitor='HDMI-A-1 1920x1080 520x290'
 third='DP-1 1280x720'
 
-await() { # description, command...
+await() {
     local what=$1
     shift
     for _ in {1..250}; do
@@ -75,9 +71,8 @@ await() { # description, command...
 }
 has() { grep -Eqx -- "$2" "$tmp/$1.log" 2>/dev/null; }
 count() { grep -Ecx -- "$2" "$tmp/$1.log" || true; }
-seen() { (($(count "$1" "$2") >= $3)); } # log, line, times
-last() { [[ $(grep -E "^$2" "$tmp/$1.log" | tail -n 1) == "$3" ]]; } # log, kind, line
-# The display at x on the desktop is at x on the X screen.
+seen() { (($(count "$1" "$2") >= $3)); }
+last() { [[ $(grep -E "^$2" "$tmp/$1.log" | tail -n 1) == "$3" ]]; }
 pixel() { import -window root -crop "1x1+$1+$2" -depth 8 txt:- | grep -o '#[0-9A-F]\{6\}'; }
 is_pixel() { [[ $(pixel "$1" "$2") == "$3" ]]; }
 uncovered() { ! is_pixel "$1" "$2" "$covered"; }
@@ -99,7 +94,7 @@ pids+=("$server")
 socket=vampire-$server
 await 'the Wayland socket' has server "WAYLAND_DISPLAY=$socket"
 ctl() { VAMPIRE_SOCKET=$tmp/$socket.sock "$vampire" ctl "$@"; }
-client() { # log, probe arguments...
+client() {
     local log=$1
     shift
     WAYLAND_DISPLAY=$socket "$tmp/probe" "$@" >"$tmp/$log.log" 2>&1 &
@@ -129,8 +124,7 @@ ctl 'workspace 2'
 ! has a 'enter HDMI-A-1' && ! has b 'enter eDP-1' || { echo 'FAIL: a window entered both displays' >&2; exit 1; }
 echo 'PASS: each display shows its own workspace.'
 
-# Something dragged from a window on one display to a window on the other.
-dragger() { # log, command for it
+dragger() {
     mkfifo "$tmp/$1.in"
     WAYLAND_DISPLAY=$socket "$tmp/dnd" client "$1" <"$tmp/$1.in" >"$tmp/$1.log" 2>&1 &
     pids+=("$!")
@@ -215,7 +209,6 @@ done
 ! has b 'enter DP-1' || { echo 'FAIL: a window moved while locked' >&2; exit 1; }
 "$tmp/xtest" key Return
 await 'the desktop back' is_pixel 640 400 "$red"
-# The chip of its workspace in the bar, where the cover is bare.
 await 'the new display showing a workspace' uncovered 3416 10
 echo 'PASS: every display is covered while locked, one plugged in then too.'
 
@@ -241,7 +234,6 @@ await 'a display turned off in the settings' seen b 'gone eDP-1' 2
 kill -0 "$server"
 echo 'PASS: lid and settings choose and order the displays.'
 
-# One that cannot be driven, here for its size, is left out and the others close the gap.
 settings
 plug "$laptop" 'DP-3 99999x720' "$monitor"
 await 'the refusal' grep -q 'cannot drive DP-3' "$tmp/server.log"

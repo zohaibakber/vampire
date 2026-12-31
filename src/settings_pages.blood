@@ -1,7 +1,5 @@
 namespace vampire
 
-// Page rendering and shared layout/picker widgets for Vampire Settings.
-
 @derive(Copy)
 struct Column { view: Rect, x: i32, y: i32, w: i32, top: i32 }
 
@@ -14,7 +12,6 @@ fn Column.row(mut c: Column, h: i32) -> Option<Rect> {
 fn Column.gap(mut c: Column, h: i32) { c.y += h }
 fn Column.height(c: Column) -> i32 { c.y - c.top + 16 }
 
-/// Draws a setting header (modified dot + label + Reset button) and handles Reset.
 priv fn SettingsApp.setting_row(
     mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, reset_id: u64
 ) needs { Host } {
@@ -60,7 +57,6 @@ priv fn SettingsApp.draw_slider(
     }
 }
 
-/// Renders any catalog Slider, Toggle or Choice entry uniformly.
 priv fn SettingsApp.draw_catalog_entry(
     mut app: SettingsApp, mut u: Ui, mut c: Column, idx: u64
 ) needs { Host } {
@@ -117,7 +113,6 @@ fn SettingsApp.draw_catalog_page(mut app: SettingsApp, mut u: Ui, mut c: Column,
     }
 }
 
-/// Shared searchable list picker for font family, XKB layout, variant and options.
 priv fn SettingsApp.draw_list_picker(
     mut app: SettingsApp, mut u: Ui, mut c: Column, items: Vec<(str, str, bool)>
 ) -> Option<str> needs { Host } {

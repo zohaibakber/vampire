@@ -1,18 +1,11 @@
 namespace vampire
 
-// Which displays are lit, where each sits on the shared desktop and which workspace it shows.
-// Native code only reports what is plugged in.
-
-/// Native code's limit on displays.
 const SCREENS: i32 = 8
 
-/// mhz is the refresh rate in thousandths of a hertz. One that did not work has no size.
 @derive(Copy, Eq, Show)
 struct VideoMode { w: i32, h: i32, mhz: i32 = 60000, preferred: bool = false }
 
-/// A plugged in display, as the hardware reports it.
 struct Output {
-    /// Where native code keeps it while it stays.
     slot: i32 = 0
     name: str
     about: str = ""
@@ -22,72 +15,52 @@ struct Output {
 
 fn Output.works(o: Output) -> bool { o.modes.find_index({ m => m.w > 0 }) is .Some(_) }
 
-/// What the settings say about one display. Zero is unset.
 @derive(Eq, Show)
 struct Rule {
     name: str
-    /// Left to right, from 1. Unordered displays follow the ordered ones.
     order: i32 = 0
     off: bool = false
     w: i32 = 0, h: i32 = 0, mhz: i32 = 0
 }
 
-/// A lit display: an area of the desktop that all of them share.
 struct Screen {
     slot: i32 = 0
     name: str = ""
     about: str = ""
     x: i32 = 0, y: i32 = 0
     w: i32 = 0, h: i32 = 0
-    /// Which of the display's modes, and its refresh rate.
     mode: i32 = 0
     mhz: i32 = 60000
     mm_w: i32 = 0, mm_h: i32 = 0
-    /// The workspace it shows.
     desk: u64 = 0
-    /// Space that client panels reserve on the left, top, right and bottom.
     edges: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
-    /// Its focused window asked for the whole of it.
     fullscreen: bool = false
-    /// The top bar's buttons, and the width they were packed for.
     items: Vec<BarItem> = []
     packed: i32 = -1
-    /// Something on it is out of date.
     dirty: bool = true
     pace: Pace = Pace {}
 }
 
-/// Big enough to draw in.
 fn Screen.usable(s: Screen) -> bool { s.w >= 320 && s.h >= 152 }
 
-/// How long it shows each frame, in nanoseconds.
 fn Screen.period(s: Screen) -> u64 { 1_000_000_000_000 / std.num.max(s.mhz, 1000).to_u64() }
 
 const MARGIN: u64 = 1_500_000
 const WINDOW: u64 = 60
 
-/// When a display gets its next frame: shortly before it refreshes, so that what apps draw
-/// until then is in it. How shortly is learned from how long frames take and which came too late.
 @derive(Copy)
 struct Pace {
-    /// Off for a window, which does not say when a frame landed. Then only the rate is kept.
     synced: bool = true
-    /// When the last frame landed, and the refresh the one under way is meant for, or 0.
     landed: u64 = 0
     aim: u64 = 0
-    /// When painting it began.
     began: u64 = 0
-    /// How long before the refresh to begin. What painting does not account for is extra.
     lead: u64 = 4_000_000
     extra: u64 = 0
-    /// The slowest painting among the last frames, and how many those are.
     worst: u64 = 0
     seen: u64 = 0
 }
 
-/// When to paint for the first refresh that can still be made.
 fn Pace.due(p: Pace, now: u64, period: u64) -> u64 {
-    // After a pause there is nothing to wait for.
     if now >= p.landed + 4 * period { return now }
     let next = p.landed + period * (now.saturating_sub(p.landed) / period + 1)
     if p.synced { next - std.num.min(p.lead, period) } else { next }
@@ -96,17 +69,14 @@ fn Pace.due(p: Pace, now: u64, period: u64) -> u64 {
 fn Pace.paint(mut p: Pace, now: u64, period: u64) {
     let due = p.due(now, period)
     p.began = now
-    // One begun late says nothing about how long a frame takes.
     p.aim = if p.synced && now < p.landed + 4 * period && now < due + 1_000_000 { due + std.num.min(p.lead, period) } else { 0 }
 }
 
-/// Painting took this long.
 fn Pace.took(mut p: Pace, time: u64) {
     p.worst = std.num.max(p.worst, time)
     p.lead = std.num.max(p.lead, time + p.extra + MARGIN)
 }
 
-/// The last frame landed then, and the GPU had drawn it by `drawn`, or 0.
 fn Pace.land(mut p: Pace, at: u64, drawn: u64, period: u64) {
     if at == p.landed { return }
     if drawn > p.began { p.took(drawn - p.began) }
@@ -127,13 +97,10 @@ fn Pace.land(mut p: Pace, at: u64, drawn: u64, period: u64) {
     p.aim = 0
 }
 
-/// A laptop's own panel, which a closed lid hides.
 fn internal(name: str) -> bool { name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI") }
 
 priv fn rule_for(rules: Vec<Rule>, name: str) -> Option<u64> { rules.find_index({ r => r.name == name }) }
 
-/// The mode to run: the size asked for at the rate nearest the one asked for, or at its highest.
-/// Without that size, the display's own choice.
 fn pick_mode(modes: Vec<VideoMode>, w: i32, h: i32, mhz: i32) -> u64 {
     let best: Option<u64> = .None
     let score = 0i32
@@ -149,7 +116,6 @@ fn pick_mode(modes: Vec<VideoMode>, w: i32, h: i32, mhz: i32) -> u64 {
     best ?? modes.find_index({ m => m.preferred && m.w > 0 }) ?? modes.find_index({ m => m.w > 0 }) ?? 0
 }
 
-/// Whether a display is to be lit. A closed lid or a setting never leaves nothing to see.
 priv fn lit(outputs: Vec<Output>, rules: Vec<Rule>, lid_closed: bool) -> Vec<bool> {
     let wanted: Vec<bool> = []
     for o in outputs {
@@ -165,11 +131,8 @@ priv fn lit(outputs: Vec<Output>, rules: Vec<Rule>, lid_closed: bool) -> Vec<boo
     if shut.contains(true) { shut } else { wanted }
 }
 
-/// The displays to light, side by side from the left, the primary one first: as ordered in the
-/// settings, else a laptop's own panel and then as the hardware lists them.
 fn lay_out(outputs: Vec<Output>, rules: Vec<Rule>, lid_closed: bool) -> Vec<Screen> {
     let wanted = lit(outputs, rules, lid_closed)
-    // Rank above the index, so that sorting keeps the hardware's order among equals.
     let order: Vec<u64> = []
     for i in 0..outputs.len() {
         if !wanted[i] { continue }
@@ -201,7 +164,6 @@ fn lay_out(outputs: Vec<Output>, rules: Vec<Rule>, lid_closed: bool) -> Vec<Scre
     screens
 }
 
-/// The display at a point of the desktop, or the nearest, and the nearest point on it.
 fn nearest(screens: Vec<Screen>, x: i32, y: i32) -> (u64, i32, i32) {
     let best = (0u64, x, y)
     let distance = std.i64.MAX
@@ -218,10 +180,8 @@ fn nearest(screens: Vec<Screen>, x: i32, y: i32) -> (u64, i32, i32) {
     best
 }
 
-/// The display showing a workspace.
 fn Desktop.shown(d: Desktop, desk: u64) -> Option<u64> { d.screens.find_index({ s => s.desk == desk }) }
 
-/// The workspace a display last chose to show.
 priv fn Desktop.home(d: Desktop, name: str) -> Option<u64> {
     let .Some(i) = d.homes.find_index({ h => h.0 == name }) else { return .None }
     if d.homes[i].1 < d.desks.len() { .Some(d.homes[i].1) } else { .None }
@@ -232,8 +192,6 @@ fn Desktop.settle(mut d: Desktop, name: str, desk: u64) {
     else { d.homes.push((name.clone(), desk)) }
 }
 
-/// Give every display its own workspace: the one it last chose, else the one it shows now,
-/// else the first that is free.
 priv fn Desktop.share_out(mut d: Desktop, mut screens: Vec<Screen>, now: Vec<Option<u64>>) {
     let desks: Vec<Option<u64>> = []
     for _ in 0..screens.len() { desks.push(.None) }
@@ -253,8 +211,6 @@ priv fn Desktop.share_out(mut d: Desktop, mut screens: Vec<Screen>, now: Vec<Opt
     for i in 0..screens.len() { screens[i].desk = desks[i] ?? 0 }
 }
 
-/// Take on the displays there are now. No window moves between workspaces and focus stays on the
-/// one it was on: if its display went, the primary shows it. With none left, the desktop waits.
 fn Desktop.plug(mut d: Desktop, move found: Vec<Screen>) {
     if found.is_empty() { return }
     while d.desks.len() < std.num.max(d.cfg.workspaces, found.len()) { d.add_desk() }
@@ -276,7 +232,6 @@ fn Desktop.plug(mut d: Desktop, move found: Vec<Screen>) {
     }
 }
 
-/// The maker's code and the name a monitor gives itself in its EDID block, or "".
 fn monitor_name(edid: [u8]) -> str {
     if edid.len() < 128 || edid[0] != 0 || edid[1] != 255 || edid[7] != 0 { return "" }
     let out = ""
@@ -285,7 +240,6 @@ fn monitor_name(edid: [u8]) -> str {
         let letter = (id >> shift) & 31
         if letter >= 1 && letter <= 26 { out.push_byte((letter + 64).to_u8() & 127) }
     }
-    // Four 18-byte descriptors. Type 0xFC is the name, ended by a newline.
     for at in [54u64, 72, 90, 108] {
         if edid[at] != 0 || edid[at + 1] != 0 || edid[at + 3] != 0xFC { continue }
         let name = ""
@@ -298,7 +252,6 @@ fn monitor_name(edid: [u8]) -> str {
     out
 }
 
-/// What native code found plugged in.
 fn plugged() -> Vec<Output> needs { Outputs } {
     let outputs: Vec<Output> = []
     for slot in 0..SCREENS {
@@ -323,7 +276,6 @@ fn plugged() -> Vec<Output> needs { Outputs } {
     outputs
 }
 
-/// One plugged-in display as reported by the running desktop over `vampire ctl displays`.
 @derive(Eq, Show)
 struct DisplayInfo {
     name: str
@@ -349,7 +301,6 @@ priv fn format_modes_line(modes: Vec<VideoMode>) -> str {
     out
 }
 
-/// Describes every plugged-in display: lit ones first in desktop order (leftmost primary), then off ones.
 fn format_displays(outputs: Vec<Output>, screens: Vec<Screen>) -> str {
     let out = ""
     let listed: Vec<bool> = []
@@ -395,7 +346,6 @@ priv fn parse_wire_mode(raw: str) -> Option<VideoMode> {
     .Some(VideoMode { w, h, mhz: std.num.max(mhz, 1000), preferred })
 }
 
-/// Parses the text returned by `vampire ctl displays`.
 fn parse_displays(text: str) -> Vec<DisplayInfo> {
     let out: Vec<DisplayInfo> = []
     for raw in text.lines() {

@@ -1,7 +1,5 @@
 namespace vampire
 
-// Pure data tables and helpers for Vampire Settings.
-
 @derive(Copy, Eq, Show)
 enum Page {
     Appearance, Displays, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Panels, About

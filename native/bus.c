@@ -19,7 +19,7 @@ typedef struct Reply {
 static struct {
     Link link;
     Reply *first, **last, *current;
-    sd_bus_message *question; // the pairing request awaiting an answer
+    sd_bus_message *question;
 } client = {.last = &client.first};
 
 static void queue(uint32_t id, bool ok, char *text) {
@@ -42,7 +42,6 @@ static void put_string(FILE *out, const char *s) {
     fputc('"', out);
 }
 
-// Variants collapse to their value. Dictionaries with string keys become objects.
 static int put_values(FILE *out, sd_bus_message *m, bool single, int depth);
 
 static int put_value(FILE *out, sd_bus_message *m, char type, const char *contents, int depth) {
@@ -115,7 +114,6 @@ static int put_values(FILE *out, sd_bus_message *m, bool single, int depth) {
     return r;
 }
 
-// {"path":..,"member":..,"body":[..]}
 static char *to_json(sd_bus_message *m) {
     char *text = NULL;
     size_t size;
@@ -146,8 +144,6 @@ static int on_signal(sd_bus_message *m, void *data, sd_bus_error *e) {
     return 0;
 }
 
-// Appends one complete type, taking basic values and array lengths from a flat token
-// list, the same order busctl uses. Returns the number of signature characters consumed.
 static int append(sd_bus_message *m, const char *sig, char ***at, char **end) {
     char *token = NULL;
     if (!strchr("({", *sig)) {
@@ -172,7 +168,7 @@ static int append(sd_bus_message *m, const char *sig, char ***at, char **end) {
         int length = 0;
         const char *p = sig + 1;
         int nest = 0;
-        do { // one element type
+        do {
             if (*p == '(' || *p == '{') nest++;
             else if (*p == ')' || *p == '}') nest--;
             else if (!*p) return -EINVAL;
@@ -203,7 +199,6 @@ static int append(sd_bus_message *m, const char *sig, char ***at, char **end) {
     return r < 0 ? r : 1;
 }
 
-// fields: service, path, interface, member, signature, then value tokens. Each ends in NUL.
 bool bus_call(uint32_t id, const char *fields, size_t len) {
     if (!client.link.bus || !len || fields[len - 1]) return false;
     size_t n = 0;
@@ -216,10 +211,9 @@ bool bus_call(uint32_t id, const char *fields, size_t len) {
     sd_bus_message *m = NULL;
     char **at = token + 5, **end = token + n;
     int r = sd_bus_message_new_method_call(client.link.bus, &m, token[0], token[1], token[2], token[3]);
-    if (r >= 0) sd_bus_message_sensitive(m); // may carry a Wi-Fi password
+    if (r >= 0) sd_bus_message_sensitive(m);
     if (r >= 0) sd_bus_message_set_allow_interactive_authorization(m, true);
     for (const char *sig = token[4]; r >= 0 && *sig; sig += r) r = append(m, sig, &at, end);
-    // Joining a network or pairing waits on people and radios.
     if (r >= 0 && at == end)
         r = sd_bus_call_async(client.link.bus, NULL, m, on_reply, (void *)(uintptr_t)id, 120 * 1000000ull);
     else if (r >= 0) r = -EINVAL;
@@ -229,7 +223,6 @@ bool bus_call(uint32_t id, const char *fields, size_t len) {
     return r >= 0;
 }
 
-// Report every matching signal under id.
 bool bus_watch(uint32_t id, const char *match) {
     if (!client.link.bus) return false;
     int r = sd_bus_add_match_async(client.link.bus, NULL, match, on_signal, NULL, (void *)(uintptr_t)id);
@@ -250,8 +243,6 @@ bool bus_next(uint32_t *id, bool *ok) {
 
 const char *bus_text(void) { return client.current ? client.current->text : ""; }
 
-// Bluetooth pairing: BlueZ calls this object. The question goes to Blood under id 0,
-// and its answer comes back through bus_answer.
 static int on_agent(sd_bus_message *m, void *data, sd_bus_error *e) {
     const char *member = sd_bus_message_get_member(m);
     char *text = to_json(m);

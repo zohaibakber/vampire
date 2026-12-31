@@ -1,4 +1,3 @@
-// Screenshots: keeps one frame, then encodes a part of it on a thread, saves it and hands it to the clipboard.
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
 #include <errno.h>
@@ -16,7 +15,7 @@
 typedef struct {
     SDL_Surface *frame;
     SDL_Rect part;
-    char *path; // where it was saved, or what went wrong
+    char *path;
     void *png;
     size_t size;
     bool ok;
@@ -33,11 +32,10 @@ void shot_thaw(void) {
     shown = NULL;
 }
 
-// Call after drawing a frame and before presenting it.
 bool shot_freeze(SDL_Renderer *r) {
     shot_thaw();
     scene_end();
-    scene_forget(out_painting()); // the pointer of a window is drawn after this, past the list
+    scene_forget(out_painting());
     frozen = SDL_RenderReadPixels(r, NULL);
     shown = frozen ? SDL_CreateTextureFromSurface(r, frozen) : NULL;
     if (!shown) { shot_thaw(); return false; }
@@ -52,7 +50,6 @@ void shot_draw(SDL_Renderer *r) {
     scene_image(r, &(Image){.texture = shown, .from = all, .to = all, .id = 1ull << 62, .version = ++version});
 }
 
-// Writes under a hidden name first, so whatever watches the folder only ever sees whole pictures.
 static bool store(const char *path, const void *data, size_t size) {
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
@@ -70,7 +67,6 @@ static bool store(const char *path, const void *data, size_t size) {
     bool ok = close(fd) == 0 && at == size;
     if (ok) {
         ok = renameat2(AT_FDCWD, part, AT_FDCWD, path, RENAME_NOREPLACE) == 0;
-        // Some network drives cannot promise that; shot_path has just picked a free name.
         if (!ok && (errno == EINVAL || errno == ENOSYS)) ok = rename(part, path) == 0;
     }
     int why = errno;
@@ -88,11 +84,11 @@ static int encode(void *data) {
         part = SDL_CreateSurfaceFrom(s->part.w, s->part.h, s->frame->format,
             (Uint8 *)s->frame->pixels + s->part.y * s->frame->pitch + s->part.x * SDL_BYTESPERPIXEL(s->frame->format),
             s->frame->pitch);
-    if (part) plain = SDL_ConvertSurface(part, SDL_PIXELFORMAT_RGB24); // the frame's alpha means nothing
+    if (part) plain = SDL_ConvertSurface(part, SDL_PIXELFORMAT_RGB24);
     if (plain && out && SDL_SavePNG_IO(plain, out, false)) {
         s->size = (size_t)SDL_TellIO(out);
         s->png = SDL_GetPointerProperty(SDL_GetIOProperties(out), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL);
-        SDL_SetPointerProperty(SDL_GetIOProperties(out), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL); // ours now
+        SDL_SetPointerProperty(SDL_GetIOProperties(out), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL);
     }
     if (out) SDL_CloseIO(out);
     SDL_DestroySurface(plain);
@@ -108,7 +104,6 @@ static int encode(void *data) {
     return 0;
 }
 
-// Saves a part of the frozen frame, which thaws. path ends in NUL. Event 20 reports the outcome.
 bool shot_save(int x, int y, int w, int h, const char *path, size_t len) {
     Shot *s = frozen && len && !path[len - 1] ? calloc(1, sizeof *s) : NULL;
     if (!s) return false;
@@ -125,7 +120,6 @@ bool shot_save(int x, int y, int w, int h, const char *path, size_t len) {
     return t;
 }
 
-// Called by vp_wait when the event arrives.
 void shot_take(void *data) {
     if (result) { free(result->path); free(result); }
     result = data;
@@ -136,7 +130,6 @@ void shot_take(void *data) {
 bool shot_ok(void) { return result && result->ok; }
 const char *shot_text(void) { return result && result->path ? result->path : ""; }
 
-// The local time, for a file name.
 const char *shot_time(void) {
     static char text[32];
     time_t now = time(NULL);

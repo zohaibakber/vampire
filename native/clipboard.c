@@ -27,13 +27,13 @@ typedef struct wl_client Client;
                      WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK)
 
 typedef struct {
-    struct wl_array mimes; // char *
-    struct wl_list dnd_offers; // DragOffer.source_link
+    struct wl_array mimes;
+    struct wl_list dnd_offers;
     uint32_t actions;
     bool used, has_actions;
-    bool control; // a data-control source, whose events are numbered differently
-    uint32_t told; // the action its drag last heard of
-    Resource *resource; // NULL for an X client's drag
+    bool control;
+    uint32_t told;
+    Resource *resource;
 } Source;
 
 typedef struct {
@@ -44,11 +44,9 @@ typedef struct {
     bool accepted, dropped, finished, action_sent, needs_action;
 } DragOffer;
 
-// What Vampire itself put on the clipboard. Threads that are still sending it hold it too.
 typedef struct { SDL_AtomicInt holders; char mime[32]; void *data; size_t size; } Own;
 typedef struct { Own *own; int fd; SDL_AtomicInt *waiting; } Feed;
 
-// What is still being written to each client. A reader that does not read holds its thread for a while.
 enum { FEEDS = 8, FEEDERS = 32 };
 static struct {
     Client *client;
@@ -58,26 +56,23 @@ static struct {
 static struct {
     struct wl_global *global, *ext, *wlr;
     struct wl_list devices;
-    // Data-control clients (wl-copy, wl-paste, clipboard managers) need no focus.
     struct wl_list controls, control_offers;
-    // Offers for the current selection held by the focused client. An offer's
-    // user data is the source, the Own, or NULL once the offer is stale.
     struct wl_list offers;
-    Resource *selection; // wl_data_source. At most one of this and own is set.
+    Resource *selection;
     Own *own;
-    Resource *focus;     // wl_surface
+    Resource *focus;
     struct wl_listener focus_destroy;
 } clip;
 
 static struct {
     const DragHost *host;
     bool active, needs_enter, is_touch;
-    bool to_x;     // over an X window, which xdnd.c speaks to
-    bool x_pending; // and no action has been proposed to it yet
-    bool released; // an X client's drag whose button is up, waiting for it to drop
+    bool to_x;
+    bool x_pending;
+    bool released;
     int32_t touch_id;
     uint32_t button, x_preferred;
-    int x, y, lx, ly; // host coords (icon), target surface-local coords
+    int x, y, lx, ly;
     Client *origin_client;
     Resource *origin, *icon, *focus, *device;
     Source *source;
@@ -85,8 +80,8 @@ static struct {
     struct wl_listener origin_destroy, icon_destroy, focus_destroy;
 } drag;
 
-static Source x_source;   // an X client's drag
-static Source *dropped_x; // a Wayland source dropped on an X window, which has yet to finish
+static Source x_source;
+static Source *dropped_x;
 
 static bool focused(Client *client) {
     return clip.focus && wl_resource_get_client(clip.focus) == client;
@@ -120,7 +115,6 @@ static void source_cancel(Resource *source) {
 
 static bool from_x(const Source *s) { return s == &x_source; }
 
-// What a drag's source is told, and asked. An X client hears through xdnd.c, in its own terms.
 static void source_deliver(Source *s, const char *mime, int fd, Client *reader) {
     if (from_x(s)) x_drag_receive(mime, fd, reader);
     else source_send(s->resource, mime, fd);
@@ -153,13 +147,12 @@ static void drop_own(Own *own) {
     free(own);
 }
 
-// The reader may be slow or stuck, so it gets a thread and a deadline between reads.
 static int feed(void *data) {
     Feed *f = data;
     sigset_t pipe;
     sigemptyset(&pipe);
     sigaddset(&pipe, SIGPIPE);
-    pthread_sigmask(SIG_BLOCK, &pipe, NULL); // a reader that leaves early is not our problem
+    pthread_sigmask(SIG_BLOCK, &pipe, NULL);
     fcntl(f->fd, F_SETFL, fcntl(f->fd, F_GETFL) | O_NONBLOCK);
     for (size_t at = 0; at < f->own->size;) {
         struct pollfd ready = {f->fd, POLLOUT, 0};
@@ -178,7 +171,6 @@ static int feed(void *data) {
     return 0;
 }
 
-// The count of what a client has waiting, or NULL if it may not have more.
 static SDL_AtomicInt *feeding(Client *client) {
     int idle = -1;
     for (int i = 0; i < FEEDERS; i++) {
@@ -191,7 +183,6 @@ static SDL_AtomicInt *feeding(Client *client) {
     return &feeders[idle].waiting;
 }
 
-// Takes over fd.
 static void pour(Own *own, int fd, Client *reader) {
     SDL_AtomicInt *waiting = fd >= 0 ? feeding(reader) : NULL;
     Feed *f = waiting ? malloc(sizeof *f) : NULL;
@@ -232,7 +223,7 @@ static void offer_receive(Client *client, Resource *r, const char *mime, int32_t
     void *source = wl_resource_get_user_data(r);
     if (source && source == clip.own) own_send(clip.own, mime, fd, client);
     else if (source) source_send(source, mime, fd);
-    close(fd); // libwayland duplicated it
+    close(fd);
 }
 
 static void offer_finish(Client *client, Resource *r) {
@@ -268,7 +259,6 @@ static void send_selection(Resource *device) {
     wl_data_device_send_selection(device, o);
 }
 
-// Both data-control protocols share request and event numbering, so one set of code serves them.
 typedef struct {
     void (*receive)(Client *, Resource *, const char *, int32_t);
     void (*destroy)(Client *, Resource *);
@@ -304,7 +294,6 @@ static void send_to_focus(void) {
         if (focused(wl_resource_get_client(d))) send_selection(d);
 }
 
-// Whether plain text is copied. Sends it to fd as well, unless that is -1.
 bool clipboard_text(int fd) {
     if (!clip.selection) return false;
     Source *source = wl_resource_get_user_data(clip.selection);
@@ -319,7 +308,6 @@ bool clipboard_text(int fd) {
     return false;
 }
 
-// The selection changed: stale offers go quiet and everyone entitled hears of the new one.
 static void announce(void) {
     x_selection();
     invalidate_offers();
@@ -495,7 +483,6 @@ static void end_drag(bool send_leave) {
         if (drag.host && drag.host->release_icon) drag.host->release_icon(drag.icon);
     }
     if (drag.offer) detach_offer(drag.offer);
-    // An X client holds its buttons, and lets them go itself.
     if (!drag.is_touch && !from_x(drag.source)) seat_clear_buttons();
     drag.focus = drag.device = drag.origin = drag.icon = NULL;
     drag.source = NULL;
@@ -508,7 +495,6 @@ static void end_drag(bool send_leave) {
 static void leave_drag_focus(void);
 
 static void drag_focus_gone(struct wl_listener *listener, void *data) {
-    // An X client's drag goes on, over whatever is there now.
     if (from_x(drag.source)) {
         leave_drag_focus();
         return;
@@ -611,7 +597,6 @@ static void start_drag(Client *client, Resource *r, Resource *source_resource,
     if (icon && drag.host && drag.host->claim_icon) drag.host->claim_icon(icon, true);
     Source *source = source_resource ? wl_resource_get_user_data(source_resource) : NULL;
     if (source) source->used = true;
-    // A drop an X window never finished has had its time.
     if (dropped_x) {
         Source *stale = dropped_x;
         dropped_x = NULL;
@@ -691,7 +676,6 @@ bool clipboard_drag_offer_info(bool only_pending, uint32_t *src, uint32_t *dst, 
         return false;
     *src = drag.offer->source_actions;
     *dst = drag.offer->actions;
-    // An X source says which action it wants, which its user picked with the keys.
     *pref = from_x(drag.source) ? drag.x_preferred : drag.offer->preferred;
     return true;
 }
@@ -718,12 +702,9 @@ void clipboard_drag_motion(Resource *surface, int sx, int sy, wl_fixed_t lx, wl_
     drag.needs_enter = false;
     bool to_x = surface && x_client(wl_resource_get_client(surface));
     if (from_x(drag.source)) {
-        // X finds its own windows. The rest is offered once the source has said what it carries and
-        // what it would do with it.
         x_drag_over(to_x ? vp_x_xid(surface) : 0);
         if (to_x || !x_source.mimes.size || !x_source.actions) surface = NULL;
     }
-    // NULL source is a client-internal drag: deliver only to the initiating client.
     if (surface && !drag.source && wl_resource_get_client(surface) != drag.origin_client)
         surface = NULL;
     if (surface == drag.focus) {
@@ -782,7 +763,6 @@ void clipboard_drag_motion(Resource *surface, int sx, int sy, wl_fixed_t lx, wl_
 void clipboard_drag_drop(void) {
     if (!drag.active || drag.released) return;
     if (from_x(drag.source)) {
-        // The button went up. The X client decides what that means, and says so.
         if (drag.offer) drag.released = true;
         else end_drag(false);
         x_drag_released();
@@ -818,7 +798,6 @@ void clipboard_drag_drop(void) {
     }
 }
 
-// Offers of an X drag that is over, which its source can no longer serve.
 static void forget_x_offers(void) {
     DragOffer *o, *next;
     wl_list_for_each_safe(o, next, &x_source.dnd_offers, source_link) detach_offer(o);
@@ -835,7 +814,6 @@ void clipboard_drag_cancel(void) {
         end_drag(true);
         forget_x_offers();
         x_drag_abort();
-        // Only the source can end its drag, and every toolkit takes Escape for that.
         if (held && seat_keys_to(x_client)) {
             seat_key(KEY_ESC, true);
             seat_key(KEY_ESC, false);
@@ -868,7 +846,6 @@ void clipboard_x_finished(bool done, uint32_t action) {
         source_failed(source);
         return;
     }
-    // Only a drop that was to ask hears what came of it, and never that it is still to be asked.
     if (source->told == WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK) {
         if (action != WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE)
             action = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
@@ -957,7 +934,7 @@ static void replace_selection(Resource *source) {
     Resource *old = clip.selection;
     clip.selection = source;
     if (old) source_cancel(old);
-    drop_own(clip.own); // offers of it go stale in announce, before anyone can ask
+    drop_own(clip.own);
     clip.own = NULL;
     announce();
 }
@@ -977,7 +954,6 @@ void clipboard_offer(const char *mime, void *data, size_t size) {
     announce();
 }
 
-// Only the focused client may set the selection, so the serial is not checked.
 static void set_selection(Client *client, Resource *r, Resource *source_resource, uint32_t serial) {
     Source *source = source_resource ? wl_resource_get_user_data(source_resource) : NULL;
     if (source) {
@@ -1037,7 +1013,6 @@ static void control_set_selection(Client *client, Resource *r, Resource *source)
     replace_selection(source);
 }
 
-// There is no primary selection, so such a source is over at once.
 static void control_set_primary(Client *client, Resource *r, Resource *source) {
     if (source && claim_source(r, source)) source_cancel(source);
 }

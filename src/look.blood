@@ -1,9 +1,7 @@
 namespace vampire
 
-/// The longest side of a wallpaper, which every graphics card can hold.
 priv const WALLPAPER_MOST: i32 = 8192
 
-/// How things look: the colours, fonts and wallpaper that the settings name.
 struct Look {
     normal: i32 = 14
     canvas: Canvas
@@ -11,11 +9,9 @@ struct Look {
     family: str = ""
     size: i32 = 0
     wallpaper: str = ""
-    /// The built-in wallpaper, drawn once for each display size.
     sheets: Vec<(i32, i32, Texture)> = []
 }
 
-/// Fonts and pictures that the configuration names. Keeps the old ones when new ones fail.
 fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
@@ -45,7 +41,6 @@ fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     true
 }
 
-/// Fit the built-in wallpaper to the display about to be painted.
 fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
     if s.wallpaper != "night" { return }
     for sheet in s.sheets {
@@ -58,7 +53,6 @@ fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
     if s.canvas.wallpaper is .Some(t) { s.sheets.push((w, h, t)) }
 }
 
-/// Free the wallpapers drawn for sizes that no display has any more.
 fn Look.trim(mut s: Look, screens: [Screen]) needs { Host } {
     let kept: Vec<(i32, i32, Texture)> = []
     for sheet in s.sheets {

@@ -1,7 +1,5 @@
 namespace vampire
 
-// Screenshots. The frame is kept as it was when the key went down, so menus and tooltips stay in the picture.
-
 @derive(Copy, Eq, Show)
 enum Shot { Area, Window, Screen }
 
@@ -9,19 +7,15 @@ extern service Shots {
     fn freeze(r: Renderer) -> bool = "shot_freeze"
     fn draw(r: Renderer) = "shot_draw"
     fn thaw() = "shot_thaw"
-    /// Encodes and saves in the background. SHOT_SAVED brings the outcome.
     fn save(x: i32, y: i32, w: i32, h: i32, path: [u8]) -> bool = "shot_save"
     fn ok() -> bool = "shot_ok"
-    /// The file, or what went wrong.
     fn text() -> std.ffi.CStr = "shot_text"
     fn time() -> std.ffi.CStr = "shot_time"
 }
 
-/// Choosing what to keep of the frozen frame.
 @derive(Copy)
 struct Framing { from: Option<(i32, i32)> = .None, x: i32 = 0, y: i32 = 0 }
 
-/// What the drag covers. .None for a plain click.
 fn Framing.area(f: Framing) -> Option<Rect> {
     let .Some(from) = f.from else { return .None }
     let x = std.num.min(from.0, f.x)
@@ -30,7 +24,6 @@ fn Framing.area(f: Framing) -> Option<Rect> {
     if r.w < 4 || r.h < 4 { .None } else { .Some(r) }
 }
 
-/// The whole tile under a point, title bar included, or the screen when there is none.
 fn Desktop.frame_at(d: Desktop, x: i32, y: i32) -> Rect {
     let ws = d.desks[d.active()]
     let area = d.work()
@@ -48,7 +41,6 @@ fn Desktop.focused_frame(d: Desktop) -> Rect {
     inset(r, d.cfg.gap)
 }
 
-/// XDG_PICTURES_DIR from user-dirs.dirs, or "".
 fn pictures(dirs: str, home: str) -> str {
     for raw in dirs.lines() {
         let line = raw.trim()
@@ -59,7 +51,6 @@ fn pictures(dirs: str, home: str) -> str {
     ""
 }
 
-/// A new file in the screenshot folder, which is created if need be. "" when it cannot be.
 fn shot_path(folder: str) -> str needs { Shots, std.sys.Fs, std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? ""
     let dir = folder.clone()
@@ -79,7 +70,6 @@ fn shot_path(folder: str) -> str needs { Shots, std.sys.Fs, std.sys.Env } {
     ""
 }
 
-/// Freeze the frame just drawn, before anyone sees it change.
 fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std.sys.Fs, std.sys.Env } {
     d.shoot = .None
     if d.overlay.secure() || d.greeter { return }
@@ -103,7 +93,6 @@ fn Desktop.keep(mut d: Desktop, area: Rect) needs { Shots, std.sys.Fs, std.sys.E
     else if !Shots.save(area.x, area.y, area.w, area.h, "$path\0") { d.notice = "The screenshot could not be taken." }
 }
 
-/// The mouse while framing: a drag keeps its area, a click the window under it.
 fn Desktop.framed(mut d: Desktop, kind: i32, e: Event) -> Action {
     d.framing.x = std.num.clamp(e.x, 0, d.width())
     d.framing.y = std.num.clamp(e.y, 0, d.height())

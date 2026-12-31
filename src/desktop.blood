@@ -2,13 +2,11 @@ namespace vampire
 
 const MAX_DESKS: u64 = 10
 
-/// Window IDs are stable. Focus is a local index, meaningful only on a nonempty desk.
 struct Workspace {
     windows: Vec<u64> = []
     focus: u64 = 0
     zoom: bool = false
     minimum: u64 = 110
-    /// Width of the first window, in percent.
     split: i32 = 50
 }
 
@@ -34,7 +32,6 @@ fn Workspace.cycle(mut ws: Workspace) {
     if !ws.windows.is_empty() { ws.focus = (ws.focus + 1) % ws.windows.len() }
 }
 
-/// If another split would consume the content area, show the focused window full size.
 fn Workspace.bounds(ws: Workspace, area: Rect, i: u64) -> Option<Rect> {
     let n = ws.windows.len()
     if ws.zoom || (n > 1 && (n - 1) * ws.minimum > area.h.to_u64()) {
@@ -54,15 +51,11 @@ fn Workspace.hit(ws: Workspace, area: Rect, x: i32, y: i32) -> Option<u64> {
 struct Desktop {
     bar: Bar = Bar {}
     desks: Vec<Workspace> = [Workspace {}, Workspace {}, Workspace {}, Workspace {}]
-    /// Never empty. The one that is not plugged in yet, or no longer, stands in while there is none.
     screens: Vec<Screen> = [Screen {}]
-    /// The focused one.
     on: u64 = 0
-    /// The workspace each display last chose, by name, so that it shows it again when it returns.
     homes: Vec<(str, u64)> = []
     overlay: Overlay = .None
     choice: u64 = 0
-    /// Built-in commands first, then installed apps.
     apps: Vec<App> = []
     apps_stamp: str = ""
     query: str = ""
@@ -71,33 +64,24 @@ struct Desktop {
     calc: Calculator = Calculator {}
     monitor: Monitor = Monitor {}
     notice: str = ""
-    /// What the bottom bar says about the keys.
     hints: str = ""
     minutes: i32 = 0
     cfg: Config = Config {}
-    /// The open settings panel's lines, and what it is asking for.
     rows: Vec<Row> = []
     prompt: Option<Prompt> = .None
     entry: str = ""
     gauges: Gauges = Gauges {}
-    /// A screenshot to take of the next frame, and the choice of its area.
     shoot: Option<Shot> = .None
     framing: Framing = Framing {}
     login: Login = Login {}
-    /// Running as the login screen: no windows, nothing to return to.
     greeter: bool = false
-    /// Driving the display itself, so power actions are real.
     standalone: bool = false
-    /// Where this program is, to start its own apps. Found at startup, as an upgrade replaces the file.
     program: str = "vampire"
-    /// The external launcher's command, or "" for the built-in one.
     launcher: str = ""
 }
 
-/// The workspace on the focused display.
 fn Desktop.active(d: Desktop) -> u64 { d.screens[d.on].desk }
 
-/// The focused display's size.
 fn Desktop.width(d: Desktop) -> i32 { d.screens[d.on].w }
 fn Desktop.height(d: Desktop) -> i32 { d.screens[d.on].h }
 
@@ -111,8 +95,6 @@ fn Desktop.add_desk(mut d: Desktop) {
     d.desks.push(Workspace { split: d.cfg.split, minimum: pixels(d.cfg.font_size, 110).to_u64() })
 }
 
-/// Take on a new configuration. Windows on removed workspaces move to the last one.
-/// Every display keeps a workspace of its own, so there are at least as many of those.
 fn Desktop.configure(mut d: Desktop, move cfg: Config) {
     let count = std.num.max(cfg.workspaces, d.screens.len())
     d.desks.reserve(count)
@@ -124,7 +106,6 @@ fn Desktop.configure(mut d: Desktop, move cfg: Config) {
     }
     for i in 0..d.screens.len() {
         if d.screens[i].desk < count { continue }
-        // The last one, where its windows went, else the nearest free one below.
         let free = count - 1
         while d.shown(free) is .Some(_) { free -= 1 }
         d.screens[i].desk = free
@@ -142,7 +123,6 @@ fn Desktop.show_hints(d: Desktop, h: i32) -> bool {
     d.cfg.hints && (d.focused() != CALC || h >= d.px(280))
 }
 
-/// The space for windows on a display, between the two bars.
 fn Desktop.area(d: Desktop, s: Screen) -> Rect {
     let e = s.edges
     let w = s.w
@@ -152,7 +132,6 @@ fn Desktop.area(d: Desktop, s: Screen) -> Rect {
     Rect { x: d.px(6) + e.x, y: top, w: w - d.px(12) - e.x - e.w, h: h - top - bottom }
 }
 
-/// The focused display's.
 fn Desktop.work(d: Desktop) -> Rect { d.area(d.screens[d.on]) }
 
 fn Desktop.content(d: Desktop, r: Rect) -> Rect {
@@ -175,7 +154,6 @@ fn Desktop.close(mut d: Desktop, id: u64) {
     }
 }
 
-/// Show a workspace, where it already is or on the focused display, or send the window there.
 fn Desktop.select(mut d: Desktop, target: u64, send: bool) {
     let here = d.active()
     if target >= d.desks.len() || target == here { return }
@@ -198,14 +176,12 @@ priv fn Desktop.view(mut d: Desktop, desk: u64) {
 
 const CALC: u64 = std.u64.MAX
 const SYSTEM: u64 = std.u64.MAX - 1
-/// The grab of an X menu, which is no window of a workspace.
 const HELD: u64 = std.u64.MAX - 2
 
 fn Desktop.focused(d: Desktop) -> u64 {
     d.desks[d.active()].focused() ?? 0
 }
 
-/// Built-ins have a single instance. Follow it if the user moved it to another desk.
 fn Desktop.summon(mut d: Desktop, id: u64) {
     for i in 0..d.desks.len() {
         if d.desks[i].windows.find_index({ w => w == id }) is .Some(index) {
@@ -223,7 +199,6 @@ fn Desktop.filter(mut d: Desktop) {
 }
 
 fn Desktop.show(mut d: Desktop, overlay: Overlay) {
-    // The lock covers every display, so its coming or going repaints them all.
     if overlay.secure() || d.overlay.secure() { d.redraw() }
     d.overlay = overlay
     d.choice = 0
@@ -236,5 +211,4 @@ fn Desktop.show(mut d: Desktop, overlay: Overlay) {
     }
 }
 
-/// What closing an overlay returns to.
 fn Desktop.resting(d: Desktop) -> Overlay { if d.greeter { .Greet } else { .None } }

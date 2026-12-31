@@ -1,4 +1,3 @@
-// Failure cases for native/job.c. Built by job.sh with a short LIMIT_MS.
 #include "../native/job.c"
 #include <assert.h>
 #include <stdio.h>
@@ -18,10 +17,10 @@ int main(void) {
     assert(RUN("cat", "secret") == 0 && !strcmp(job_output(), "secret"));
     assert(RUN("false", "") == 1);
     assert(RUN("sh\0-c\0kill -9 $$", "") == 255);
-    assert(RUN("sleep\0""30", "") == 255); // stuck
-    assert(RUN("sh\0-c\0sleep 30 & exit 0", "") == 255); // exits, but leaves its output open
-    assert(RUN("sh\0-c\0exec >&-; exec sleep 30", "") == 255); // closes its output, but stays
-    signal(SIGCHLD, SIG_IGN); // the kernel reaps, so no status can be collected
+    assert(RUN("sleep\0""30", "") == 255);
+    assert(RUN("sh\0-c\0sleep 30 & exit 0", "") == 255);
+    assert(RUN("sh\0-c\0exec >&-; exec sleep 30", "") == 255);
+    signal(SIGCHLD, SIG_IGN);
     assert(RUN("true", "") == 255);
     puts("PASS: a helper that dies, hangs or loses its status never counts as accepted.");
 }

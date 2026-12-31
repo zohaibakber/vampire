@@ -1,5 +1,3 @@
-// Asynchronous D-Bus adapter for org.freedesktop.Notifications (1.2) and MPRIS.
-// Call everything on the host thread. Policy lives in src/notify.blood.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

@@ -1,4 +1,3 @@
-// Runs in a helper process, never in the compositor: PAM modules block, fork and may crash.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pwd.h>
@@ -27,19 +26,16 @@ static int converse(int n, const struct pam_message **in, struct pam_response **
     return PAM_SUCCESS;
 }
 
-// Checks the account running this process. 0 accepted, 1 refused, 2 broken setup.
 int auth_check(const char *password, size_t len) {
     if (!len || password[len - 1]) return 2;
     struct passwd *who = getpwuid(getuid());
     if (!who) return 2;
-    // Without our own service file PAM would use "other", which refuses everyone.
     const char *service = access("/etc/pam.d/vampire", R_OK) ? "login" : "vampire";
     struct pam_conv talk = {converse, (void *)password};
     pam_handle_t *pam = NULL;
     if (pam_start(service, who->pw_name, &talk, &pam) != PAM_SUCCESS) return 2;
     int r = pam_authenticate(pam, 0);
     if (r == PAM_SUCCESS) {
-        // An expired password must not trap someone outside their running session.
         r = pam_acct_mgmt(pam, 0);
         if (r == PAM_NEW_AUTHTOK_REQD) r = PAM_SUCCESS;
         if (r == PAM_SUCCESS) pam_setcred(pam, PAM_REFRESH_CRED);
@@ -50,7 +46,6 @@ int auth_check(const char *password, size_t len) {
         || r == PAM_PERM_DENIED ? 1 : 2;
 }
 
-// greetd's framing: a native-endian u32 length, then JSON.
 static int greetd = -1;
 static char reply[65537];
 
@@ -65,7 +60,6 @@ static bool transfer(bool sending, char *at, size_t n) {
     return true;
 }
 
-// Sends one request and returns greetd's answer, or "" when it is unreachable.
 const char *auth_greetd(const char *json, size_t len) {
     explicit_bzero(reply, sizeof reply);
     if (greetd < 0) {

@@ -26,10 +26,9 @@ typedef struct wl_client Client;
 #define MAX_PAIRS 1024
 
 struct DmaBuf {
-    Resource *buffer; // NULL once the client destroyed it
+    Resource *buffer;
     SDL_Texture *texture;
     int holds;
-    // Kept only for one that could fill a display.
     DmaPlanes planes;
     uint32_t format, fb;
 };
@@ -39,10 +38,8 @@ typedef struct {
     bool used;
 } Params;
 
-// The layout of the format_table entries in the protocol.
 typedef struct { uint32_t format, pad; uint64_t modifier; } Pair;
 
-// A zwp_linux_dmabuf_feedback_v1 for one surface, which is known by its name with the client.
 typedef struct { struct wl_list link; Resource *resource; uint32_t surface; } Feedback;
 
 static const struct { uint32_t fourcc, opaque; } formats[] = {
@@ -72,7 +69,7 @@ static struct {
     int max_size;
     Pair pairs[MAX_PAIRS];
     int count;
-    int table; // memfd holding pairs, for feedback
+    int table;
     dev_t device;
     struct wl_list feedbacks;
 } dma = {.feedbacks = {&dma.feedbacks, &dma.feedbacks}};
@@ -120,7 +117,7 @@ uint32_t dmabuf_framebuffer(DmaBuf *b, int slot) {
     if (!out_takes(slot, without_alpha(b->format), b->planes.modifier[0])) return 0;
     if (b->planes.fd[0] >= 0) {
         b->fb = kms_client_fb(&b->planes, count_planes(&b->planes), b->texture->w, b->texture->h, without_alpha(b->format));
-        close_planes(&b->planes); // asked once
+        close_planes(&b->planes);
     }
     return b->fb;
 }
@@ -138,7 +135,6 @@ static bool advertised(uint32_t format, uint64_t modifier) {
     return false;
 }
 
-// Everything here is untrusted; EGL checks what these bounds cannot.
 static bool plausible(const DmaPlanes *p, int w, int h, uint32_t format, uint32_t flags, int *planes) {
     if (flags || w <= 0 || h <= 0 || w > dma.max_size || h > dma.max_size) return false;
     int n = count_planes(p);
@@ -146,7 +142,7 @@ static bool plausible(const DmaPlanes *p, int w, int h, uint32_t format, uint32_
         if (p->fd[i] >= 0) return false;
     if (!n || !advertised(format, p->modifier[0])) return false;
     for (int i = 0; i < n; i++) {
-        off_t size = lseek(p->fd[i], 0, SEEK_END); // -1 if the exporter cannot tell
+        off_t size = lseek(p->fd[i], 0, SEEK_END);
         uint64_t end = p->offset[i];
         if (!i && p->modifier[0] == DRM_FORMAT_MOD_LINEAR) end += (uint64_t)p->stride[0] * h;
         if (p->modifier[i] != p->modifier[0] || !p->stride[i] ||
@@ -163,13 +159,12 @@ static bool has(const char *list, const char *name) {
     return false;
 }
 
-// What importing a dmabuf needs, whether or not clients may send any.
 static bool load(SDL_Renderer *renderer) {
     const char *name = SDL_GetRendererName(renderer);
     if (!name || (strcmp(name, "opengl") && strcmp(name, "opengles2"))) return false;
     dma.texture_property = strcmp(name, "opengl") ? SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_NUMBER
                                                   : SDL_PROP_TEXTURE_OPENGL_TEXTURE_NUMBER;
-    dma.egl = SDL_EGL_GetCurrentDisplay(); // NULL under GLX
+    dma.egl = SDL_EGL_GetCurrentDisplay();
     if (!dma.egl || !SDL_GL_ExtensionSupported("GL_OES_EGL_image")) return false;
     dma.create_image = (PFNEGLCREATEIMAGEKHRPROC)SDL_EGL_GetProcAddress("eglCreateImageKHR");
     dma.destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)SDL_EGL_GetProcAddress("eglDestroyImageKHR");
@@ -219,17 +214,15 @@ SDL_Texture *dmabuf_import(SDL_Renderer *renderer, const DmaPlanes *p, int plane
         dma.bind_texture(GL_TEXTURE_2D, name);
         dma.image_target(GL_TEXTURE_2D, image);
         ok = dma.get_error() == GL_NO_ERROR;
-        dma.bind_texture(GL_TEXTURE_2D, bound); // SDL caches the binding
+        dma.bind_texture(GL_TEXTURE_2D, bound);
     }
-    dma.destroy_image(dma.egl, image); // the texture keeps the storage
+    dma.destroy_image(dma.egl, image);
     if (!ok) {
         if (t) SDL_DestroyTexture(t);
         return NULL;
     }
     return t;
 }
-
-// ---- When drawing is done ----
 
 int dmabuf_fence(SDL_Renderer *renderer) {
     static PFNEGLCREATESYNCKHRPROC create;
@@ -273,14 +266,12 @@ void dmabuf_wait(SDL_Renderer *renderer) {
     if (finish) finish();
 }
 
-// A client's buffer, to sample from.
 static SDL_Texture *import(const DmaPlanes *p, int w, int h, uint32_t format, uint32_t flags) {
     int planes;
     if (!plausible(p, w, h, format, flags, &planes)) return NULL;
     bool alpha = false;
     for (size_t i = 0; i < SDL_arraysize(formats); i++)
         if (formats[i].fourcc == format) alpha = formats[i].opaque != format;
-    // Sampled texels are already RGBA, so ABGR8888 keeps SDL from swizzling them.
     SDL_Texture *t = dmabuf_import(dma.renderer, p, planes, w, h, format,
                                    alpha ? SDL_PIXELFORMAT_ABGR8888 : SDL_PIXELFORMAT_XBGR8888,
                                    SDL_TEXTUREACCESS_STATIC);
@@ -313,7 +304,6 @@ static void params_add(Client *c, Resource *r, int32_t fd, uint32_t plane, uint3
     close(fd);
 }
 
-// id 0 asks for a buffer announced by the created event; otherwise it is create_immed.
 static void make_buffer(Client *c, Resource *r, uint32_t id, int32_t w, int32_t h,
                         uint32_t format, uint32_t flags) {
     Params *p = wl_resource_get_user_data(r);
@@ -341,7 +331,7 @@ static void make_buffer(Client *c, Resource *r, uint32_t id, int32_t w, int32_t 
     b->planes = p->planes;
     b->format = format;
     for (int i = 0; i < PLANES; i++) p->planes.fd[i] = -1;
-    b->texture = t; // NULL: a failed create_immed leaves a wl_buffer that shows nothing
+    b->texture = t;
     wl_resource_set_implementation(buffer, &buffer_impl, b, buffer_destroyed);
     if (!id) zwp_linux_buffer_params_v1_send_created(r, buffer);
     else if (!t) zwp_linux_buffer_params_v1_send_failed(r);
@@ -380,7 +370,6 @@ static void send_tranche(Resource *r, uint32_t flags, const uint16_t *index, int
     zwp_linux_dmabuf_feedback_v1_send_tranche_done(r);
 }
 
-// Everything is sampled by the renderer's GPU. First comes what a display could show directly.
 static void describe(Resource *r, int slot) {
     uint16_t index[MAX_PAIRS];
     struct wl_array device = {sizeof dma.device, 0, &dma.device};
@@ -452,7 +441,6 @@ static void add_pair(uint32_t format, uint64_t modifier) {
     if (dma.count < MAX_PAIRS) dma.pairs[dma.count++] = (Pair){format, 0, modifier};
 }
 
-// Only what EGL reports, and only what can be bound as GL_TEXTURE_2D.
 static void query_pairs(void) {
     PFNEGLQUERYDMABUFFORMATSEXTPROC query_formats =
         (PFNEGLQUERYDMABUFFORMATSEXTPROC)SDL_EGL_GetProcAddress("eglQueryDmaBufFormatsEXT");
@@ -481,7 +469,6 @@ static void query_pairs(void) {
     free(known);
 }
 
-// The renderer's render node, or 0 if EGL cannot name it.
 static dev_t render_device(void) {
     PFNEGLQUERYDISPLAYATTRIBEXTPROC query_display =
         (PFNEGLQUERYDISPLAYATTRIBEXTPROC)SDL_EGL_GetProcAddress("eglQueryDisplayAttribEXT");
@@ -499,7 +486,6 @@ static dev_t render_device(void) {
     return path && !stat(path, &st) ? st.st_rdev : 0;
 }
 
-// Software rasterizers cannot read other drivers' buffers, whatever they advertise.
 static bool software(void) {
     PFNEGLQUERYDISPLAYATTRIBEXTPROC query_display =
         (PFNEGLQUERYDISPLAYATTRIBEXTPROC)SDL_EGL_GetProcAddress("eglQueryDisplayAttribEXT");
@@ -523,7 +509,6 @@ static bool probe(void) {
     return dma.count > 0;
 }
 
-// Sealed, so every client can share the one copy.
 static int make_table(void) {
     size_t size = dma.count * sizeof(Pair);
     int fd = memfd_create("vampire-formats", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -540,7 +525,6 @@ bool dmabuf_init(struct wl_display *display, SDL_Renderer *renderer) {
     dma.renderer = renderer;
     dma.table = -1;
     if (!probe()) return false;
-    // Without a device to name, clients can still use version 3.
     dma.device = render_device();
     if (dma.device) dma.table = make_table();
     dma.global = wl_global_create(display, &zwp_linux_dmabuf_v1_interface,

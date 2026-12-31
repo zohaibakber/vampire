@@ -8,7 +8,7 @@ void link_sent(Link *link) {
     wl_event_source_fd_update(link->io, (events & POLLIN ? WL_EVENT_READABLE : 0) |
                                             (events & POLLOUT ? WL_EVENT_WRITABLE : 0));
     uint64_t at;
-    int wait = 0; // 0 disarms
+    int wait = 0;
     if (sd_bus_get_timeout(link->bus, &at) >= 0 && at != UINT64_MAX) {
         struct timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);

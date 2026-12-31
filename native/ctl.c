@@ -1,4 +1,3 @@
-// The command socket behind `vampire ctl`. One line per connection.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -42,7 +41,6 @@ static void drop(Peer *p) {
     p->source = NULL;
 }
 
-// As much of the answer as the caller has room for.
 static void answer(Peer *p) {
     ssize_t n = send(p->fd, p->out + p->out_sent, p->out_len - p->out_sent, MSG_NOSIGNAL);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
@@ -75,7 +73,7 @@ static int ready(int fd, uint32_t mask, void *data) {
         }
         if (count < PENDING) {
             strcpy(queue[(first + count++) % PENDING], p->line);
-            if (write(fd, "ok\n", 3) < 0) {} // the caller may have gone
+            if (write(fd, "ok\n", 3) < 0) {}
         }
     }
     if (end || n <= 0 || p->got == LINE - 1) drop(p);
@@ -100,13 +98,12 @@ static int incoming(int fd, uint32_t mask, void *data) {
     return 0;
 }
 
-// Children find the socket through VAMPIRE_SOCKET.
 bool ctl_start(struct wl_event_loop *events) {
     const char *dir = getenv("XDG_RUNTIME_DIR");
     if (!dir || snprintf(at.sun_path, sizeof at.sun_path, "%s/vampire-%ld.sock", dir, (long)getpid())
         >= (int)sizeof at.sun_path) return false;
     loop = events;
-    unlink(at.sun_path); // left by an earlier process with this pid
+    unlink(at.sun_path);
     server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (server < 0) return false;
     if (bind(server, (void *)&at, sizeof at) || chmod(at.sun_path, 0600) || listen(server, 8)
@@ -120,7 +117,6 @@ bool ctl_start(struct wl_event_loop *events) {
     return true;
 }
 
-// Call before the Wayland display is destroyed.
 void ctl_stop(void) {
     displays_len = 0;
     displays_buf[0] = 0;
@@ -139,7 +135,6 @@ void ctl_set_displays(const char *text, size_t len) {
     displays_len = len;
 }
 
-// The next command, or "" when there are none.
 const char *ctl_next(void) {
     current[0] = 0;
     if (count) {
@@ -163,7 +158,6 @@ static int connect_ctl(void) {
     return fd;
 }
 
-// The client side. 0 delivered, 1 no Vampire here, 2 not accepted.
 int ctl_send(const char *line, size_t len) {
     int fd = connect_ctl();
     if (fd < 0) return 1;
@@ -174,7 +168,6 @@ int ctl_send(const char *line, size_t len) {
     return sent ? 0 : 2;
 }
 
-// Like ctl_send, but reads the desktop's multi-line answer into ctl_reply().
 int ctl_query(const char *line, size_t len) {
     reply_buf[0] = 0;
     int fd = connect_ctl();

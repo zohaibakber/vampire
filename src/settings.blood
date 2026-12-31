@@ -1,7 +1,5 @@
 namespace vampire
 
-// Vampire Settings app (`vampire settings [PAGE]`): state, persistence, undo and main loop.
-
 @derive(Copy, Eq)
 enum Picker { None, Font, Layout, Variant, Options }
 
@@ -10,7 +8,6 @@ struct ListPicker { kind: Picker = .None, filter: str = "", scroll: i32 = 0 }
 @derive(Copy)
 struct Hsv { h: i32 = 350, s: i32 = 62, v: i32 = 100 }
 
-/// What the file held before and after one change.
 struct UndoEntry { before: str, after: str }
 
 struct AboutInfo { system: str = "", processor: str = "", memory: str = "", graphics: str = "" }
@@ -31,7 +28,6 @@ struct SettingsApp {
     user_keys: Vec<UserKeyEntry> = []
     config_files: Vec<str> = []
     undo: Vec<UndoEntry> = []
-    /// Changes made in this pass. Saved after it, so that no page changes while it is being drawn.
     due: Vec<TomlChange> = []
     catalog: Vec<SettingDef> = []
 
@@ -41,7 +37,6 @@ struct SettingsApp {
     status: str = ""
     status_error: bool = false
 
-    // Shared active control state: one slider drag, one text field draft, one picker.
     slider_id: u64 = 0
     slider_val: i32 = 0
     edit_id: u64 = 0
@@ -82,7 +77,6 @@ fn SettingsApp.toggle_picker(mut app: SettingsApp, kind: Picker) {
     app.picker.scroll = 0
 }
 
-/// Edits a config-backed text field using the single active draft buffer.
 fn SettingsApp.draft_field(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, current: str, hint: str) -> (str, bool, bool) needs { Host } {
     let active = u.focus == id
     let text = if app.edit_id == id { app.edit_text.clone() } else { current.clone() }
@@ -380,7 +374,6 @@ fn settings_app(args: Vec<str>) -> u8
     }
     app.reload()
 
-    // Pictures are read beside the window, which a large photo or a slow drive would hold up.
     let wants = std.sync.Channel<Want>.new(0)
     let seen = std.sync.Channel<Seen>.new(0)
     scope {
@@ -388,7 +381,6 @@ fn settings_app(args: Vec<str>) -> u8
         let other = fork { peek(wants, seen, "") }
         app.serve(mut u, wants, seen)
         std.sync.Channel.close(wants)
-        // As in Files: a reader at work needs SDL, and one stuck on a dead drive never ends.
         if app.loading() {
             Host.destroy_window(u.win)
             std.os.exit(0)
@@ -406,7 +398,6 @@ fn settings_app(args: Vec<str>) -> u8
 
 priv fn SettingsApp.loading(app: SettingsApp) -> bool { app.thumbs.find_index({ t => t.step == .Asked }) is .Some(_) }
 
-/// Takes in the wallpapers that have been read.
 priv fn SettingsApp.collect(mut app: SettingsApp, u: Ui, seen: std.sync.Channel<Seen>) needs { Host } {
     loop {
         let .Ok(found) = seen.try_recv() else { return }

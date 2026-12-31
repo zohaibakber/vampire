@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Fake NetworkManager and BlueZ D-Bus services on a private system bus."""
-
 import os
 import sys
 import dbus
@@ -45,7 +43,6 @@ class FakeConnection(dbus.service.Object):
 
     @dbus.service.method(NM_CONN_IFACE, in_signature="", out_signature="a{sa{sv}}")
     def GetSettings(self):
-        # Never expose secrets in GetSettings, matching real NetworkManager.
         out = {}
         for sec, props in self.settings.items():
             clean = {}
@@ -221,8 +218,8 @@ class FakeNM(dbus.service.Object):
                 self.active_conns[ac_path]["State"] = dbus.UInt32(4)
                 old = self.dev_state
                 self.dev_state = 120
-                self.dev_obj.StateChanged(120, old, 7)  # NO_SECRETS
-                ac_obj.StateChanged(4, 9)  # NO_SECRETS
+                self.dev_obj.StateChanged(120, old, 7)
+                ac_obj.StateChanged(4, 9)
                 self.active_conns.pop(ac_path, None)
                 ac_obj.remove_from_connection()
                 self.ac_objs.pop(ac_path, None)
@@ -469,7 +466,6 @@ class FakeBlueZ(dbus.service.Object):
 
 
 class TestControl(dbus.service.Object):
-    """Tiny side channel so tests/bus.sh can simulate service restart and inspect state."""
 
     def __init__(self, bus, nm, bt):
         self.bus_name = dbus.service.BusName("org.vampire.TestControl", bus)

@@ -1,8 +1,3 @@
-// Test-only probes for tests/ime.sh:
-//   app <name> [color_hex] : xdg_toplevel + zwp_text_input_v3, stdin-driven
-//   im <name>              : zwp_input_method_v2 + zwp_virtual_keyboard_v1 + popup, stdin-driven
-//   misuse <case>          : protocol error verification clients
-//   xtest ...              : XTest pointer/keyboard injector (click, move, key, keydown, keyup, chord)
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -67,8 +62,6 @@ static struct wl_buffer *make_buffer(struct wl_shm *shm, int w, int h, uint32_t 
     return b;
 }
 
-// ---------------- App Probe ----------------
-
 typedef struct {
     const char *name;
     uint32_t color;
@@ -84,13 +77,11 @@ typedef struct {
     struct xdg_toplevel *top;
     int w, h;
     bool drawn;
-    // Optional xdg_popup for z-order tests.
     struct wl_surface *pop_surface;
     struct xdg_surface *pop_xdg;
     struct xdg_popup *pop;
     int pop_w, pop_h;
     bool pop_drawn;
-    // Pending text_input events before done.
     char *preedit_text;
     int32_t preedit_begin, preedit_end;
     bool has_preedit;
@@ -367,8 +358,6 @@ static int run_app(const char *name, uint32_t color) {
     return 0;
 }
 
-// ---------------- IM Probe ----------------
-
 typedef struct {
     const char *name;
     struct wl_display *display;
@@ -617,8 +606,6 @@ static int run_im(const char *name) {
     return 0;
 }
 
-// ---------------- Protocol Misuse Probe ----------------
-
 typedef struct {
     struct wl_compositor *comp;
     struct xdg_wm_base *wm;
@@ -710,8 +697,6 @@ static int run_misuse(const char *which) {
     printf("misuse %s ok\n", which);
     return 0;
 }
-
-// ---------------- XTest Injector ----------------
 
 static int run_xtest(int argc, char **argv) {
     Display *d = XOpenDisplay(NULL);

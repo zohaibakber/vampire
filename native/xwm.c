@@ -1,4 +1,3 @@
-// Included by xwayland.c. Only connection setup waits for X replies.
 #include "clipboard.h"
 #include "scale.h"
 #include "seat.h"
@@ -31,7 +30,7 @@ typedef struct {
     uint64_t serial, surface;
     int x, y, w, h;
     bool menu, mapped, input, take, del, full;
-    enum { SAYS_NOTHING, SAYS_MENU, SAYS_PICTURE } kind; // what an override-redirect window calls itself
+    enum { SAYS_NOTHING, SAYS_MENU, SAYS_PICTURE } kind;
     char title[512], legacy[512];
     unsigned pending[PROPS];
     bool again[PROPS];
@@ -42,11 +41,10 @@ static struct {
 } waiting[LIMIT_X];
 static uint32_t props[PROPS];
 
-// For requests made outside receive, which must then have a look at what sending brought in.
 static void send_now(void) {
     xcb_flush(conn);
     uint64_t one = 1;
-    if (write(prod, &one, sizeof one) < 0) {} // full means already pending
+    if (write(prod, &one, sizeof one) < 0) {}
 }
 
 void x_density(void) {
@@ -172,7 +170,6 @@ static int window_kind(uint32_t *types, int n) {
         if (contains(types, n, menus[i])) return SAYS_MENU;
     return SAYS_NOTHING;
 }
-// True when an answer had come in.
 static bool properties(void) {
     bool any = false;
     for (Window *w = windows; w < windows + LIMIT_X; w++)
@@ -331,8 +328,6 @@ static void event(xcb_generic_event_t *e) {
     }
     }
 }
-// Sending can also read: xcb then holds what arrived, and the socket looks quiet. So look again
-// until there was nothing to do and nothing to send.
 static int receive(int fd, uint32_t mask, void *data) {
     uint64_t count;
     while (read(prod, &count, sizeof count) > 0) {}
@@ -398,7 +393,6 @@ static bool xwm_start(int fd) {
         conn, root, XCB_CW_EVENT_MASK,
         (uint32_t[]){XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY});
     xcb_composite_redirect_subwindows(conn, root, XCB_COMPOSITE_REDIRECT_MANUAL);
-    // Last, because this is what makes Xwayland let apps in. One let in earlier could map a window unseen.
     xcb_set_selection_owner(conn, manager, A(WM_S0), 0);
     nudge = wl_event_loop_add_fd(loop, prod, WL_EVENT_READABLE, receive, NULL);
     io = wl_event_loop_add_fd(loop, xcb_get_file_descriptor(conn), WL_EVENT_READABLE, receive, NULL);

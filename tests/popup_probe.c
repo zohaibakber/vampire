@@ -1,10 +1,3 @@
-// Test-only native client for tests/popup.sh. The toplevel and its popups have client-side
-// "shadows" (red margins outside the window geometry) and log what they receive.
-//   click the toplevel: grabbing menu at the pointer
-//   f on the toplevel:  menu that has to flip to stay on screen
-//   n on the menu:      grabbing submenu
-//   r on the menu:      reposition it
-//   x on the submenu:   destroy the menu under it, surface first (deliberately out of order)
 #define _GNU_SOURCE
 #include <linux/input-event-codes.h>
 #include <stdbool.h>
@@ -89,7 +82,6 @@ static void destroy_popup(Window *w) {
     if (!w->open) return;
     xdg_popup_destroy(w->popup);
     xdg_surface_destroy(w->xdg);
-    // Unmap but keep the wl_surface for the next popup, as GTK does.
     wl_surface_attach(w->surface, NULL, 0, 0);
     wl_surface_commit(w->surface);
     w->open = false;
@@ -137,7 +129,6 @@ static void open_popup(Window *w, Window *parent, int x, int y, int width, int h
     xdg_popup_add_listener(w->popup, &popup_listener, w);
     xdg_popup_grab(w->popup, seat, serial);
     wl_surface_commit(w->surface);
-    // Two configures are on their way now, and the first is drawn for before the second is seen.
     if (w == &sub) xdg_popup_reposition(w->popup, p, 9);
     xdg_positioner_destroy(p);
 }
@@ -239,7 +230,6 @@ int main(void) {
     xdg_surface_add_listener(top.xdg, &surface_listener, &top);
     struct xdg_toplevel *t = xdg_surface_get_toplevel(top.xdg);
     xdg_toplevel_add_listener(t, &toplevel_listener, NULL);
-    // Requests with no effect here must still be accepted.
     xdg_toplevel_set_parent(t, NULL);
     xdg_toplevel_set_min_size(t, 1, 1);
     xdg_toplevel_set_app_id(t, "popup-probe");

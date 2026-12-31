@@ -50,9 +50,7 @@ mount -t overlay -o lowerdir=/host,upperdir=/ram/up,workdir=/ram/work root /new
 for d in etc var home root tmp mnt; do mount -t tmpfs -o mode=755 $d /new/$d; done
 chmod 1777 /new/tmp
 mkdir -p /new/opt/vampire
-# The project changes under a running guest, so its files are not cached.
 mount -t 9p -o trans=virtio,version=9p2000.L,ro,msize=512000,cache=mmap src /new/opt/vampire
-# The initramfs busybox is too small for setup.sh, so it runs inside the new root.
 mount --bind /host /new/mnt
 chroot /new /bin/bash /opt/vampire/.runtime/vm/guest/setup.sh /mnt
 umount /new/mnt
@@ -86,7 +84,6 @@ echo LANG=C.UTF-8 > $etc/locale.conf
 : > $etc/environment
 mkdir -p $etc/systemd/system/getty.target.wants $etc/systemd/system/multi-user.target.wants
 ln -s /usr/lib/systemd/system/getty@.service $etc/systemd/system/getty.target.wants/getty@tty1.service
-# logind starts a console on each other VT through this alias.
 ln -s /usr/lib/systemd/system/getty@.service $etc/systemd/system/autovt@.service
 for u in systemd-firstboot systemd-hwdb-update ldconfig systemd-journal-catalog-update; do
     ln -s /dev/null $etc/systemd/system/$u.service
@@ -107,7 +104,6 @@ fi
 """
 
 AGENT = r"""#!/bin/bash
-# Opened once: closing the port would drop a command already on its way.
 exec 3<>/dev/virtio-ports/cmd
 while true; do
     while read -r line <&3; do
@@ -130,7 +126,6 @@ def run(*argv, **kw):
 
 
 def fetch(name, wanted, to):
-    """Unpack these packages, exactly as pacman would install them, below STATE."""
     if to.exists():
         return
     listing = run("pacman", "-Sp", "--print-format", "%n %l %h", *wanted,
@@ -164,7 +159,6 @@ def fetch(name, wanted, to):
     out.rename(to)
 
 
-# What lets the guest draw on the host's GPU, through its render node.
 GL = ("qemu-hw-display-virtio-gpu", "qemu-hw-display-virtio-gpu-gl", "qemu-hw-display-virtio-vga",
       "qemu-hw-display-virtio-vga-gl", "qemu-ui-opengl", "qemu-ui-egl-headless", "virglrenderer")
 
@@ -176,7 +170,6 @@ def initramfs():
         (tree / d).mkdir(parents=True)
     (tree / "lib").symlink_to("usr/lib")
     (tree / "lib64").symlink_to("usr/lib")
-    # Arch's initramfs busybox has no mount, switch_root or insmod.
     for binary in ("/usr/lib/initcpio/busybox", "/usr/bin/mount", "/usr/bin/switch_root", "/usr/bin/kmod"):
         shutil.copy(binary, tree / "bin" / Path(binary).name)
         for line in run("ldd", binary, capture_output=True, text=True).stdout.splitlines():
@@ -250,7 +243,6 @@ def up(greeter=False):
     (GUEST / "setup.sh").write_text(SETUP)
     (GUEST / "agent.sh").write_text(AGENT)
     (GUEST / "agent.service").write_text(UNIT)
-    # A fixed test password, only ever valid inside the guest.
     hashed = run("openssl", "passwd", "-6", "vamp", capture_output=True, text=True).stdout.strip()
     (GUEST / "password").write_text(hashed)
     (GUEST / "greeter").unlink(missing_ok=True)
@@ -306,15 +298,13 @@ def down():
 
 
 def picture():
-    """(width, height, RGB rows) by VNC: QEMU's own screendump cannot read a GPU's picture.
-    A pointer on a plane of its own comes apart from the rest and is put in where the guest has it."""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(20)
         s.connect(str(VNC))
         f = s.makefile("rb")
-        s.sendall(f.read(12))                     # the version it offers
+        s.sendall(f.read(12))
         f.read(f.read(1)[0])
-        s.sendall(b"\1")                          # no password
+        s.sendall(b"\1")
         f.read(4)
         s.sendall(b"\1")
         width, height = struct.unpack("!HH16x", f.read(20))
@@ -322,7 +312,7 @@ def picture():
         s.sendall(struct.pack("!BxxxBBBBHHHBBBxxx", 0, 32, 24, 0, 1, 255, 255, 255, 0, 8, 16))
         s.sendall(struct.pack("!BxHii", 2, 2, 0, -239))
         frame, pointer = bytearray(width * height * 4), None
-        for _ in range(2):                       # the pointer is only certain to be in by the second
+        for _ in range(2):
             s.sendall(struct.pack("!BBHHHH", 3, 0, 0, 0, width, height))
             seen = False
             while not seen:

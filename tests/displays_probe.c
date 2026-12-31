@@ -1,9 +1,3 @@
-// Test-only native client for tests/displays.sh: a solid window, or a bar on a named display.
-// It reports every display it is told about and which of them its surface is on.
-//   displays_probe window NAME RRGGBB [fullscreen]
-//   displays_probe bar RRGGBB DISPLAY
-//   displays_probe click X Y              a click on the X screen, leaving X's focus alone.
-//                                         Xvfb's XTest device reaches no further than 1280x1024.
 #define _GNU_SOURCE
 #include <stdbool.h>
 #include <stdio.h>
@@ -117,7 +111,6 @@ static void global(void *d, struct wl_registry *r, uint32_t id, const char *type
         describe(h);
     }
 }
-// The entry stays, as a surface may still be told it left that display.
 static void global_remove(void *d, struct wl_registry *r, uint32_t id) {
     for (Head *h = heads; h < heads + 16; h++)
         if (h->output && h->global == id) printf("gone %s\n", h->name);

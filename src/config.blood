@@ -11,7 +11,6 @@ struct Theme {
     accent: u32 = 0xFF617B
 }
 
-/// The accent laid over the background, for selections and active title bars.
 fn Theme.tint(t: Theme, strength: u32) -> u32 { blend(t.background, t.accent, strength) }
 
 const SHIFT: i32 = 1
@@ -44,7 +43,6 @@ const KEY_F5: i32 = 0x4000003E
 const KEY_F10: i32 = 0x40000043
 const KEY_F12: i32 = 0x40000045
 
-/// Built-in commands: (label, command). The first BUILTINS_COUNT appear in the app launcher.
 const BUILTINS_COUNT: u64 = 17
 const COMMANDS: [(str, str); 33] = [
     ("Files", "files"), ("Settings", "settings"),
@@ -73,50 +71,38 @@ const KEY_NAMES: [(str, i32); 25] = [
     ("NextTrack", 0x4000010B), ("PreviousTrack", 0x4000010C), ("PlayPause", 0x4000010F),
 ]
 
-/// chord is what hints show, such as "Alt+Return".
 @derive(Eq, Show)
 struct Bind { mods: i32, key: i32, chord: str, action: Action }
 
 @derive(Eq, Show)
 struct Config {
-    /// The modifier that "Mod" stands for in key bindings.
     main: i32 = ALT
     theme: Theme = Theme {}
     font: str = "sans-serif"
     font_size: i32 = 14
-    app_scale: i32 = 0 // in 120ths, zero follows font_size
+    app_scale: i32 = 0
     workspaces: u64 = 4
     gap: i32 = 5
-    /// Width of the first window, in percent.
     split: i32 = 50
-    /// The top bar. Hide it to run a layer-shell panel of your own.
     bar: bool = true
     clock_24h: bool = true
     hints: bool = true
-    /// The path of a picture, "night" for the built-in scene, or "none".
     wallpaper: str = "night"
     layout: str = ""
     variant: str = ""
     options: str = ""
     repeat_rate: i32 = 25
     repeat_delay: i32 = 600
-    /// A command, or "builtin". Switchblade falls back to builtin when it is not installed.
     launcher: str = "switchblade"
-    /// Empty picks the first installed terminal.
     terminal: str = ""
-    /// Where screenshots go. Empty is Screenshots in the pictures folder.
     shots: str = ""
-    /// Minutes without input. 0 never locks.
     lock_after: i32 = 0
     autostart: Vec<str> = []
-    /// What each named display is set to.
     displays: Vec<Rule> = []
     binds: Vec<Bind> = []
-    /// Command lines that Action.Run refers to by index.
     commands: Vec<str> = []
 }
 
-/// Bind the defaults for a main modifier. Nested in another desktop, Super belongs to the host.
 fn Config.default(main: i32) -> Config {
     let c = Config { main }
     let keys = [
@@ -137,7 +123,6 @@ fn Config.default(main: i32) -> Config {
     c
 }
 
-/// The last binding for a chord wins, so a config file overrides the defaults.
 fn Config.bind(mut c: Config, chord: str, command: str) -> bool {
     let .Some(k) = parse_chord(c.main, chord) else { return false }
     let .Some(action) = c.action(command) else { return false }
@@ -158,7 +143,6 @@ priv fn Config.shown(c: Config, chord: str) -> str {
     chord.replace("Mod", name).replace("mod", name)
 }
 
-/// The chord that runs an action, or "" when nothing does.
 fn Config.chord(c: Config, action: Action) -> str {
     for b in c.binds { if b.action == action { return b.chord.clone() } }
     ""
@@ -169,7 +153,6 @@ fn Config.lookup(c: Config, mods: i32, key: i32) -> Action {
     .Ignore
 }
 
-/// The one command language: key bindings, `vampire ctl` and launcher extensions all use it.
 fn Config.action(mut c: Config, command: str) -> Option<Action> {
     let words = command.trim().splitn(" ", 2)
     let rest = if words.len() > 1 { words[1].trim() } else { "" }
@@ -182,7 +165,6 @@ fn Config.action(mut c: Config, command: str) -> Option<Action> {
     parse_action(command)
 }
 
-/// Every action but "run", which needs somewhere to keep its command.
 fn parse_action(command: str) -> Option<Action> {
     let words = command.trim().splitn(" ", 2)
     let rest = if words.len() > 1 { words[1].trim() } else { "" }
@@ -252,7 +234,6 @@ fn parse_action(command: str) -> Option<Action> {
     .Some(action)
 }
 
-/// "Mod+Shift+Return" as modifier bits and an SDL keycode.
 priv fn parse_chord(main: i32, chord: str) -> Option<(i32, i32)> {
     let mods = 0i32
     let key = 0i32
@@ -273,7 +254,6 @@ priv fn parse_chord(main: i32, chord: str) -> Option<(i32, i32)> {
     if key == 0 { .None } else { .Some((mods, key)) }
 }
 
-/// Symbols the grammar uses itself have names. Other letters, such as "ä", stand for themselves.
 fn keycode(name: str) -> i32 {
     if name.len() == 1 && name.byte(0) > 32 && name.byte(0) < 127 { return name.byte(0).to_i32() }
     if name.starts_with("f") {
@@ -290,7 +270,6 @@ fn keycode(name: str) -> i32 {
     0
 }
 
-/// Inverse of `keycode`: formats an SDL keycode back into the grammar name.
 fn key_name(key: i32) -> Option<str> {
     if key >= KEY_F1 && key <= KEY_F12 { return .Some("F${key - KEY_F1 + 1}") }
     for entry in KEY_NAMES {
@@ -313,7 +292,6 @@ fn key_name(key: i32) -> Option<str> {
 struct Loaded {
     explicit_size: bool = false
     config: Config
-    /// One line per rejected setting. Those settings keep their defaults.
     problems: Vec<str> = []
 }
 
@@ -362,10 +340,8 @@ priv fn color(mut l: Loaded, v: toml.Value, name: str, fallback: u32) -> u32 {
     fallback
 }
 
-/// Settings from one file, with its path for messages.
 struct Layer { path: str, doc: toml.Value }
 
-/// Later layers win, one setting at a time. A bad setting leaves the earlier value.
 fn merge(layers: Vec<Layer>, main: i32) -> Loaded {
     let mod_key = main
     for layer in layers {
@@ -460,7 +436,6 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
     }
 }
 
-/// One [display.NAME] table.
 priv fn Loaded.display(mut l: Loaded, name: str, table: toml.Value) {
     let .Table { entries } = table else {
         l.problems.push("display.$name must be a table such as [display.HDMI-A-1]")
@@ -485,7 +460,6 @@ priv fn Loaded.display(mut l: Loaded, name: str, table: toml.Value) {
     }
 }
 
-/// "WxH" or "WxH@Hz" as a size and a rate in thousandths of a hertz, 0 when none is given.
 fn parse_mode(s: str) -> Option<(i32, i32, i32)> {
     let parts = s.split("@")
     let size = parts[0].split("x")
@@ -499,7 +473,6 @@ fn parse_mode(s: str) -> Option<(i32, i32, i32)> {
     .Some((w.to_i32(), h.to_i32(), (hz * 1000.0 + 0.5).to_i32()))
 }
 
-/// The first of names found in PATH, or "".
 fn find_program(names: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
     let dirs = (std.sys.Env.var("PATH") ?? "/usr/bin").split(":")
     for name in names {
@@ -510,12 +483,10 @@ fn find_program(names: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
     ""
 }
 
-/// What to open a terminal with when the settings name none, or "".
 fn find_terminal() -> str needs { std.sys.Fs, std.sys.Env } {
     find_program(["xdg-terminal-exec", "foot", "kitty", "alacritty", "ghostty", "konsole", "xterm"])
 }
 
-/// Changes whenever the file is edited, replaced, created or removed.
 fn config_stamp(paths: Vec<str>) -> str needs { std.sys.Fs } {
     let stamp = ""
     for path in paths { stamp.push(file_stamp(path)) }
@@ -523,7 +494,6 @@ fn config_stamp(paths: Vec<str>) -> str needs { std.sys.Fs } {
 }
 
 priv fn file_stamp(path: str) -> str needs { std.sys.Fs } {
-    // The target's times matter: people keep their settings behind symbolic links.
     try {
         let real = std.sys.Fs.resolve(path)?
         let s = std.sys.Fs.stat(real)?
@@ -531,7 +501,6 @@ priv fn file_stamp(path: str) -> str needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => "$path unreadable" }
 }
 
-/// Every settings file there is, weakest first: the system's, then the user's.
 fn config_paths() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let home = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
     let system = std.sys.Env.var_non_empty("XDG_CONFIG_DIRS") ?? "/etc/xdg"

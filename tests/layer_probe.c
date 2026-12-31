@@ -1,9 +1,3 @@
-// Test-only native client for tests/layer.sh.
-//   layer_probe show:  a window, a background wall and a top bar. Keys on the window:
-//     l  exclusive overlay launcher (drawn at half size and scaled up with wp_viewporter)
-//     d  on-demand dock at the bottom
-//   click the launcher: grabbing popup. Keys on the launcher: u unmap and remap, x destroy
-//   layer_probe bad:   hostile clients. The server must reject each and keep running.
 #define _GNU_SOURCE
 #include <linux/input-event-codes.h>
 #include <stdbool.h>
@@ -45,7 +39,7 @@ static struct wp_viewporter *viewporter;
 static struct zwp_linux_dmabuf_v1 *dmabuf;
 static Window *pointed, *typing;
 static int px, py;
-static uint32_t subs_name; // wl_subcompositor's global
+static uint32_t subs_name;
 
 static Window *window_of(struct wl_surface *s) {
     Window *all[] = {&top, &wall, &bar, &launcher, &dock, &menu};
@@ -209,7 +203,6 @@ static void kbd_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl
     printf("kbd none\n");
 }
 static void destroy_launcher(void) {
-    // Out of order on purpose: the wl_surface before its roles.
     wl_surface_destroy(launcher.surface);
     wp_viewport_destroy(launcher.viewport);
     zwlr_layer_surface_v1_destroy(launcher.layer);
@@ -233,7 +226,7 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, 
         wl_surface_attach(launcher.surface, NULL, 0, 0);
         wl_surface_commit(launcher.surface);
         printf("unmapped launcher\n");
-        wl_surface_commit(launcher.surface); // a new initial commit
+        wl_surface_commit(launcher.surface);
     }
 }
 static void modifiers(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t a, uint32_t b,
@@ -299,7 +292,6 @@ static int show(void) {
     return 1;
 }
 
-// Each case runs on its own connection. error: the server must end it with a protocol error.
 static void expect(const char *what, bool error) {
     bool failed = wl_display_roundtrip(display) < 0 || wl_display_roundtrip(display) < 0;
     printf("%s %s\n", failed == error ? "ok" : "FAIL", what);
@@ -322,7 +314,6 @@ static void ack(void *d, struct xdg_surface *xdg, uint32_t serial) {
 }
 static const struct xdg_surface_listener ack_listener = {ack};
 
-// A window that has been configured and may attach its first buffer.
 static struct wl_surface *window(struct xdg_surface **xdg) {
     start();
     struct wl_surface *s = wl_compositor_create_surface(compositor);
@@ -354,7 +345,6 @@ static int bad(void) {
     wl_surface_set_buffer_transform(s, WL_OUTPUT_TRANSFORM_90);
     expect("unsupported transform", true);
 
-    // Rows shorter than four bytes a pixel: the last ones would be read past the pool.
     s = window(&xs);
     int pool_fd = memfd_create("short", MFD_CLOEXEC);
     CHECK(pool_fd >= 0 && ftruncate(pool_fd, 4096) == 0);
@@ -363,11 +353,10 @@ static int bad(void) {
     wl_surface_commit(s);
     expect("shm stride shorter than a row", true);
 
-    // Every surface nested in the one before.
     s = window(&xs);
     struct wl_subcompositor *subs = wl_registry_bind(wl_display_get_registry(display), subs_name,
                                                      &wl_subcompositor_interface, 1);
-    pool = wl_shm_create_pool(shm, pool_fd, 4096); // solid() buffers go away once released
+    pool = wl_shm_create_pool(shm, pool_fd, 4096);
     struct wl_buffer *dot = wl_shm_pool_create_buffer(pool, 0, 1, 1, 4, WL_SHM_FORMAT_ARGB8888);
     for (int i = 0; i < NESTED; i++) {
         struct wl_surface *child = wl_compositor_create_surface(compositor);
@@ -433,7 +422,6 @@ static int bad(void) {
     wl_surface_commit(s);
     expect("fractional viewport size", true);
 
-    // Maximize and fullscreen are declined, but always answered.
     s = window(&xs);
     configures = 0;
     xdg_toplevel_set_maximized(toplevel);
@@ -442,7 +430,6 @@ static int bad(void) {
     CHECK(wl_display_roundtrip(display) >= 0 && configures == 2);
     expect("maximize and fullscreen", false);
 
-    // A synchronized child waits for its parent: a replaced buffer comes back unseen, the last one is used.
     s = window(&xs);
     subs = wl_registry_bind(wl_display_get_registry(display), subs_name, &wl_subcompositor_interface, 1);
     struct wl_surface *kid = wl_compositor_create_surface(compositor);
@@ -512,15 +499,14 @@ static int bad(void) {
     zwp_linux_buffer_params_v1_add(params, fd, 0, 0, 64, 0, 0);
     expect("dmabuf plane twice", true);
 
-    // Imports that must fail without costing the client its connection or the server its life.
     struct { int w, h; uint32_t format, offset, stride, flags; } junk[] = {
-        {16, 16, 0x34325241, 0, 64, 0},           // not a dmabuf
-        {-1, 16, 0x34325241, 0, 64, 0},           // negative size
-        {1 << 30, 1 << 30, 0x34325241, 0, 64, 0}, // absurd size
-        {16, 16, 0x12345678, 0, 64, 0},           // unknown format
-        {16, 16, 0x34325241, 1u << 31, 64, 0},    // offset past the end
-        {16, 16, 0x34325241, 0, UINT32_MAX, 0},   // stride past the end
-        {16, 16, 0x34325241, 0, 64, 7},           // unsupported flags
+        {16, 16, 0x34325241, 0, 64, 0},
+        {-1, 16, 0x34325241, 0, 64, 0},
+        {1 << 30, 1 << 30, 0x34325241, 0, 64, 0},
+        {16, 16, 0x12345678, 0, 64, 0},
+        {16, 16, 0x34325241, 1u << 31, 64, 0},
+        {16, 16, 0x34325241, 0, UINT32_MAX, 0},
+        {16, 16, 0x34325241, 0, 64, 7},
     };
     start();
     for (size_t i = 0; i < sizeof junk / sizeof *junk; i++) {
@@ -546,7 +532,6 @@ static int bad(void) {
     return 0;
 }
 
-// Red, then green of which only the left half counts as changed.
 static int damage(void) {
     struct xdg_surface *xs;
     struct wl_surface *s = window(&xs);

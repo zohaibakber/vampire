@@ -1,33 +1,22 @@
 namespace vampire
 
-// The window's side of pictures in rows and of the preview: what is wanted from the readers in
-// files_preview.blood, what they sent back, and how it is drawn.
-
-/// Rows' pictures kept, far more than fit on a screen.
 const KEPT: u64 = 512
 priv const PREVIEW_SCROLL: u64 = 23
 priv const LINE_HIGH: i32 = 20
 
-/// A row's picture, or that it has none. `seen` is the last pass that showed the row.
 @derive(Copy)
 priv struct Small { texture: Option<Texture>, seen: u64 }
 
-/// Readers at work for rows at once, and as many for the preview.
 priv const AT_ONCE: u64 = 2
-/// One that has not come back in this long is taken to be stuck, and another may start.
 const STUCK_MS: u64 = 3000
 
-/// Something a reader has in hand, and since when.
 struct Busy { key: Vec<u8>, preview: bool, since: u64 }
 
-/// What the preview shows, once read.
 priv struct Shown {
     want: Want
-    /// Of a picture, .Nothing: the texture is what is left of it.
     sight: Sight
     pixels: Option<(u32, u32)>
     texture: Option<Texture> = .None
-    /// A text's lines as wrapped to `cols` characters, and how far it is scrolled.
     rows: Vec<str> = []
     cols: u64 = 0
     at: i32 = 0
@@ -35,24 +24,17 @@ priv struct Shown {
 
 struct Peek {
     rows: Map<Vec<u8>, Small> = Map.new<Vec<u8>, Small>()
-    /// Rows on screen without a picture yet, collected afresh by each pass.
     wanted: Vec<Want> = []
     shown: Option<Shown> = .None
     busy: Vec<Busy> = []
     pass: u64 = 0
-    /// When the readers were last given something.
     asked: u64 = 0
-    /// What the preview is of while it is open, and since when.
     looking: Option<Want> = .None
     since: u64 = 0
-    /// The window has been drawn again to say that it is slow.
     said: bool = false
     mono: Option<(i32, Font)> = .None
 }
 
-/// Which of what is wanted to hand to the readers now: the preview first, and rows' pictures only
-/// while a reader is left over for a preview. Nothing waits in a queue, so what has scrolled away
-/// by the time a reader is free is never read.
 fn to_read(preview: Option<Want>, rows: [Want], busy: [Busy], now: u64) -> Vec<Want> {
     let taken = Set.new<Vec<u8>>()
     let thumbs = 0u64
@@ -78,7 +60,6 @@ fn to_read(preview: Option<Want>, rows: [Want], busy: [Busy], now: u64) -> Vec<W
     out
 }
 
-/// Lines no longer than `cols` characters, broken after a space where there is one.
 fn wrap(lines: Vec<str>, cols: u64) -> Vec<str> {
     let out: Vec<str> = []
     for line in lines {
@@ -103,7 +84,6 @@ fn wrap(lines: Vec<str>, cols: u64) -> Vec<str> {
     out
 }
 
-/// A new pass collects what it needs again.
 fn Peek.begin(mut p: Peek, previewing: bool) needs { Host } {
     p.pass += 1
     p.wanted.clear()
@@ -124,7 +104,6 @@ fn Peek.send(mut p: Peek, wants: std.sync.Channel<Want>) needs { Host } {
     }
 }
 
-/// Remembers a row's picture. When full, the one shown longest ago goes, and is given back to be freed.
 fn Peek.keep(mut p: Peek, move key: Vec<u8>, texture: Option<Texture>) -> Option<Texture> {
     let gone: Option<Texture> = .None
     if p.rows.len() >= KEPT && !p.rows.contains(key) {
@@ -142,12 +121,10 @@ fn Peek.keep(mut p: Peek, move key: Vec<u8>, texture: Option<Texture>) -> Option
     gone
 }
 
-/// Takes what a reader found. Says what it was, for the trace.
 fn Peek.take(mut p: Peek, r: Renderer, move seen: Seen) -> str needs { Host } {
     let Seen { want, sight, pixels } = move seen
     let key = want.key()
     p.busy.retain({ b => !same_bytes(b.key, key) })
-    // The preview has moved on.
     if want.preview && !(p.looking is .Some(now) && now.same_file(want)) {
         if sight is .Picture { surface } { Host.free_picture(surface) }
         return ""
@@ -171,7 +148,6 @@ fn Peek.take(mut p: Peek, r: Renderer, move seen: Seen) -> str needs { Host } {
         .Folder { items, hidden, .. } => "folder of $items items, $hidden hidden",
         .Nothing { why } => "nothing: $why",
     }
-    // A picture read again for a window of another size stays where it was.
     let at = if p.shown is .Some(old) && same_bytes(old.want.path, want.path) { old.at } else { 0 }
     p.drop_shown()
     let sight = if sight is .Picture { .. } { Sight.Nothing { why: if texture is .None { "Too large to show." } else { "" } } } else { move sight }
@@ -179,12 +155,10 @@ fn Peek.take(mut p: Peek, r: Renderer, move seen: Seen) -> str needs { Host } {
     "preview $name: $what"
 }
 
-/// Whether what is shown answers `want`. Only a picture is read again for another size of window.
 priv fn Peek.settled(p: Peek, want: Want) -> bool {
     p.shown is .Some(s) && s.want.same_file(want) && (s.texture is .None || (s.want.w == want.w && s.want.h == want.h))
 }
 
-/// True once, when a preview has been waited for long enough to say so.
 fn Peek.late(mut p: Peek) -> bool needs { Host } {
     let .Some(want) = p.looking else { return false }
     if p.said || p.settled(want) || Host.ticks() - p.since < LATE_MS { return false }
@@ -204,7 +178,6 @@ fn Peek.free(mut p: Peek) needs { Host } {
     if p.mono is .Some(m) { Host.close_font(m.1) }
 }
 
-/// Draws a row's picture if there is one. Otherwise notes that it is wanted, unless it has none.
 fn Peek.row(mut p: Peek, u: Ui, at: Rect, move want: Want) -> bool needs { Host } {
     let key = want.key()
     let known: Option<Option<Texture>> = match p.rows.get_view(key) {
@@ -236,7 +209,6 @@ priv fn centred(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
     u.s.canvas.label_mid(b.x + b.w / 2, b.y + (b.h - pixels(u.s.size, LINE_HIGH)) / 2, rgb, s)
 }
 
-/// A large icon with up to two lines under it.
 priv fn icon_and_words(u: Ui, body: Rect, kind: Kind, link: bool, first: str, second: str) needs { Host } {
     let t = u.theme()
     let top = body.y + std.num.max(0, (body.h - 128) / 2)
@@ -287,7 +259,6 @@ priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown) needs {
     u.unclip()
 }
 
-/// The middle of the preview. Nothing is drawn until the answer has had a moment to come.
 priv fn Peek.draw_body(mut p: Peek, mut u: Ui, body: Rect, path: [u8], kind: Kind, link: bool) needs { Host } {
     let t = u.theme()
     let kept = std.mem.take(mut p.shown)
@@ -311,7 +282,6 @@ priv fn Peek.draw_body(mut p: Peek, mut u: Ui, body: Rect, path: [u8], kind: Kin
     p.shown = .Some(move s)
 }
 
-/// What is said under the preview: kind, size and date, and a picture's size in pixels.
 priv fn Files.details(f: Files, i: u64) -> str needs { Posix } {
     let kind: Kind = f.entries[i].kind
     let out = if f.entries[i].link { "Link to a ${std.text.lower(kind_word(kind))}" } else { kind_word(kind) }
@@ -330,13 +300,11 @@ priv fn Files.details(f: Files, i: u64) -> str needs { Posix } {
     out
 }
 
-/// Selects the row the preview goes to and keeps it in view behind.
 priv fn Files.look_at(mut f: Files, k: u64, u: Ui) {
     f.only(k)
     f.reveal(u.h - TOP - HEAD - STATUS)
 }
 
-/// Shows the file under the cursor, or the first of those selected.
 fn Files.open_preview(mut f: Files, u: Ui) needs { std.sys.Stdio } {
     if f.shown.is_empty() { return }
     if !(f.cursor < f.shown.len() && f.entries[f.shown[f.cursor]].chosen) {
@@ -350,8 +318,6 @@ fn Files.open_preview(mut f: Files, u: Ui) needs { std.sys.Stdio } {
     f.note("ask preview")
 }
 
-/// The preview lies over the list. The arrows move it on; Space, Escape and a click beside it
-/// put it away, which is when this says false.
 fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { Host, Posix, std.sys.Stdio } {
     let side = side_width(u.w)
     let over = Rect { x: side, y: TOP, w: u.w - side, h: u.h - TOP - STATUS }

@@ -1,6 +1,5 @@
 namespace vampire
 
-/// Vampire's own apps. Each runs as a separate process of the same program.
 @derive(Copy, Eq, Show)
 enum Own { Files, Settings }
 
@@ -14,18 +13,13 @@ enum Action {
     Power { act: Act },
     Confirm { act: Act },
     Show { overlay: Overlay },
-    /// Run a command line from the config by index.
     Run { slot: u64 },
     Reload,
-    /// Do not disturb, on or off.
     Quiet,
     Media { cmd: Media },
     Shoot { shot: Shot },
-    /// Save this part of the frozen frame.
     Keep { area: Rect },
-    /// Check what was typed on the lock or login screen.
     Submit,
-    /// Act on a line of the open settings panel.
     Choose { row: u64 },
     Forget { row: u64 },
     Respond { accept: bool },
@@ -36,7 +30,6 @@ enum Action {
     Brightness { delta: i32 },
 }
 
-/// Keys that work whatever is open. On the lock screen too, except for quiet.
 fn is_media_action(action: Action) -> bool {
     action is .Volume { .. } || action is .SetVolume { .. }
         || action == .Mute || action == .MicMute || action is .Brightness { .. }
@@ -75,7 +68,6 @@ fn command_apps() -> Vec<App> {
 const ACTS: [Act; 5] = [.Lock, .Sleep, .Logout, .Restart, .Shutdown]
 const GREETER_ACTS: [Act; 3] = [.Sleep, .Restart, .Shutdown]
 
-/// The login screen has no session to lock or leave.
 fn Desktop.acts(d: Desktop) -> Vec<Act> { if d.greeter { GREETER_ACTS.to_vec() } else { ACTS.to_vec() } }
 
 fn Desktop.pick(d: Desktop, row: u64) -> Action {
@@ -91,7 +83,6 @@ fn Desktop.pick(d: Desktop, row: u64) -> Action {
     }
 }
 
-/// How many lines the open list has.
 fn Desktop.lines(d: Desktop) -> u64 {
     match d.overlay {
         .Apps => d.hits.len(),
@@ -103,7 +94,6 @@ fn Desktop.lines(d: Desktop) -> u64 {
 
 priv fn secure_key(mut d: Desktop, key: i32, typed: str) -> Action {
     if d.overlay == .Asleep { return .Show { overlay: .Locked } }
-    // In a window, the desktop outside is what guards the session.
     if d.overlay == .Locked && !d.standalone { return if key == KEY_RETURN { .Show { overlay: .None } } else { .Ignore } }
     if d.overlay == .Greet {
         match key {
@@ -189,7 +179,6 @@ fn overlay_key(mut d: Desktop, key: i32, typed: str) -> Action {
 @derive(Copy, Eq, Show)
 struct Target { id: u64, rect: Rect, screen: u64 }
 
-/// The window at a point of a display.
 fn target(d: Desktop, screen: u64, x: i32, y: i32) -> Option<Target> {
     if d.overlay != .None { return .None }
     let s = d.screens[screen]
@@ -205,12 +194,10 @@ fn target(d: Desktop, screen: u64, x: i32, y: i32) -> Option<Target> {
 
 @derive(Copy)
 struct Pointer {
-    /// The display it acts on, and where on it.
     screen: u64 = 0
     x: i32 = -1, y: i32 = -1
     grab: Option<Target> = .None
     buttons: u32 = 0
-    /// Dragging the volume slider.
     sliding: bool = false
 }
 
@@ -222,7 +209,6 @@ fn Pointer.route(p: Pointer, d: Desktop) needs { Wayland } {
     let slot = d.screens[p.screen].slot
     let held = p.grab is .Some(t) && t.id == HELD
     if held && Wayland.popup_motion(slot, p.x, p.y) { return }
-    // A menu that has gone leaves the pointer to what lies under it.
     let free = p.grab is .None || held
     if free && (Wayland.ime_pointer(slot, p.x, p.y) || Wayland.layer_pointer(slot, p.x, p.y, true) || Wayland.popup_pointer(slot, p.x, p.y)) { return }
     let hit = if !free { p.grab } else { target(d, p.screen, p.x, p.y) }
@@ -234,13 +220,10 @@ fn Pointer.route(p: Pointer, d: Desktop) needs { Wayland } {
     }
 }
 
-/// Buttons and movement, with x and y on the pointer's display. A held button keeps the client it
-/// went down on.
 fn Pointer.event(mut p: Pointer, mut d: Desktop, kind: i32, e: Event, serve: bool) -> Action needs { Wayland } {
     p.x = e.x
     p.y = e.y
     if d.overlay == .Shoot { return d.framed(kind, e) }
-    // A click moves the focus to its display. One that leaves an open panel behind only closes it.
     if kind == BUTTON_DOWN && p.screen != d.on && p.grab is .None {
         d.on = p.screen
         d.redraw()
@@ -307,7 +290,6 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
 }
 
 fn Desktop.bar_click(d: Desktop, x: i32, y: i32) -> Action {
-    // The button reaches into the corner of the screen, where it is easiest to hit.
     if x >= 0 && x < d.apps_button().x + d.apps_button().w + d.px(4) { return .Show { overlay: .Apps } }
     if d.power_button(d.width()).contains(x, y) { return .Show { overlay: .Power } }
     for item in d.screens[d.on].items {
@@ -371,7 +353,6 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
 fn key_down(mut d: Desktop, e: Event, typed: str, serve: bool) -> Action needs { Wayland } {
     if !serve { return shortcut(e.key, e.mods & SHIFT != 0) }
     if d.overlay.secure() {
-        // Volume, mute and brightness keys still work on the lock screen; nothing else may.
         if d.overlay == .Locked {
             let action = d.cfg.lookup(e.mods, e.key)
             if is_media_action(action) { return action }
@@ -379,18 +360,14 @@ fn key_down(mut d: Desktop, e: Event, typed: str, serve: bool) -> Action needs {
         return overlay_key(mut d, e.key, typed)
     }
     let action = d.cfg.lookup(e.mods, e.key)
-    // Locking works from anywhere, even halfway through typing.
     if action == (.Power { act: .Lock }) && !d.greeter { return action }
-    // So do screenshots and the volume and brightness keys, menus included.
     if action is .Shoot { .. } || is_media_action(action) { return action }
-    let key = if e.key == KEY_TAB && e.mods & SHIFT != 0 { KEY_ARROW_UP } else { e.key } // Shift+Tab goes up
+    let key = if e.key == KEY_TAB && e.mods & SHIFT != 0 { KEY_ARROW_UP } else { e.key }
     if d.prompt is .Some(_) { return overlay_key(mut d, key, typed) }
-    // The keys that open an overlay also switch between overlays and close them.
     if action is .Show { overlay } {
         if !d.greeter { return if d.overlay == overlay { .Show { overlay: .None } } else { action } }
     }
     if d.overlay != .None {
-        // Plain keys belong to the panel. A chord leaves it, and closing takes the panel, not the window behind it.
         if d.greeter || action is .Ignore || e.mods & (CTRL | ALT | SUPER) == 0 { return overlay_key(mut d, key, typed) }
         if action == .Close { return .Show { overlay: d.resting() } }
         d.show(d.resting())

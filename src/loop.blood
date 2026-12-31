@@ -1,6 +1,5 @@
 namespace vampire
 
-// What Host.wait reports. native/events.h has the same table, and a test compares the two.
 const QUIT: i32 = 1
 const EXPOSED: i32 = 2
 const KEY_DOWN: i32 = 3
@@ -16,7 +15,6 @@ const JOB_DONE: i32 = 12
 const SLEEPING: i32 = 13
 const WOKE: i32 = 14
 const LOCK_ASKED: i32 = 15
-/// A display came, went or changed size.
 const DISPLAYS: i32 = 16
 const SOUND_NEWS: i32 = 17
 const SHOT_SAVED: i32 = 20
@@ -25,35 +23,26 @@ const TOUCH_UP: i32 = 22
 const TOUCH_MOTION: i32 = 23
 const TOUCH_CANCEL: i32 = 24
 const TOUCH_CHANGED: i32 = 25
-/// Something in DragState changed.
 const DRAGGED: i32 = 30
 
-/// The drag under way, as far as the loop has followed it.
 @derive(Copy, Eq)
 enum Followed { Nothing, Ours, XClient }
 
-/// A running desktop, login screen or preview.
 struct Loop {
     look: Look
     d: Desktop
-    /// Off in the preview, which has no clients.
     serve: bool
     services: Services = Services {}
     pointer: Pointer = Pointer {}
     touch: Touch = Touch {}
     mods: i32 = 0
     followed: Followed = .Nothing
-    /// The display the icon of a drag was last drawn on.
     drag_on: u64 = 0
     focused: bool = true
-    /// The system waits for the lock screen to show before it sleeps.
     sleeping: bool = false
-    /// Where the pointer is on the desktop that the displays share.
     at_x: i32 = 0, at_y: i32 = 0
-    /// When to look at the clock and files again.
     second_at: u64 = 0
     input_at: u64 = 0
-    /// The next window in the preview.
     next: u64 = 3
 }
 
@@ -78,7 +67,6 @@ fn Loop.run(mut l: Loop) -> u8
             l.second_at = now + 1000
             l.each_second(now)
         }
-        // Each display is drawn when it needs it and can take it, at its own rate.
         let painted = false
         let soon: Option<u64> = .None
         for i in 0..l.d.screens.len() {
@@ -87,7 +75,6 @@ fn Loop.run(mut l: Loop) -> u8
             l.d.screens[i].pace.land(Outputs.landed(slot), Outputs.drawn(slot), period)
             if !Outputs.ready(slot) || !(l.d.screens[i].dirty || Outputs.moved(slot)) { continue }
             let clock = Outputs.now()
-            // Waiting is by the millisecond, so half of one is too little to wait for.
             let wait = (l.d.screens[i].pace.due(clock, period).saturating_sub(clock) + 500_000) / 1_000_000
             if wait > 0 {
                 soon = .Some(std.num.min(wait, soon ?? wait))
@@ -99,15 +86,12 @@ fn Loop.run(mut l: Loop) -> u8
                 painted = true
             } else { Outputs.point(slot) }
             l.d.screens[i].pace.took(Outputs.now() - clock)
-            // Painting can ask for another frame.
             if l.d.screens[i].dirty { soon = .Some(0) }
         }
         if painted && l.serve {
             Wayland.focus(l.d.screens[l.d.on].slot, if l.focused && l.d.overlay == .None { l.d.focused() } else { 0 })
             if !Wayland.dragging() { l.pointer.route(l.d) }
         }
-        // The lock screen is up, so the lid can close on it. Until it is, keep painting.
-        // logind goes ahead after a few seconds regardless.
         if l.sleeping {
             let waiting = l.d.screens.find_index({ s => s.dirty && Outputs.ready(s.slot) }) is .Some(_)
             if !waiting && Outputs.shown() {
@@ -117,7 +101,6 @@ fn Loop.run(mut l: Loop) -> u8
                 l.d.redraw()
             }
         }
-        // One command per turn, judged and run at once, so nothing can slip in behind a lock.
         let command = if l.serve { Ctl.next().to_str() ?? "" } else { "" }
         let event = Event {}
         let action = if !command.is_empty() { l.d.outside(command) } else {
@@ -132,30 +115,24 @@ fn Loop.run(mut l: Loop) -> u8
     }
 }
 
-/// See what is plugged in. Asking the displays takes a while.
 priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
     Outputs.scan()
     l.light()
 }
 
-/// Light what is plugged in, lay it out and tell clients.
 priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
     let outputs = plugged()
     let found = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
-    // With nothing to show, keep the desktop as it was for whatever comes back.
     if found.is_empty() {
         if l.serve && !l.d.greeter { Ctl.set_displays(format_displays(outputs, [])) }
         return
     }
-    // Whatever was under way was laid out for the displays there were.
     if l.serve && Wayland.dragging() { l.cancel_drag() }
     l.touch.cancel(l.serve)
     l.pointer.release()
     for slot in 0..SCREENS {
         if found.find_index({ s => s.slot == slot }) is .None { Outputs.disable(slot) }
     }
-    // A mode can be too much for the card or the cable, so try the next. Without any that works,
-    // the others take its place.
     while found.find_index({ s => !Outputs.enable(s.slot, s.mode, s.x, s.y) }) is .Some(i) {
         let slot = found[i].slot
         if outputs.find_index({ o => o.slot == slot }) is .Some(o) {
@@ -167,7 +144,6 @@ priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
         Outputs.disable(slot)
         found = rest
     }
-    // What went first, so that its slot can be taken again.
     for old in l.d.screens {
         if found.find_index({ s => s.slot == old.slot && s.name == old.name }) is .Some(_) { continue }
         if l.serve { Wayland.screen_gone(old.slot) }
@@ -189,7 +165,6 @@ priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
     l.d.redraw()
 }
 
-/// Put the pointer on the desktop, no further than the nearest display, and draw it there.
 priv fn Loop.move_to(mut l: Loop, x: i32, y: i32) needs { Outputs } {
     let (screen, at_x, at_y) = nearest(l.d.screens, x, y)
     l.at_x = at_x
@@ -197,19 +172,16 @@ priv fn Loop.move_to(mut l: Loop, x: i32, y: i32) needs { Outputs } {
     Outputs.cursor(l.d.screens[screen].slot, at_x - l.d.screens[screen].x, at_y - l.d.screens[screen].y)
 }
 
-/// Where a pointer event happened: the display it acts on, and x and y on that display.
 priv fn Loop.locate(mut l: Loop, mut event: Event) needs { Outputs } {
     if event.on == MOVED {
         l.move_to(l.at_x + event.x, l.at_y + event.y)
     } else if event.on == ON_DESKTOP {
         l.move_to(event.x, event.y)
     } else if l.d.screens.find_index({ s => s.slot == event.on }) is .Some(i) {
-        // A window's own coordinates may lie outside it while a button is held.
         l.at_x = l.d.screens[i].x + event.x
         l.at_y = l.d.screens[i].y + event.y
         Outputs.cursor(event.on, event.x, event.y)
     }
-    // A drag stays with the display it started on, a choice being made with the focused one.
     let screen = if l.pointer.grab is .Some(t) { t.screen }
         else if l.pointer.sliding || l.d.overlay == .Shoot { l.d.on }
         else { nearest(l.d.screens, l.at_x, l.at_y).0 }
@@ -218,7 +190,6 @@ priv fn Loop.locate(mut l: Loop, mut event: Event) needs { Outputs } {
     event.y = l.at_y - l.d.screens[screen].y
 }
 
-/// Windows that came and went. False when the server is gone.
 priv fn Loop.clients(mut l: Loop) -> bool needs { Wayland } {
     let changed = Wayland.dispatch()
     if changed < 0 { return false }
@@ -261,7 +232,6 @@ priv fn Loop.sync_drag(mut l: Loop) needs { Wayland } {
         if l.followed == .Nothing || Wayland.drag_needs_enter() {
             let x_drag = Wayland.drag_from_x()
             l.followed = if x_drag { .XClient } else { .Ours }
-            // An X client keeps its grab, and hears of the pointer for as long as it drags.
             if !x_drag { l.pointer.grab = .None }
             if Wayland.drag_is_touch() {
                 let (at, x, y) = l.touch.pos(Wayland.drag_touch_id())
@@ -279,7 +249,6 @@ priv fn Loop.sync_drag(mut l: Loop) needs { Wayland } {
     }
 }
 
-/// What is dragged is over this place of a display now. Its icon goes along.
 priv fn Loop.drag_to(mut l: Loop, at: u64, x: i32, y: i32) needs { Wayland } {
     route_drag(l.d, at, x, y)
     if !Wayland.drag_has_icon() { return }
@@ -288,19 +257,15 @@ priv fn Loop.drag_to(mut l: Loop, at: u64, x: i32, y: i32) needs { Wayland } {
     l.drag_on = at
 }
 
-/// An X drag holds the pointer to the display it began on, but it may be over another.
 priv fn Loop.drag_under_pointer(mut l: Loop) needs { Wayland } {
     let (at, x, y) = nearest(l.d.screens, l.at_x, l.at_y)
     l.drag_to(at, x - l.d.screens[at].x, y - l.d.screens[at].y)
 }
 
-/// The display a finger is on. A touchscreen does not say which one it belongs to, and is nearly
-/// always part of the laptop.
 priv fn Loop.touched(l: Loop, slot: i32) -> u64 {
     l.d.screens.find_index({ s => s.slot == slot }) ?? l.d.screens.find_index({ s => internal(s.name) }) ?? 0
 }
 
-/// Answers and signals from the system bus. They come in bursts, so the desktop is brought up to date once.
 priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
     let id = 0u32
     let ok = false
@@ -322,7 +287,6 @@ priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
     if news && l.services.sync(mut l.d) { l.d.redraw() }
 }
 
-/// The clock, the settings files, apps that ended and the idle lock.
 priv fn Loop.each_second(mut l: Loop, now: u64)
     needs { Host, Outputs, Wayland, Bus, Ctl, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
@@ -349,7 +313,6 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if l.d.standalone && idle > 0 && l.d.overlay != .Locked && now - l.input_at > idle { l.lock() }
 }
 
-/// Paint one display's frame and show it. False when the desktop's window is gone.
 priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, Shots, std.sys.Fs, std.sys.Env } {
     let slot = l.d.screens[at].slot
     let w = l.d.screens[at].w
@@ -358,7 +321,6 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     let framing = l.d.overlay == .Shoot
     if !framing { Shots.thaw() }
     l.d.screens[at].dirty = false
-    // Too small to use, but never too small to cover.
     if !(l.d.screens[at].usable() || l.d.overlay.secure() || l.d.greeter) { return true }
     l.look.fit(w, h)
     if !Outputs.begin(slot) { return true }
@@ -368,7 +330,6 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
         Wayland.exclusive(mut edges.y, mut edges.w, mut edges.h, mut edges.x)
         l.d.screens[at].edges = edges
     }
-    // An open panel holds back only the display it is on.
     let free = l.d.overlay == .None || !here
     let focused = l.d.desks[l.d.screens[at].desk].focused() ?? 0
     l.d.screens[at].fullscreen = l.serve && free && !l.d.overlay.secure() && Wayland.fullscreen(focused)
@@ -379,23 +340,20 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     if here && l.d.shoot is .Some(shot) { l.d.take_shot(r, shot) }
     if l.serve { Wayland.presented(slot) }
     if !Outputs.end(slot) { return false }
-    // Framing began or ended with this frame, so paint another.
     if framing != (l.d.overlay == .Shoot) { l.d.redraw_focused() }
     true
 }
 
-/// What an event asks for. Most go straight to a client and ask for nothing.
 priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs }
 {
-    // Too small to use, but never too small to lock.
     let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
     if ((kind > EXPOSED && kind < JOB_DONE) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
     if (kind >= KEY_DOWN && kind <= WHEEL) || touching { l.input_at = Host.ticks() }
     let typed = if (kind == KEY_DOWN || kind == KEY_UP) && event.code > 0 {
         Host.typed(event.code.to_u32(), kind == KEY_DOWN).to_str() ?? ""
     } else { "" }
-    if event.mods & (CTRL | ALT | SUPER) != 0 { typed = "" } // a chord is not text
+    if event.mods & (CTRL | ALT | SUPER) != 0 { typed = "" }
     if kind == KEY_DOWN || kind == KEY_UP { l.mods = event.mods }
     let dragging = l.serve && Wayland.dragging()
     let x_drag = dragging && Wayland.drag_from_x()
@@ -403,7 +361,6 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
         EXPOSED => l.d.redraw(),
         DISPLAYS => l.plug(),
         MOTION | BUTTON_UP | LEFT | TOUCH_MOTION | TOUCH_UP | TOUCH_CANCEL if x_drag => return l.x_drag_input(kind, event),
-        // While something is dragged, the pointer, keys and fingers steer that and nothing else.
         KEY_DOWN | KEY_UP | BUTTON_DOWN | BUTTON_UP | MOTION | WHEEL | LEFT
             | TOUCH_DOWN | TOUCH_UP | TOUCH_MOTION | TOUCH_CANCEL if dragging && !x_drag => {
             return l.drag_input(kind, event)
@@ -411,7 +368,6 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
         KEY_DOWN => return key_down(mut l.d, event, typed, l.serve),
         KEY_UP if l.serve && event.code > 0 => {
             Wayland.key(event.code.to_u32(), false)
-            // Caps Lock shows on these.
             if l.d.overlay.secure() { l.d.redraw_focused() }
         },
         BUTTON_DOWN | BUTTON_UP | MOTION => {
@@ -478,7 +434,6 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             l.d.redraw_focused()
         },
         SOUND_NEWS => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
-        // Waking locks too, in case the warning before sleep came late.
         SLEEPING | WOKE | LOCK_ASKED => {
             l.lock()
             l.sleeping = kind == SLEEPING
@@ -489,7 +444,6 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     .Ignore
 }
 
-/// While a drag is active, the compositor's own shell handling stays quiet.
 priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
     needs { Outputs, Wayland }
 {
@@ -534,7 +488,6 @@ priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
                 return .Redraw
             }
         },
-        // The pointer leaving our window means nothing here: with a button held, movement goes on being told.
         TOUCH_MOTION if is_touch && event.code == touch_id => {
             let at = l.touched(event.on)
             let px = touch_coord(event.x, l.d.screens[at].w)
@@ -559,8 +512,6 @@ priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
     .Ignore
 }
 
-/// An X client's drag is its own to run: it goes on hearing the pointer and the keys, and decides what
-/// letting go means. What lies under it is followed here, for Wayland apps to be offered it.
 priv fn Loop.x_drag_input(mut l: Loop, kind: i32, event: Event) -> Action needs { Outputs, Wayland } {
     match kind {
         MOTION => {
@@ -604,12 +555,10 @@ priv fn Loop.x_drag_input(mut l: Loop, kind: i32, event: Event) -> Action needs 
             }
         },
         TOUCH_CANCEL => {
-            // No finger will come up to end a drag by touch now.
             if Wayland.drag_is_touch() { l.cancel_drag() }
             l.touch.cancel(l.serve)
             return .Redraw
         },
-        // The pointer leaving our window means nothing while a button is held.
         _ => {},
     }
     .Ignore
@@ -618,12 +567,10 @@ priv fn Loop.x_drag_input(mut l: Loop, kind: i32, event: Event) -> Action needs 
 priv fn Loop.cancel_drag(mut l: Loop) needs { Wayland } {
     let x_drag = Wayland.drag_from_x()
     Wayland.drag_cancel()
-    // An X client counts its buttons itself, and has to see them go up.
     if x_drag { l.pointer.release() }
     l.dragged(x_drag)
 }
 
-/// The drag is over, so the pointer and the fingers are free again.
 priv fn Loop.dragged(mut l: Loop, x_drag: bool) needs { Wayland } {
     l.followed = .Nothing
     if !x_drag {
@@ -635,7 +582,6 @@ priv fn Loop.dragged(mut l: Loop, x_drag: bool) needs { Wayland } {
     l.d.redraw()
 }
 
-/// Keep the pointer where the event says.
 priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
     let e = event
     l.locate(mut e)
@@ -643,13 +589,11 @@ priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
     l.pointer.y = e.y
 }
 
-/// Carry out an action. False to leave.
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
     needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if action is .Ignore { return true }
     if l.services.run(mut l.d, action) {
-        // Notification cards are not part of the copy that sync compares.
         if l.services.sync(mut l.d) || l.d.overlay == .None { l.d.redraw() }
         return true
     }
@@ -659,13 +603,10 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         l.pointer.release()
     }
     if !l.d.overlay.secure() { l.d.notice = "" }
-    // Typing into an open panel changes its display alone.
     if action is .Redraw { l.d.redraw_focused() } else { l.d.redraw() }
     match action {
         .Redraw => return true,
-        // The login screen has let someone in.
         .Exit if l.d.greeter => return false,
-        // Whatever is open stays, to be in the picture.
         .Shoot { shot } => {
             l.d.shoot = .Some(shot)
             return true
@@ -676,9 +617,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         },
         _ => {},
     }
-    // Behind the lock only its own screens may take over.
     if l.d.overlay.secure() && !(action is .Show { .. }) { return true }
-    // Everything below leaves whatever was open.
     l.services.leave(l.d.overlay)
     l.d.overlay = l.d.resting()
     match action {
@@ -687,7 +626,6 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         .Keep { area } => l.d.keep(area),
         .Power { act } => {
             let shown = request(act, l.d.sleep)
-            // logind announces the sleep to everyone, and that is what locks us.
             if shown == .Asleep && l.d.standalone { power(l.d, .Sleep) } else { l.d.show(shown) }
         },
         .Confirm { act } => {
@@ -711,7 +649,6 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         .Launch { app } => {
             let exec = l.d.apps[app].exec.clone()
             let terminal = l.d.cfg.terminal.clone()
-            // The desktop-neutral wrapper takes the command as it is. Terminals agree on -e.
             let flag = if terminal == "xdg-terminal-exec" { "" } else { " -e" }
             l.d.launch(if l.d.apps[app].terminal { "$terminal$flag $exec" } else { exec })
         },
@@ -743,7 +680,6 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             if close { l.close_focused() }
         },
         .Close => l.close_focused(),
-        // Handled above. Spelled out so that a new action cannot be forgotten here.
         .Ignore | .Redraw | .Submit | .Shoot { .. } | .Choose { .. } | .Forget { .. } | .Respond { .. }
             | .Volume { .. } | .SetVolume { .. } | .Mute | .MicMute | .Brightness { .. } | .Media { .. } | .Quiet => {},
     }
@@ -764,8 +700,6 @@ priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { Host, Bus, std.sys.Fs, 
     l.services.opened(mut l.d)
 }
 
-/// Lock now, whatever is open. The login screen has nothing to protect.
-/// Showing the lock again drops a password check in progress: it answered an earlier lock.
 priv fn Loop.lock(mut l: Loop) needs { Wayland, Bus } {
     if l.serve && Wayland.dragging() { l.cancel_drag() }
     l.touch.cancel(l.serve)
@@ -782,7 +716,6 @@ priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
     if l.serve && id < SYSTEM { Wayland.close(id) } else { l.d.close(id) }
 }
 
-/// Take on changed settings.
 priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let paths = config_paths()
     l.look.stamp = config_stamp(paths)
@@ -810,7 +743,6 @@ priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, std.sys.Fs
     l.d.redraw()
 }
 
-/// What a command from another program may do. Behind the lock, nothing.
 fn Desktop.outside(mut d: Desktop, command: str) -> Action {
     if d.overlay.secure() || d.greeter { return .Ignore }
     d.cfg.action(command) ?? .Ignore

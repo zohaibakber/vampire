@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""How often an app gets to draw in the guest, with the mouse still and with it moving.
-
-Boot with "vm.py up", log in as vamp, run vampire-session, then run this. An app that
-draws all the time should keep most of its rate while the pointer moves.
-"""
 import json, socket, time
 import vm
 
@@ -21,7 +16,6 @@ def guest(command):
 
 
 def connect():
-    """One connection for all the movements: a real mouse reports hundreds a second."""
     s = socket.socket(socket.AF_UNIX)
     s.connect(str(vm.QMP))
     f = s.makefile("rw")

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Drag and drop in `vampire files`, on a private Xvfb: inside one window under X11 and under
-# `vampire --serve`, between two windows, and out to and in from other apps.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -26,11 +23,10 @@ read -ra sdl <<<"$(pkg-config --cflags sdl3)"
 cc -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -shared -fPIC "${sdl[@]}" \
     "$root/tests/touch_inject.c" -o "$tmp/touch_inject.so" -ldl -lpthread
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 
-run() ( # one part, on a display of its own
+run() (
     own=$tmp/$1
     mkdir "$own"
     mkfifo "$own/touch.fifo"

@@ -59,7 +59,7 @@ test "a click opens the launcher row it lands on after scrolling" {
     for i in 0..12u64 { d.apps.push(App { name: "App $i", exec: "true", terminal: false }) }
     d.show(.Apps)
     let area = d.area(Screen { w: 1040, h: 660 })
-    d.choice = 11 // four rows past the first page
+    d.choice = 11
     let top = d.row_at(panel(d, area), 0)
     assert overlay_click(d, area, top.x + 5, top.y + 5, 272) == d.pick(4) && d.pick(4) != d.pick(0)
     assert overlay_click(d, area, top.x + 5, top.y + 5, 273) == .Ignore
@@ -78,7 +78,7 @@ test "shortcuts work from a panel, but typing and closing stay in it" {
         assert key_down(mut d, Event { mods: SUPER, key: 'e' }, "", true) == d.cfg.lookup(SUPER, 'e')
         assert d.overlay == .None && !(d.cfg.lookup(SUPER, 'e') is .Ignore)
 
-        d.greeter = true // nothing opens before login
+        d.greeter = true
         d.show(.Power)
         assert key_down(mut d, Event { mods: SUPER, key: 'e' }, "", true) == .Ignore && d.overlay == .Power
     }

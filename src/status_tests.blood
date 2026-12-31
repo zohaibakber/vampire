@@ -11,7 +11,7 @@ test "volume conversion round-trips and clamps at 100" {
     for pct in [0i32, 5, 25, 50, 73, 100] {
         assert raw_to_pct(pct_to_raw(pct)) == pct
     }
-    assert raw_to_pct(98304) == 100 // 150% raw clamps to 100%
+    assert raw_to_pct(98304) == 100
     assert pct_to_raw(150) == 65536
     assert pct_to_raw(-10) == 0
 }
@@ -53,7 +53,6 @@ test "backlight stepping never reaches zero and handles small ranges" {
     let (p3, r3) = step_backlight(Backlight { brightness: 98, percent: 98, ..b.clone() }, 5)
     assert p3 == 100 && r3 == 100
 
-    // max_brightness = 10: a 5% step must still advance by 1 hardware unit.
     let small = Backlight { present: true, name: "kbd", brightness: 5, max: 10, percent: 50 }
     let (sp_up, sr_up) = step_backlight(small, 5)
     assert sr_up == 6 && sp_up == 60
@@ -67,19 +66,16 @@ test "battery combines multiple batteries by energy and ignores peripherals" {
         assert !read_battery(root).present
         assert format_battery(read_battery(root)).is_empty()
 
-        // Peripheral mouse battery must be ignored.
         put_file("$root/class/power_supply/hidpp_mouse", "type", "Battery\n")?
         put_file("$root/class/power_supply/hidpp_mouse", "scope", "Device\n")?
         put_file("$root/class/power_supply/hidpp_mouse", "capacity", "5\n")?
         assert !read_battery(root).present
 
-        // Absent battery must be ignored.
         put_file("$root/class/power_supply/BAT_OLD", "type", "Battery\n")?
         put_file("$root/class/power_supply/BAT_OLD", "present", "0\n")?
         put_file("$root/class/power_supply/BAT_OLD", "capacity", "10\n")?
         assert !read_battery(root).present
 
-        // BAT0: 10/20 Wh (50%), BAT1: 60/80 Wh (75%). Weighted = 70/100 = 70% (not 62%).
         put_file("$root/class/power_supply/BAT0", "type", "Battery\n")?
         put_file("$root/class/power_supply/BAT0", "status", "Discharging\n")?
         put_file("$root/class/power_supply/BAT0", "energy_now", "10000000\n")?
@@ -96,7 +92,6 @@ test "battery combines multiple batteries by energy and ignores peripherals" {
         assert bat.present
         assert bat.percent == 70
         assert bat.state == .Discharging
-        // 70 Wh remaining / 20 W = 3.5h = 210 minutes.
         assert bat.minutes == 210
         assert format_battery(bat) == "70% 3h30m"
     }
@@ -130,7 +125,6 @@ test "battery warns once at 10% and once at 5% and resets after recovery" {
     assert battery_warning(mut b).contains("5%")
     assert battery_warning(mut b).is_empty()
 
-    // Jumping straight from 20% to 4% emits only the 5% warning.
     b.percent = 20
     assert battery_warning(mut b).is_empty()
     b.percent = 4
@@ -138,7 +132,6 @@ test "battery warns once at 10% and once at 5% and resets after recovery" {
     b.percent = 8
     assert battery_warning(mut b).is_empty()
 
-    // Charging resets warnings.
     b.state = .Charging
     assert battery_warning(mut b).is_empty()
     b.state = .Discharging
@@ -187,14 +180,13 @@ test "commands, key names and lock screen rules work as specified" {
     assert cfg.lookup(0, 0x1008FF02) == .Brightness { delta: BRIGHTNESS_STEP }
     assert cfg.lookup(0, 0x1008FF03) == .Brightness { delta: -BRIGHTNESS_STEP }
 
-    // Only media/brightness keys pass through the lock screen; nothing passes the login screen.
     provide { Wayland } {
         let d = Desktop { cfg: cfg.clone(), overlay: .Locked, standalone: true }
         assert key_down(mut d, Event { key: 0x40000080 }, "", true) == .Volume { delta: VOLUME_STEP }
         assert key_down(mut d, Event { key: 0x4000007F }, "", true) == .Mute
         assert key_down(mut d, Event { key: 0x1008FF02 }, "", true) == .Brightness { delta: BRIGHTNESS_STEP }
         assert key_down(mut d, Event { mods: SUPER, key: 'q' }, "", true) == .Redraw
-        assert key_down(mut d, Event { key: KEY_F3 }, "", true) == .Redraw // F3 power
+        assert key_down(mut d, Event { key: KEY_F3 }, "", true) == .Redraw
 
         d.overlay = .Greet
         assert key_down(mut d, Event { key: 0x40000080 }, "", true) == .Redraw

@@ -1,6 +1,5 @@
 namespace vampire
 
-// Values are fixed point with six decimals, so 0.1 + 0.2 is exactly 0.3.
 priv const SCALE: i64 = 1_000_000
 priv const LIMIT: i64 = 999_999_999_999_999_999
 
@@ -8,9 +7,7 @@ struct Calculator {
     size: i32 = 14
     entry: str = "0"
     total: i64 = 0
-    /// The pending operator byte, or 0.
     op: u8 = 0
-    /// The next digit replaces the entry.
     fresh: bool = true
     error: str = ""
 }
@@ -27,7 +24,6 @@ fn Calculator.key(mut calc: Calculator, key: i32, shift: bool) {
         KEY_RETURN | KEY_KP_ENTER => '=',
         8 => 8,
         127 | 'c' => 'c',
-        // SDL keypad: / * - +, then 1-9, 0 and period.
         0x40000054 => '/',
         0x40000055 => '*',
         0x40000056 => '-',
@@ -81,7 +77,6 @@ priv fn Calculator.press(mut calc: Calculator, code: u8) {
             }
         },
         '+' | '-' | '*' | '/' => {
-            // A second operator in a row only replaces the first.
             if calc.op == 0 || !calc.fresh { calc.apply() }
             if calc.error.len() == 0 { calc.op = code }
         },
@@ -99,7 +94,6 @@ priv fn Calculator.digit(mut calc: Calculator, code: u8) {
         calc.entry = if sign { "-" } else { "" }
         calc.fresh = false
     } else {
-        // At most 12 whole digits and 6 decimals.
         let whole = 0u64
         let decimals = 0u64
         let point = false
@@ -115,7 +109,6 @@ priv fn Calculator.digit(mut calc: Calculator, code: u8) {
     calc.entry.push_byte(code & 127)
 }
 
-/// Folds the entry into the total using the pending operator.
 priv fn Calculator.apply(mut calc: Calculator) {
     let lhs = calc.total
     let rhs = parse_fixed(calc.entry)
@@ -151,7 +144,6 @@ priv fn scaled(a: i64, b: i64, divide: bool) -> Option<i64> {
     in_range(if (a < 0) == (b < 0) { value } else { -value })
 }
 
-/// x * y / SCALE, split into whole and fraction parts to stay within 64 bits.
 priv fn product(x: u64, y: u64) -> Option<u64> {
     let scale = SCALE.to_u64()
     let xw = x / scale
@@ -162,7 +154,6 @@ priv fn product(x: u64, y: u64) -> Option<u64> {
     .Some(xw * yw * scale + xw * yf + xf * yw + (xf * yf + scale / 2) / scale)
 }
 
-/// x * SCALE / y by long division, rounding half up. y is nonzero.
 priv fn quotient(x: u64, y: u64) -> Option<u64> {
     let q = x / y
     if q > LIMIT.to_u64() / SCALE.to_u64() { return .None }
@@ -175,7 +166,6 @@ priv fn quotient(x: u64, y: u64) -> Option<u64> {
     .Some(if r >= y - r { q + 1 } else { q })
 }
 
-/// Reads an entry that `digit` or `format_fixed` built.
 priv fn parse_fixed(s: str) -> i64 {
     let value = 0i64
     let place = 0i64
@@ -215,7 +205,6 @@ priv fn format_fixed(value: i64) -> str {
     out
 }
 
-// Layout: a display over a 4 x 5 grid. The "0" key spans two columns.
 priv const BUTTONS: u64 = 19
 
 priv fn button_code(i: u64) -> u8 {
@@ -251,12 +240,10 @@ priv fn Calculator.display_rect(calc: Calculator, area: Rect) -> Rect {
     Rect { h: height, ..area }
 }
 
-/// Splits at cumulative boundaries so the grid never leaves `area`.
 fn Calculator.button_rect(calc: Calculator, area: Rect, i: u64) -> Rect {
     let display = calc.display_rect(area)
     let top = area.y + display.h
     let height = area.h - display.h
-    // Button 16 covers grid cells 16 and 17.
     let cell = if i > 16 { i + 1 } else { i }
     let column = (cell % 4).to_i32()
     let row = (cell / 4).to_i32()
@@ -282,7 +269,6 @@ fn Calculator.paint(calc: Calculator, c: Canvas, area: Rect) needs { Host } {
         if calc.op != 0 && screen.h >= c.px(48) {
             c.label_in(screen.x + c.px(8), screen.y + c.px(6), room, c.t.muted, "${format_fixed(calc.total)} ${button_name(calc.op)}")
         }
-        // A shortened number would be a wrong one.
         if c.width(text) > room { text = if calc.error.is_empty() { "…" } else { "Error" } }
         if c.width(text) <= room { c.label_right(screen.x + screen.w - c.px(8), screen.y + screen.h - c.px(24), c.t.text, text) }
     }

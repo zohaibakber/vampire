@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Drives Vampire's notifications and media keys on a private session bus and display."""
 import ctypes
 import ctypes.util
 import os
@@ -15,7 +14,6 @@ from gi.repository import Gio, GLib
 
 
 def x11_helper():
-    """Minimal X11/XTest helper using ctypes (no C compile needed)."""
     x11_name = ctypes.util.find_library("X11") or "libX11.so.6"
     xtst_name = ctypes.util.find_library("Xtst") or "libXtst.so.6"
     x11 = ctypes.CDLL(x11_name)
@@ -74,17 +72,16 @@ def x11_helper():
     x11.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int]
     x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
     x11.XMoveWindow(dpy, win, 0, 0)
-    x11.XSetInputFocus(dpy, win, 1, 0)  # RevertToPointerRoot
+    x11.XSetInputFocus(dpy, win, 1, 0)
     x11.XFlush(dpy)
     wx, wy = 0, 0
 
     def region_hash(x, y, w, h):
-        img = x11.XGetImage(dpy, win, x, y, w, h, 0xFFFFFFFF, 2)  # ZPixmap
+        img = x11.XGetImage(dpy, win, x, y, w, h, 0xFFFFFFFF, 2)
         if not img:
             raise RuntimeError("XGetImage failed")
         try:
             vals = []
-            # Sample every 4px horizontally and vertically for speed.
             for yy in range(0, h, 4):
                 for xx in range(0, w, 4):
                     vals.append(x11.XGetPixel(img, xx, yy) & 0xFFFFFF)
@@ -143,7 +140,6 @@ def main():
     N_PATH = "/org/freedesktop/Notifications"
     N_IFACE = "org.freedesktop.Notifications"
 
-    # Wait for Vampire to own org.freedesktop.Notifications.
     def has_owner():
         res = bus.call_sync(
             "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
@@ -183,21 +179,18 @@ def main():
             GLib.Variant("(u)", (nid,)), None, Gio.DBusCallFlags.NONE, 5000, None,
         )
 
-    # 1. Capabilities and ServerInformation.
     caps = bus.call_sync(N_NAME, N_PATH, N_IFACE, "GetCapabilities", None, None, Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
     assert set(caps) == {"body", "actions", "persistence"}, f"unexpected caps: {caps}"
     info = bus.call_sync(N_NAME, N_PATH, N_IFACE, "GetServerInformation", None, None, Gio.DBusCallFlags.NONE, 2000, None).unpack()
     assert info[0] == "Vampire" and info[3] == "1.2", f"unexpected info: {info}"
     print("PASS: capabilities and server info")
 
-    # Top-right popup area in 1040x660 window (area is x=6,y=48,w=1028,h=572 -> card x=686..1026, y=56..160).
     POP = (680, 52, 352, 120)
-    BELL = (300, 6, 618, 32)  # the bar up to the clock: where the bell lands depends on the battery
+    BELL = (300, 6, 618, 32)
     pump(0.25)
     base_pop = region(*POP)
     base_bell = region(*BELL)
 
-    # 2. Show (prefer notify-send if installed to also prove CLI compatibility).
     if subprocess.run(["which", "notify-send"], capture_output=True).returncode == 0:
         subprocess.run(["notify-send", "-t", "5000", "Hello", "<b>World</b> &amp; friends"], check=True)
     else:
@@ -206,7 +199,6 @@ def main():
     wait_for(lambda: region(*BELL) != base_bell, "bell unread dot")
     print("PASS: show notification and unread dot")
 
-    # 3. Replace.
     id1 = notify(summary="First", body="one", timeout=0)
     pump(0.1)
     id2 = notify(replaces=id1, summary="Second", body="two", timeout=0)
@@ -215,19 +207,16 @@ def main():
     wait_for(lambda: (id1, 3) in closed_events, "close after replace")
     print("PASS: replace notification")
 
-    # 4. Expire.
     closed_events.clear()
     exp_id = notify(summary="Expiring", body="bye", timeout=350)
     wait_for(lambda: (exp_id, 1) in closed_events, "NotificationClosed reason 1 (expired)", timeout=3.0)
     print("PASS: expire notification")
 
-    # Clear all popups left from notify-send.
     ctl("notifications")
     pump(0.15)
     key("Escape")
     pump(0.15)
     wait_for(lambda: region(*BELL) == base_bell, "bell unread cleared after opening panel")
-    # Close any remaining popups via Clear all.
     ctl("notifications")
     pump(0.1)
     key("Down")
@@ -236,12 +225,10 @@ def main():
     pump(0.2)
     wait_for(lambda: region(*POP) == base_pop, "popups cleared")
 
-    # 5. Action click (button), default click (body), right-click dismiss.
     closed_events.clear()
     action_events.clear()
     act_id = notify(summary="Msg", body="tap reply", actions=["default", "Open", "reply", "Reply"], timeout=0)
     wait_for(lambda: region(*POP) != base_pop, "action card visible")
-    # Card is x=686, y=56, w=340, h=104. Single non-default button: x=700..1016, y=122..150.
     click(800, 136, button=1)
     wait_for(lambda: (act_id, "reply") in action_events and (act_id, 2) in closed_events, "action button signal")
 
@@ -260,7 +247,6 @@ def main():
     wait_for(lambda: region(*POP) == base_pop, "desktop clear after dismiss")
     print("PASS: action button, default action, and right-click dismiss")
 
-    # 6. Quiet (do not disturb): normal hidden, critical shown.
     ctl("quiet")
     pump(0.1)
     q_norm = notify(summary="Muted", body="no popup", timeout=0)
@@ -270,12 +256,11 @@ def main():
     wait_for(lambda: region(*POP) != base_pop, "critical popup while quiet")
     close_n(q_crit)
     close_n(q_norm)
-    ctl("quiet")  # toggle back off
+    ctl("quiet")
     wait_for(lambda: region(*POP) == base_pop, "quiet cleanup")
     print("PASS: quiet hides normal and shows critical")
 
-    # 7. Locked: nothing appears over lock screen, history/unread still collected.
-    ctl("notifications")  # clear unread
+    ctl("notifications")
     pump(0.1)
     key("Escape")
     pump(0.1)
@@ -285,14 +270,13 @@ def main():
     l_crit = notify(summary="Secret", body="hidden on lock", hints={"urgency": GLib.Variant("y", 2)}, timeout=0)
     pump(0.25)
     assert region(*POP) == locked_pop, "popup leaked onto lock screen!"
-    key("Return")  # unlock (windowed mode)
+    key("Return")
     pump(0.25)
     assert region(*POP) == base_pop, "notification received while locked popped up on unlock!"
     assert region(*BELL) != base_bell, "unread dot missing after locked notification"
     close_n(l_crit)
     print("PASS: locked hides popups and counts unread")
 
-    # 8. Client dying abruptly.
     child_code = (
         "from gi.repository import Gio, GLib; "
         "b = Gio.bus_get_sync(Gio.BusType.SESSION, None); "
@@ -308,7 +292,6 @@ def main():
     wait_for(lambda: (ghost_id, 2) in closed_events, "closed after client died")
     print("PASS: client dying")
 
-    # 9. 1 MB body.
     big_body = "<b>" + ("A" * 500_000) + "&amp;" + ("B" * 548_500) + "</b>"
     t0 = time.monotonic()
     big_id = notify(summary="Big", body=big_body, timeout=0)
@@ -318,7 +301,6 @@ def main():
     wait_for(lambda: (big_id, 3) in closed_events, "1MB card closed")
     print(f"PASS: 1 MB body ({big_ms:.1f} ms)")
 
-    # 10. 1000 notifications in a burst.
     t0 = time.monotonic()
     last_id = 0
     for i in range(1000):
@@ -329,7 +311,6 @@ def main():
     assert info2[0] == "Vampire"
     print(f"PASS: 1000-notification burst ({burst_ms:.1f} ms, {burst_ms/1000:.2f} ms/msg)")
 
-    # 11. MPRIS media keys: Playing player wins over most recently seen.
     mpris_xml = """
     <node>
       <interface name='org.mpris.MediaPlayer2.Player'>
@@ -391,13 +372,11 @@ def main():
     assert calls == [("org.mpris.MediaPlayer2.gamma", "PlayPause")], f"expected gamma, got {calls}"
     print("PASS: MPRIS media keys")
 
-    # 12. Optional 10 s idle CPU check when MEASURE_IDLE=1.
     if os.environ.get("MEASURE_IDLE") == "1":
         def read_ticks():
             with open(f"/proc/{vampire_pid}/stat") as f:
                 parts = f.read().split()
             return int(parts[13]) + int(parts[14])
-        # Wait for burst popups to expire first.
         pump(0.8)
         t_start = read_ticks()
         time.sleep(10.0)

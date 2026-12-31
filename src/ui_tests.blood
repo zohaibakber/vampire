@@ -2,7 +2,6 @@ namespace vampire
 
 const SPOT: Rect = Rect { x: 10, y: 10, w: 200, h: 36 }
 
-/// A window on SDL's offscreen driver, so nothing shows up on the desktop the tests run on.
 fn offscreen() -> Ui needs { Host, std.sys.Fs, std.sys.Env } fails { std.Malformed } {
     let _ = Host.hint(c"SDL_VIDEO_DRIVER", "offscreen\0")
     let _ = Host.hint(c"SDL_RENDER_DRIVER", "software\0")
@@ -10,7 +9,6 @@ fn offscreen() -> Ui needs { Host, std.sys.Fs, std.sys.Env } fails { std.Malform
     u
 }
 
-/// The next pass sees exactly this event.
 fn Ui.feed(mut u: Ui, kind: i32, e: Event) needs { Host, std.sys.Fs, std.sys.Env } {
     u.again = false
     u.later = .Some((kind, e))
@@ -46,7 +44,7 @@ test "editing moves by whole characters and replaces the selection" {
         assert u.type_key(mut text, 8, 0, "")
         assert text == "az" && u.caret == 1
         let _ = u.type_key(mut text, KEY_HOME, 0, "")
-        assert !u.type_key(mut text, 8, 0, "") // nothing before the start
+        assert !u.type_key(mut text, 8, 0, "")
         let _ = u.type_key(mut text, KEY_ARROW_RIGHT, SHIFT, "")
         assert u.type_key(mut text, 0, 0, "b")
         assert text == "bz"
@@ -80,7 +78,6 @@ test "a menu takes the click that would have hit the button under it" {
         assert u.next()
         u.show_menu(7, SPOT, ["One", "Two", "Three"], 0)
         u.end()
-        // The second row: 4 pixels of edge, then rows of 32.
         u.push(50, 60)
         assert !u.button(1, Rect { x: 0, y: 0, w: 640, h: 480 }, "Under", false)
         assert u.chosen(7) == .Some(1)
@@ -113,7 +110,7 @@ test "a slider follows the pointer while held, keeps to its steps and stops at t
     provide { Host, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         let value = 0i32
-        u.push(110, 28) // the middle of SPOT
+        u.push(110, 28)
         assert u.slider(1, SPOT, mut value, 0, 100, 5)
         assert value == 50
         u.end()

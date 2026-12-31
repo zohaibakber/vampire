@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Fetch the standalone Arch client and its missing dependencies without modifying the system.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if command -v foot >/dev/null; then exit 0; fi

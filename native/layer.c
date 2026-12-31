@@ -6,7 +6,7 @@
 typedef struct wl_resource Resource;
 typedef struct wl_client Client;
 
-#define LIMIT 65536 // client sizes and margins are clamped so box arithmetic cannot overflow
+#define LIMIT 65536
 #define ANCHOR(edge) ZWLR_LAYER_SURFACE_V1_ANCHOR_##edge
 
 static const LayerHost *compositor;
@@ -42,7 +42,6 @@ static void set_margin(Client *c, Resource *r, int32_t top, int32_t right, int32
 
 static void set_keyboard(Client *c, Resource *r, uint32_t keyboard) {
     Layer *l = wl_resource_get_user_data(r);
-    // on_demand arrived in version 4.
     uint32_t max = wl_resource_get_version(r) >= 4 ? 2 : 1;
     if (keyboard > max)
         wl_resource_post_error(r, ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY, "invalid mode");
@@ -56,7 +55,7 @@ static void get_popup(Client *c, Resource *r, Resource *popup) {
 
 static void ack_configure(Client *c, Resource *r, uint32_t serial) {
     Layer *l = wl_resource_get_user_data(r);
-    if (l->configured) l->acked = true; // an ack of an earlier configure counts too
+    if (l->configured) l->acked = true;
 }
 
 static void set_layer(Client *c, Resource *r, uint32_t layer) {
@@ -66,7 +65,6 @@ static void set_layer(Client *c, Resource *r, uint32_t layer) {
     else l->pending.layer = layer;
 }
 
-// Version 4 is advertised, so set_exclusive_edge is never dispatched.
 static const struct zwlr_layer_surface_v1_interface surface_impl = {
     set_size, set_anchor, set_zone, set_margin, set_keyboard, get_popup,
     ack_configure, destroy_request, set_layer, NULL,
@@ -122,7 +120,6 @@ bool layer_commit(Layer *l) {
     return true;
 }
 
-// One axis: stretch or centre between both anchors, else hug the one, else centre.
 static void place(int lo, int length, bool start, bool end, int before, int after, int size,
                   int *at, int *out) {
     if (!size) {
@@ -145,7 +142,6 @@ SDL_Rect layer_box(const LayerRule *r, SDL_Rect output, SDL_Rect usable) {
     return box;
 }
 
-// A zone counts when the surface is anchored to one edge, alone or with both neighbours.
 void layer_exclude(const LayerRule *r, SDL_Rect *u) {
     if (r->zone <= 0) return;
     uint32_t across = ANCHOR(LEFT) | ANCHOR(RIGHT), down = ANCHOR(TOP) | ANCHOR(BOTTOM);

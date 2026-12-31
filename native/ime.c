@@ -71,7 +71,7 @@ struct ImePopup {
 struct InputMethod {
     Resource *resource;
     bool active;
-    uint32_t done_count, since; // done events sent, and how many when it last became active
+    uint32_t done_count, since;
     ImState pending;
     KeyboardGrab *grab;
     struct wl_list popups;
@@ -125,8 +125,6 @@ static void im_state_reset(ImState *s) {
 
 static void destroy_request(Client *c, Resource *r) { wl_resource_destroy(r); }
 
-// --- Keyboard grab helpers ---
-
 static bool send_grab_keymap(Resource *r) {
     size_t size = 0;
     const char *text = seat_keymap_text(&size, NULL);
@@ -163,7 +161,6 @@ void ime_grab_key(uint32_t evdev, bool down, uint32_t depressed, uint32_t latche
                   uint32_t locked, uint32_t group, bool mods_changed) {
     if (!ime_grabbed() || evdev >= KEY_LIMIT) return;
     KeyboardGrab *g = ime.im->grab;
-    // Ignore releases for keys that were pressed before this grab began.
     bool send_key = down ? !g->down[evdev] : g->down[evdev];
     g->down[evdev] = down;
     uint32_t serial = seat_next_serial();
@@ -187,8 +184,6 @@ void ime_repeat(int rate, int delay) {
     if (ime.im && ime.im->grab)
         zwp_input_method_keyboard_grab_v2_send_repeat_info(ime.im->grab->resource, rate, delay);
 }
-
-// --- Input method state relay ---
 
 static void im_send_state_and_done(InputMethod *im, const TextInput *ti) {
     if (ti->current.has_surrounding && ti->current.surrounding_text) {
@@ -233,8 +228,6 @@ static void im_deactivate(void) {
     seat_sync_app_modifiers();
     mark_dirty();
 }
-
-// --- zwp_text_input_v3 ---
 
 static void ti_clear_surface(TextInput *ti) {
     if (!ti->focused_surface) return;
@@ -334,7 +327,6 @@ static void ti_set_cursor_rect(Client *c, Resource *r, int32_t x, int32_t y, int
 static void ti_commit(Client *c, Resource *r) {
     TextInput *ti = wl_resource_get_user_data(r);
     if (!ti) return;
-    // The spec counts every commit on this object as the serial for done events.
     ti->commit_count++;
     uint32_t cause = ti->pending.change_cause;
     ti->pending.change_cause = ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD;
@@ -421,8 +413,6 @@ static void bind_ti_manager(Client *c, void *data, uint32_t version, uint32_t id
     wl_resource_set_implementation(r, &ti_manager_impl, NULL, NULL);
 }
 
-// --- zwp_input_method_v2 ---
-
 static void popup_destroyed(Resource *r) {
     ImePopup *p = wl_resource_get_user_data(r);
     if (!p) return;
@@ -489,8 +479,6 @@ static void im_commit(Client *c, Resource *r, uint32_t serial) {
     if (!im) return;
     ImState st = im->pending;
     memset(&im->pending, 0, sizeof im->pending);
-    // The text may have changed since the input method last looked, which is fine. What it
-    // meant for an earlier field is not.
     if (im->done_count - serial <= im->done_count - im->since && im->active && ime.active_ti && ime.active_ti->focused_surface) {
         TextInput *ti = ime.active_ti;
         if (st.has_preedit) {
@@ -581,7 +569,6 @@ static void im_destroyed(Resource *r) {
         im->grab = NULL;
     }
     if (ime.im == im) ime.im = NULL;
-    // Clear any lingering preedit on the focused app when the input method disappears.
     if (im->active && ime.active_ti && ime.active_ti->focused_surface)
         zwp_text_input_v3_send_done(ime.active_ti->resource, ime.active_ti->commit_count);
     im_state_reset(&im->pending);
@@ -618,8 +605,6 @@ static void bind_im_manager(Client *c, void *data, uint32_t version, uint32_t id
     wl_resource_set_implementation(r, &im_manager_impl, NULL, NULL);
 }
 
-// --- zwp_virtual_keyboard_v1 ---
-
 static void vk_keymap_info(const VirtualKeyboard *vk, const char **text, size_t *size) {
     if (vk->keymap_format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
         *text = NULL;
@@ -632,7 +617,6 @@ static void vk_keymap_info(const VirtualKeyboard *vk, const char **text, size_t 
     }
 }
 
-// Read without mmap so a client cannot cause SIGBUS with a short file and a large size.
 static char *read_keymap_fd(int fd, uint32_t size, size_t *got_out) {
     char *buf = malloc((size_t)size + 1);
     if (!buf) return NULL;
@@ -803,8 +787,6 @@ static void bind_vk_manager(Client *c, void *data, uint32_t version, uint32_t id
     wl_resource_set_implementation(r, &vk_manager_impl, NULL, NULL);
 }
 
-// --- Focus & popup queries ---
-
 static void clear_focus_listener(void) {
     if (ime.focused_surface) wl_list_remove(&ime.focus_destroy.link);
     ime.focused_surface = NULL;
@@ -827,7 +809,6 @@ void ime_focus(Resource *surface) {
         ime.active_ti = NULL;
         im_deactivate();
     }
-    // Any virtual keyboard held keys are dropped when keyboard focus leaves.
     VirtualKeyboard *vk;
     wl_list_for_each(vk, &ime.virtual_keyboards, link) memset(vk->down, 0, sizeof vk->down);
 

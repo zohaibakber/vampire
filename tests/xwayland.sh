@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Rootless X11 on a private host display.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -33,7 +32,6 @@ cflags=(-std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -I"$tmp")
 read -ra libs <<<"$(pkg-config --cflags --libs wayland-client x11 xtst)"
 cc "${cflags[@]}" "$root/tests/input_probe.c" "$tmp/xdg-shell.c" -o "$tmp/xtest" "${libs[@]}"
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp
 export HOME=$tmp DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
@@ -45,7 +43,7 @@ pids+=("$!")
 while ! test -s "$tmp/address"; do sleep .02; done
 export DBUS_SESSION_BUS_ADDRESS=$(<"$tmp/address")
 
-await() { # description, command...
+await() {
     local what=$1
     shift
     for _ in {1..250}; do
@@ -57,8 +55,7 @@ await() { # description, command...
 }
 has() { grep -Eqx -- "$2" "$tmp/$1.log" 2>/dev/null; }
 count() { grep -Ecx -- "$2" "$tmp/$1.log" || true; }
-seen() { (($(count "$1" "$2") >= $3)); } # log, line, times
-# Pixel at Vampire window coordinates. No window manager, so SDL picks the window's place.
+seen() { (($(count "$1" "$2") >= $3)); }
 pixel() {
     import -window root -crop "1x1+$((left + $1))+$((top + $2))" -depth 8 txt:- |
         grep -o '#[0-9A-F]\{6\}'

@@ -1,7 +1,3 @@
-// One thread owns a system bus connection and, when Vampire runs straight on a VT, libinput.
-// It reports to the host loop only through SDL events, so a stuck host loop still leaves
-// Ctrl+Alt+F1..F12 working. logind sets the VT up and restores it if this process dies.
-// Vampire itself answers the kernel's VT switch signals, to give up the display first.
 #define _GNU_SOURCE
 #include "session.h"
 #include "events.h"
@@ -34,15 +30,12 @@
 #define MANAGER LOGIND ".Manager"
 #define SESSION LOGIND ".Session"
 #define SEAT LOGIND ".Seat"
-// Marks our input events, so SDL's own are dropped.
 #define INPUT_ID 0x76616d70u
-// Sleep goes ahead if the lock frame is never reported. logind waits 5 s by default.
 #define SLEEP_GRACE_MS 3000
 #define KEYBOARDS 32
 #define TOUCH_DEVICES 16
 #define CARDS 8
 #define INPUT_TRIES 10
-// Real-time signals clear of the ones SDL picks, which start at SIGRTMIN + 2.
 #define VT_LEAVE (SIGRTMIN + 12)
 #define VT_ENTER (SIGRTMIN + 13)
 
@@ -53,10 +46,9 @@ static struct {
     atomic_uint flips, flip[32], sequence[32];
     atomic_ullong flipped[32];
     int wake, tty;
-    atomic_int cards[CARDS]; // -1 is a free place, and what is less than that is to be closed
+    atomic_int cards[CARDS];
     SDL_Semaphore *ready;
     SDL_Thread *thread;
-    // Owned by the session thread from here on.
     sd_bus *bus;
     char *path, *seat;
     int inhibitor;
@@ -72,7 +64,7 @@ static struct {
     struct xkb_state *state;
     struct libinput_device *keyboards[KEYBOARDS];
     struct libinput_device *touch_devs[TOUCH_DEVICES];
-    double dx, dy, wheel_x, wheel_y; // movement not yet a whole pixel
+    double dx, dy, wheel_x, wheel_y;
     bool left_alt;
 } s = {.wake = -1, .tty = -1, .inhibitor = -1, .cards = {-1, -1, -1, -1, -1, -1, -1, -1}};
 
@@ -90,8 +82,6 @@ static void complain(const char *what, int err) {
     fprintf(stderr, "Vampire: %s: %s\n", what, strerror(err < 0 ? -err : err));
 }
 
-// Since Linux 5.8 the process that was master of a card may drop and retake it without privileges.
-// Async-signal-safe. False while another process still holds one.
 static bool drm_master(bool take) {
     bool free = true;
     for (int i = 0; i < CARDS; i++) {
@@ -101,8 +91,6 @@ static bool drm_master(bool take) {
     return free;
 }
 
-// The kernel waits for this answer before switching, so the console that follows finds
-// the display free. It runs as a signal handler, and so even if every thread is stuck.
 static void vt_signal(int signal) {
     int saved = errno;
     if (signal == VT_LEAVE) {
@@ -115,15 +103,12 @@ static void vt_signal(int signal) {
     errno = saved;
 }
 
-// Ours: the kernel asks Vampire before it switches. Not ours: it just switches.
 static void vt_ask_us(bool ours) {
     if (s.tty < 0) return;
     struct vt_mode mode = {.mode = ours ? VT_PROCESS : VT_AUTO, .relsig = VT_LEAVE, .acqsig = VT_ENTER};
     if (ioctl(s.tty, VT_SETMODE, &mode)) complain("cannot handle VT switching", errno);
 }
 
-// Takes over the VT switch signals that TakeControl gave logind. Without a
-// controlling terminal they stay with logind.
 static void own_vt_switching(void) {
     s.tty = open("/dev/tty", O_RDWR | O_CLOEXEC | O_NOCTTY);
     if (s.tty < 0) return;
@@ -133,9 +118,6 @@ static void own_vt_switching(void) {
     vt_ask_us(true);
 }
 
-// Input
-
-// logind opens the device and revokes it when the session is switched away.
 static int open_device(const char *path, int flags, void *data) {
     (void)data;
     struct stat st;
@@ -166,7 +148,6 @@ static void close_device(int fd, void *data) {
 
 static const struct libinput_interface input_interface = {open_device, close_device};
 
-// SDL keycodes: the unshifted symbol of the key in the active layout.
 static SDL_Keycode keycode(uint32_t evdev) {
     static const SDL_Keycode keypad[][2] = {
         {KEY_KP0, SDLK_KP_0}, {KEY_KP1, SDLK_KP_1}, {KEY_KP2, SDLK_KP_2}, {KEY_KP3, SDLK_KP_3},
@@ -199,13 +180,11 @@ static SDL_Keycode keycode(uint32_t evdev) {
     for (size_t i = 0; i < SDL_arraysize(named); i++)
         if (named[i].sym == sym) return named[i].key;
     uint32_t c = xkb_keysym_to_utf32(sym);
-    // AZERTY keeps the digits on the shifted level.
     if (evdev >= KEY_1 && evdev <= KEY_0 && !(c >= '0' && c <= '9') &&
         xkb_keymap_key_get_syms_by_level(s.keymap, code, layout, 1, &syms) == 1) {
         uint32_t upper = xkb_keysym_to_utf32(syms[0]);
         if (upper >= '0' && upper <= '9') return upper;
     }
-    // Shortcuts stay reachable on non-Latin layouts: the first Latin layout, else US.
     if (c > 127) {
         for (xkb_layout_index_t i = 0; i < xkb_keymap_num_layouts_for_key(s.keymap, code); i++)
             if (xkb_keymap_key_get_syms_by_level(s.keymap, code, i, 0, &syms) == 1 &&
@@ -259,13 +238,11 @@ static void key(uint32_t evdev, bool down) {
                                        .mod = mod, .down = down}});
 }
 
-// windowID tells the host what x and y are: a movement (0) or a place among the displays (1).
 static void moved(float x, float y, bool absolute) {
     SDL_PushEvent(&(SDL_Event){.motion = {.type = SDL_EVENT_MOUSE_MOTION, .which = INPUT_ID,
                                           .windowID = absolute, .x = x, .y = y}});
 }
 
-// The host moves the pointer, as it knows where the displays are. Fractions are carried over.
 static void moved_by(double dx, double dy) {
     s.dx += dx;
     s.dy += dy;
@@ -284,7 +261,6 @@ static void button(uint32_t code, bool down) {
         .which = INPUT_ID, .button = which, .down = down}});
 }
 
-// Positive is right and down, in notches. Fingers report distances; 15 units make a notch.
 static void scroll(struct libinput_event_pointer *p, double unit, bool wheel) {
     double *sums[] = {&s.wheel_x, &s.wheel_y};
     enum libinput_pointer_axis axes[] = {LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL,
@@ -324,7 +300,6 @@ static void added(struct libinput_device *device) {
             }
 }
 
-// The event has the device too, so unref would return it.
 static void drop_device(struct libinput_device **held) {
     if (*held) libinput_device_unref(*held);
     *held = NULL;
@@ -377,7 +352,6 @@ static void read_input(void) {
         case LIBINPUT_EVENT_KEYBOARD_KEY: {
             struct libinput_event_keyboard *k = libinput_event_get_keyboard_event(e);
             bool down = libinput_event_keyboard_get_key_state(k) == LIBINPUT_KEY_STATE_PRESSED;
-            // The same key held on two keyboards is one key.
             if (libinput_event_keyboard_get_seat_key_count(k) == (down ? 1u : 0u))
                 key(libinput_event_keyboard_get_key(k), down);
             break;
@@ -410,8 +384,6 @@ static void read_input(void) {
     }
 }
 
-// logind
-
 static int property_bool(const char *name, bool *out) {
     int value = 0;
     int r = sd_bus_get_property_trivial(s.bus, LOGIND, s.path, SESSION, name, NULL, 'b', &value);
@@ -434,8 +406,6 @@ static char *session_at(const char *method, const char *signature, ...) {
     return copy;
 }
 
-// The session this process is in, else the one named by the environment, else the
-// user's graphical session (a compositor started from a systemd user unit).
 static char *find_session(void) {
     char *path = session_at("GetSessionByPID", "u", 0u);
     const char *id = getenv("XDG_SESSION_ID");
@@ -468,14 +438,11 @@ static void uninhibit(void) {
     s.release_at = 0;
 }
 
-// Handled as it arrives, so a sleep and a wake read together are both delivered.
 static int on_sleep(sd_bus_message *m, void *data, sd_bus_error *error) {
     (void)data, (void)error;
     int going;
     if (sd_bus_message_read(m, "b", &going) < 0) return 0;
     atomic_store(&s.release, false);
-    // systemd freezes user sessions to sleep, and some drivers make the kernel switch
-    // VTs on the way down. It must not wait for a frozen process to agree.
     vt_ask_us(!going);
     if (going) {
         atomic_store(&s.stale, true);
@@ -522,8 +489,6 @@ static int keyboards(void) {
     return n;
 }
 
-// Without input Vampire cannot switch VTs, so hand the keyboard back to the kernel:
-// Ctrl+Alt+F1..F12 then work, and the session and its programs stay alive.
 static void deafen(bool deaf) {
     if (s.deaf == deaf) return;
     s.deaf = deaf;
@@ -531,22 +496,19 @@ static void deafen(bool deaf) {
         if (deaf) SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
         return;
     }
-    if (!deaf) tcflush(s.tty, TCIFLUSH); // nothing typed meanwhile may reach the shell
+    if (!deaf) tcflush(s.tty, TCIFLUSH);
     ioctl(s.tty, KDSKBMODE, deaf ? K_UNICODE : K_OFF);
     if (deaf) fputs("Vampire: input devices will not reopen. Ctrl+Alt+F2 reaches a console.\n", stderr);
 }
 
-// Reopens the devices after a switch away. False if they did not come back.
 static bool resume_input(void) {
     static int before;
     if (!s.failures) before = keyboards();
-    // Modifiers released while away were never seen.
     xkb_state_unref(s.state);
     s.state = xkb_state_new(s.keymap);
     s.left_alt = false;
     if (libinput_resume(s.input)) return false;
     read_input();
-    // libinput reports success even when no device could be opened.
     if (before && !keyboards()) {
         libinput_suspend(s.input);
         read_input();
@@ -565,7 +527,7 @@ static void apply_active(void) {
         if (!s.suspended) {
             libinput_suspend(s.input);
             s.suspended = true;
-            read_input(); // releases for keys held during the switch
+            read_input();
         }
         return;
     }
@@ -575,7 +537,6 @@ static void apply_active(void) {
             s.failures = 0;
             deafen(false);
         } else {
-            // Quickly at first, then slowly for as long as it takes.
             if (++s.failures == INPUT_TRIES) deafen(true);
             s.retry_at = now_ms() + (s.failures < INPUT_TRIES ? 200 : 5000);
         }
@@ -585,7 +546,7 @@ static void apply_active(void) {
         atomic_store(&s.stale, true);
         atomic_store(&s.remodeset, true);
         atomic_store(&s.active, true);
-        push(EVENT_DISPLAYS); // cables may have moved meanwhile
+        push(EVENT_DISPLAYS);
         push(EVENT_EXPOSED);
     }
 }
@@ -596,7 +557,6 @@ static bool take_control(void) {
     if (r < 0) fprintf(stderr, "Vampire: cannot take control of the session: %s\n", error.message);
     sd_bus_error_free(&error);
     if (r < 0) return false;
-    // Tells logind and its clients what this session is.
     sd_bus_call_method(s.bus, LOGIND, s.path, SESSION, "SetType", NULL, NULL, "s", "wayland");
     sd_bus_message *reply = NULL;
     const char *seat = NULL, *object;
@@ -611,7 +571,6 @@ static bool take_control(void) {
     s.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (s.xkb) s.keymap = xkb_keymap_new_from_names(s.xkb, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
     if (s.xkb) s.us = xkb_keymap_new_from_names(s.xkb, &(struct xkb_rule_names){.layout = "us"}, 0);
-    // A bad XKB_DEFAULT_* must not cost the keyboard.
     if (!s.keymap && s.us) s.keymap = xkb_keymap_ref(s.us);
     if (s.keymap) s.state = xkb_state_new(s.keymap);
     s.udev = udev_new();
@@ -633,7 +592,6 @@ static bool setup(void) {
     if (r >= 0) sd_bus_set_method_call_timeout(s.bus, 5 * 1000 * 1000);
     if (r >= 0) s.path = find_session();
     if (!s.path) {
-        // Nested previews work without logind.
         if (s.direct) fputs("Vampire: no logind session.\n", stderr);
         return false;
     }
@@ -685,7 +643,7 @@ static void read_flips(int fd) {
 
 static int run(void *data) {
     (void)data;
-    unsigned dead = 0; // cards that only report errors
+    unsigned dead = 0;
     bool ok = setup();
     atomic_store(&s.controlled, ok && s.direct);
     SDL_SignalSemaphore(s.ready);
@@ -746,15 +704,13 @@ static int run(void *data) {
             push(EVENT_DISPLAYS);
         }
         for (int i = 0; i < CARDS; i++) {
-            if (fds[4 + i].revents & ~POLLIN) dead |= 1u << i; // pulled out
+            if (fds[4 + i].revents & ~POLLIN) dead |= 1u << i;
             else if (fds[4 + i].revents) read_flips(fds[4 + i].fd);
         }
     }
     teardown();
     return 0;
 }
-
-// Main thread
 
 static void poke(void) {
     uint64_t one = 1;
@@ -795,7 +751,7 @@ void vp_session_start(void) {
     atomic_store(&s.active, true);
     if (s.direct) {
         SDL_SetEventFilter(only_ours, NULL);
-        SDL_HideCursor(); // Vampire shows its own
+        SDL_HideCursor();
     }
     s.wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     s.ready = SDL_CreateSemaphore(0);
@@ -804,7 +760,6 @@ void vp_session_start(void) {
         SDL_WaitSemaphore(s.ready);
         atexit(finish);
     }
-    // Covering the VT without input would strand the user.
     if (s.direct && !atomic_load(&s.controlled))
         SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
 }
@@ -831,7 +786,6 @@ void session_drm(int fd) {
     poke();
 }
 
-// Closed by the thread that polls it, so that the number is not something else's by then.
 void session_drm_gone(int fd) {
     for (int i = 0; i < CARDS; i++) {
         int same = fd;
@@ -840,7 +794,6 @@ void session_drm_gone(int fd) {
     poke();
 }
 
-// After a switch or sleep the displays are only usable once out_tick knows about it.
 bool session_active(void) { return atomic_load(&s.active) && !atomic_load(&s.remodeset); }
 bool session_take_remodeset(void) { return atomic_exchange(&s.remodeset, false); }
 bool session_take_stale(void) { return atomic_exchange(&s.stale, false); }
@@ -858,8 +811,6 @@ void session_bounds(int w, int h) {
     atomic_store(&s.height, h);
 }
 
-// Clients and Vampire read the keyboard layout from XKB_DEFAULT_*. Without a display
-// server nothing has set it, so take the system's from localed before main runs.
 __attribute__((constructor)) static void system_keymap(void) {
     static const char *names[][2] = {
         {"X11Layout", "XKB_DEFAULT_LAYOUT"}, {"X11Model", "XKB_DEFAULT_MODEL"},

@@ -34,9 +34,7 @@ struct BtAdapter {
 struct BtDevice {
     path: str
     adapter: str
-    /// What to call it: its name, else its alias, else its address.
     name: str
-    /// False when there is only the address to call it by. Such strangers are not listed.
     named: bool
     paired: bool
     connected: bool
@@ -52,7 +50,6 @@ struct BtFlow {
     step: BtStep
 }
 
-/// The question on screen. BlueZ waits for an answer unless it only wants a code shown.
 struct BtAsk {
     prompt: Prompt
     answer: bool = true
@@ -68,7 +65,6 @@ struct Bluetooth {
     read: BusRead = BusRead {}
     adapters: Vec<BtAdapter> = []
     devices: Vec<BtDevice> = []
-    /// The devices under the switch in row order, rebuilt when the state changes.
     listed: Vec<BtDevice> = []
     flow: Option<BtFlow> = .None
     asked: Option<BtAsk> = .None
@@ -91,7 +87,6 @@ fn Bluetooth.step_start(mut x: Bluetooth, mut ops: Vec<BusOp>) {
     x.request_read(mut ops)
 }
 
-/// The panel came up: scan for devices, or ask again who is there.
 fn Bluetooth.open(mut x: Bluetooth) needs { Bus } {
     let ops: Vec<BusOp> = []
     x.step_open(mut ops)
@@ -133,7 +128,6 @@ fn Bluetooth.step_event(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops:
 
 priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
     match id {
-        // The pairing agent's calls arrive under id 0.
         0 => x.on_agent(text),
         BT_READ => {
             let changed = x.on_read_reply(ok, text, mut ops)
@@ -260,7 +254,6 @@ fn Bluetooth.summary(x: Bluetooth) -> str {
     }
 }
 
-/// What went wrong since last asked.
 fn Bluetooth.take_error(mut x: Bluetooth) -> str {
     std.mem.take(mut x.error_msg)
 }
@@ -271,7 +264,6 @@ priv fn Bluetooth.run(mut x: Bluetooth, move ops: Vec<BusOp>) needs { Bus } {
     }
 }
 
-/// The bus would not take the call, so no reply will come.
 priv fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
     match id {
         BT_READ => x.read = BusRead {},
@@ -294,11 +286,9 @@ priv fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
     }
 }
 
-/// The answer to a call about one device.
 priv fn Bluetooth.on_call_reply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) {
     match id {
         BT_PAIR if ok || bt_already_exists(text) => x.advance(.Trusting, mut ops),
-        // Trust only spares questions later, so connect whether or not it worked.
         BT_TRUST => x.advance(.Connecting, mut ops),
         _ => {
             if id == BT_PAIR || id == BT_CONNECT { x.flow = .None }
@@ -340,7 +330,6 @@ priv fn Bluetooth.stop_discovery(mut x: Bluetooth, mut ops: Vec<BusOp>) {
     ops.push(.Call { id: BT_DISCOVER_STOP, fields: bus_fields([BT_SERVICE, a.path, BT_ADAPTER_IFACE, "StopDiscovery", ""]) })
 }
 
-/// Sends one step of joining a device: pairing leads to trusting, then to connecting.
 priv fn Bluetooth.send_step(mut x: Bluetooth, path: str, step: BtStep, mut ops: Vec<BusOp>) {
     x.flow = .Some(BtFlow { path: path.clone(), step })
     match step {
@@ -350,7 +339,6 @@ priv fn Bluetooth.send_step(mut x: Bluetooth, path: str, step: BtStep, mut ops: 
     }
 }
 
-/// Moves the device being joined on. Nothing happens if it was given up meanwhile.
 priv fn Bluetooth.advance(mut x: Bluetooth, step: BtStep, mut ops: Vec<BusOp>) {
     let .Some(f) = x.flow else { return }
     let path = f.path.clone()
@@ -363,7 +351,6 @@ priv fn Bluetooth.on_agent(mut x: Bluetooth, text: str) -> bool {
         x.asked = .None
         return true
     }
-    // Every other call names the device first.
     let .Some(path) = bus_string(text, 0) else { return false }
     let name = x.device_name(path)
     let ask = match member {
@@ -390,7 +377,6 @@ priv fn Bluetooth.on_agent(mut x: Bluetooth, text: str) -> bool {
 
 priv fn Bluetooth.on_owner_changed(mut x: Bluetooth, text: str, mut ops: Vec<BusOp>) -> bool {
     let .Some(owner) = bus_new_owner(text, BT_SERVICE) else { return false }
-    // Everything learnt from the previous owner is void.
     x.adapters.clear()
     x.devices.clear()
     x.flow = .None
@@ -424,7 +410,6 @@ priv fn Bluetooth.on_read_reply(mut x: Bluetooth, ok: bool, text: str, mut ops: 
     true
 }
 
-/// Takes adapters and devices from a GetManagedObjects reply.
 priv fn Bluetooth.read_objects(mut x: Bluetooth, reply: str) fails { std.json.Bad } {
     let adapters: Vec<BtAdapter> = []
     let devices: Vec<BtDevice> = []
@@ -433,7 +418,6 @@ priv fn Bluetooth.read_objects(mut x: Bluetooth, reply: str) fails { std.json.Ba
     while objects.next_field()? is .Some(obj) {
         let path = obj.key_str()?
         let ifaces = obj.value
-        // A device and its battery are two interfaces of one object.
         let device: Option<BtDevice> = .None
         let battery = -1i32
         while ifaces.next_field()? is .Some(ifc) {
@@ -466,7 +450,6 @@ priv fn bt_read_device(path: str, props: std.json.Cursor) -> BtDevice fails { st
     let address = props.str_or("Address", "")?
     let name = props.str_or("Name", "")?
     let alias = props.str_or("Alias", "")?
-    // A device that gives no name gets an alias made of its address, with dashes.
     let named = !name.is_empty() || (!alias.is_empty() && std.text.lower(alias.replace("-", ":")) != std.text.lower(address))
     BtDevice {
         path: path.clone(),
@@ -479,7 +462,6 @@ priv fn bt_read_device(path: str, props: std.json.Cursor) -> BtDevice fails { st
     }
 }
 
-/// The devices under the switch, in row order: connected, then paired, then strangers.
 priv fn Bluetooth.listable(x: Bluetooth) -> Vec<BtDevice> {
     if !x.service_present || x.blocked || !x.is_powered() { return [] }
     let out = [d.clone() for d in x.devices if d.named || d.paired || d.connected]
@@ -496,7 +478,6 @@ priv fn Bluetooth.radio_row(x: Bluetooth) -> Row {
     Row { title, detail, on: a.powered, busy: x.power_busy }
 }
 
-/// The first powered adapter, else the first.
 priv fn Bluetooth.primary_adapter(x: Bluetooth) -> Option<BtAdapter> {
     for a in x.adapters {
         if a.powered { return .Some(a.clone()) }
@@ -519,7 +500,6 @@ priv fn bt_rank(d: BtDevice) -> u8 {
     if d.connected { 0 } else if d.paired { 1 } else { 2 }
 }
 
-/// Strangers go nearest first, your own devices by name.
 priv fn bt_cmp(a: BtDevice, b: BtDevice) -> Ordering {
     if bt_rank(a) != bt_rank(b) { return bt_rank(a).cmp(bt_rank(b)) }
     if bt_rank(a) == 2 && a.rssi != b.rssi { return b.rssi.cmp(a.rssi) }

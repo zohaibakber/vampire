@@ -1,10 +1,3 @@
-// Test-only probe for tests/xdnd.sh: an X11 client that speaks XDND 5 as toolkits do.
-//   xdnd_probe source MODE TYPE DATA   drags DATA from its window
-//   xdnd_probe target MODE TYPE        takes drops
-//   xdnd_probe clip MODE DATA          owns the clipboard
-//   xdnd_probe take SELECTION TYPE HOW converts a selection, as anyone may
-//   xdnd_probe poke                    maps and unmaps Vampire's cover
-// DATA "*N" stands for N bytes of 'x'. The modes are told apart where they differ.
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -69,14 +62,12 @@ static xcb_window_t window(int x, int y, int w, int h, uint32_t colour, int over
     return id;
 }
 
-// ---- source ----
-
 static struct {
     bool pressed, dragging, waiting, moved, released, accepted, dropped;
     int x0, y0, x, y;
     uint32_t state, time, action;
-    xcb_window_t target, send; // under the pointer, and where its messages go
-    xcb_window_t late;         // left, but not yet told so
+    xcb_window_t target, send;
+    xcb_window_t late;
     xcb_selection_request_event_t held;
     bool holding;
     size_t piece;
@@ -86,7 +77,6 @@ static struct {
     uint32_t property;
 } s;
 
-// The topmost window at a point of the root, the drag's own picture aside, if it takes drops.
 static xcb_window_t under(int x, int y, xcb_window_t *send) {
     xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, root), NULL);
     assert(tree);
@@ -141,7 +131,6 @@ static void let_go(void) {
 static void retarget(void) {
     xcb_window_t send = 0, target = under(s.x, s.y, &send);
     if (s.late && target == s.late) {
-        // The news goes out, Vampire has a moment to act on it, and only then is it looked again.
         tell(send, target, leave, win, 0, 0, 0, 0);
         s.late = 0;
         round_trip();
@@ -149,7 +138,6 @@ static void retarget(void) {
         target = under(s.x, s.y, &send);
     }
     if (target != s.target) {
-        // "tardy" is slow to say it left: the news arrives when the pointer is already back.
         if (s.target && !target && in("tardy"))
             s.late = s.target;
         else if (s.target)
@@ -236,7 +224,6 @@ static void requested(const xcb_selection_request_event_t *q) {
     } else if (!wanted) {
         answer(q, false);
     } else if (in("laggard") && !s.holding && q->target == type) {
-        // Kept until something else is asked for, then answered just ahead of that.
         s.held = *q;
         s.holding = true;
         puts("holding");
@@ -313,8 +300,6 @@ static void source_event(xcb_generic_event_t *e, int kind) {
     }
 }
 
-// ---- target ----
-
 static struct {
     xcb_window_t source;
     uint32_t action;
@@ -339,7 +324,6 @@ static void finish(void) {
     }
 }
 static void take(void) {
-    // "stall" reads the start of its first large drop and no more, until it is cut short.
     if (in("stall") && t.stalling) {
         xcb_get_property_reply_t *r = xcb_get_property_reply(
             c, xcb_get_property(c, 0, win, property_atom, XCB_ATOM_ANY, 0, 1), NULL);
@@ -405,7 +389,6 @@ static void target_event(xcb_generic_event_t *e, int kind) {
             if (in("silent")) return;
             bool ok = !in("refuse");
             if (in("lazy")) pause_ms(300);
-            // Addressed to the window the drag is over, even when a proxy does the talking.
             tell(d[0], d[0], status, win, ok | 2, 0, 0, ok && !in("vague") ? d[4] : 0);
         } else if (m->type == leave) {
             puts("leave");
@@ -428,9 +411,6 @@ static void target_event(xcb_generic_event_t *e, int kind) {
     }
 }
 
-// ---- anyone ----
-
-// HOW is "root", to name the root window as requestor, "own", or "slow", reading pieces slowly.
 static int convert(const char *how) {
     for (int i = 0; i < 500; i++) {
         xcb_get_selection_owner_reply_t *r =
@@ -496,8 +476,6 @@ static int poke(void) {
     }
     free(tree);
     assert(shown && hidden);
-    // Drawing has Xwayland write to its Wayland socket and tells the window manager nothing, so that the
-    // server finds that socket ready before the one with the news of the cover.
     xcb_gcontext_t gc = xcb_generate_id(c);
     xcb_create_gc(c, gc, shown, XCB_GC_FOREGROUND, (uint32_t[]){0x808080});
     xcb_poly_fill_rectangle(c, shown, gc, 1, &(xcb_rectangle_t){0, 0, 8, 8});
@@ -578,7 +556,6 @@ int main(int argc, char **argv) {
             set(proxy, xdnd_proxy, XCB_ATOM_WINDOW, 1, &proxy);
             set(proxy, aware, XCB_ATOM_ATOM, 1, &version);
             set(win, xdnd_proxy, XCB_ATOM_WINDOW, 1, &proxy);
-            // Messages for the proxy are read on this connection too.
         } else
             set(win, aware, XCB_ATOM_ATOM, 1, &version);
     }
@@ -591,7 +568,6 @@ int main(int argc, char **argv) {
         if (kind == XCB_CONFIGURE_NOTIFY && ((xcb_configure_notify_event_t *)e)->window == win) {
             xcb_configure_notify_event_t *q = (void *)e;
             printf("tile %d %d %d %d\n", q->x, q->y, q->width, q->height);
-            // "popup" drags from a menu that hangs inside its window, on the right half of the desktop.
             if (in("popup") && !menu) {
                 menu = window(600, 300, 150, 150, 0xc0c000, 1);
                 uint32_t kind = atom("_NET_WM_WINDOW_TYPE_POPUP_MENU");

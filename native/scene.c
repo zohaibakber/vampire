@@ -5,20 +5,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-// ---- Areas ----
-
 static int64_t size(SDL_Rect r) { return (int64_t)r.w * r.h; }
 
 void area_add(Area *a, SDL_Rect r) {
     if (r.w <= 0 || r.h <= 0) return;
-    for (int i = 0; i < a->count;) { // overlapping ones become one
+    for (int i = 0; i < a->count;) {
         if (!SDL_HasRectIntersection(&a->rects[i], &r)) { i++; continue; }
         SDL_GetRectUnion(&a->rects[i], &r, &r);
         a->rects[i] = a->rects[--a->count];
         i = 0;
     }
     if (a->count < AREA_RECTS) { a->rects[a->count++] = r; return; }
-    // Full: grow the one that grows least.
     int best = 0;
     int64_t least = INT64_MAX;
     for (int i = 0; i < a->count; i++) {
@@ -33,15 +30,13 @@ void area_add(Area *a, SDL_Rect r) {
     area_add(a, r);
 }
 
-// ---- Texts, kept from frame to frame ----
-
 typedef struct Word {
     struct Word *next;
     uint64_t hash;
     TTF_Font *font;
     TTF_Text *text;
     int w, h;
-    uint64_t used; // milliseconds
+    uint64_t used;
 } Word;
 
 #define WORDS 512
@@ -98,13 +93,11 @@ static Word *word(TTF_TextEngine *engine, TTF_Font *font, const char *text, size
     return *head = w;
 }
 
-// ---- The list ----
-
 typedef struct {
     enum { FILL, TEXT, IMAGE } kind;
-    uint64_t key, version; // equal keys draw the same, but for an image's version
-    SDL_Rect box;          // all it can touch
-    SDL_Rect solid;        // what it covers completely
+    uint64_t key, version;
+    SDL_Rect box;
+    SDL_Rect solid;
     uint32_t color;
     Word *word;
     int x, y;
@@ -178,7 +171,7 @@ void scene_text(TTF_TextEngine *engine, TTF_Font *font, const char *text, size_t
         sweep();
         return;
     }
-    int over = w->h / 2; // accents and slanted letters reach beyond their size
+    int over = w->h / 2;
     Op *op = add(TEXT, (SDL_Rect){x - over, y - over, w->w + 2 * over, w->h + 2 * over});
     if (!op) return;
     op->word = w;
@@ -188,7 +181,6 @@ void scene_text(TTF_TextEngine *engine, TTF_Font *font, const char *text, size_t
     op->key = mix(mix(mix(TEXT + 1, &w->hash, sizeof w->hash), (int[]){x, y}, 2 * sizeof(int)), &rgb, sizeof rgb);
 }
 
-// The whole pixels a rectangle touches, or only those it covers.
 static SDL_Rect whole(SDL_FRect r, bool covered) {
     float left = covered ? ceilf(r.x) : floorf(r.x), top = covered ? ceilf(r.y) : floorf(r.y);
     float right = covered ? floorf(r.x + r.w) : ceilf(r.x + r.w), bottom = covered ? floorf(r.y + r.h) : ceilf(r.y + r.h);
@@ -235,16 +227,12 @@ void scene_forget(int slot) {
     for (int i = 0; i < SCREENS; i++) if (slot < 0 || slot == i) scene.lost[i] = true;
 }
 
-// ---- What changed ----
-
-// Two things that match are the same but for an image's content.
 static void compare(const Op *was, const Op *is, Area *to) {
     if (is->version == was->version) return;
     SDL_FRect c = is->image.changed, from = is->image.from, on = is->image.to;
     if (is->image.since != was->version) { area_add(to, is->box); return; }
     if (c.w <= 0 || c.h <= 0) return;
     float x = on.w / from.w, y = on.h / from.h;
-    // Scaling blends neighbouring pixels.
     int more = x == 1 && y == 1 ? 0 : (int)ceilf(SDL_max(SDL_max(x, y), 1)) + 1;
     SDL_Rect r = whole((SDL_FRect){on.x + (c.x - from.x) * x, on.y + (c.y - from.y) * y, c.w * x, c.h * y}, false);
     r = (SDL_Rect){r.x - more, r.y - more, r.w + 2 * more, r.h + 2 * more};
@@ -259,9 +247,7 @@ static Area difference(const List *was, const List *is) {
     int n = was->count, m = is->count;
     while (n && m && a->key == b->key) { compare(a++, b++, &out); n--; m--; }
     while (n && m && a[n - 1].key == b[m - 1].key) { n--; m--; compare(&a[n], &b[m], &out); }
-    // Between those, the longest run of things that are in both in the same order has not changed
-    // either: everything else is gone, new or somewhere else in the stack.
-    static uint16_t *best; // [i][j]: how many the rest of both lists have in common
+    static uint16_t *best;
     if (n && m && (int64_t)(n + 1) * (m + 1) <= TABLE && (best || (best = malloc(TABLE * sizeof *best)))) {
         int row = m + 1;
         for (int i = n; i >= 0; i--)
@@ -284,7 +270,6 @@ static Area difference(const List *was, const List *is) {
 
 static void redraw(SDL_Rect part) {
     const List *l = &scene.now;
-    // Nothing under the topmost thing that covers it all can be seen.
     int first = l->count;
     while (first > 0) {
         SDL_Rect in;
@@ -308,7 +293,6 @@ static void redraw(SDL_Rect part) {
     }
 }
 
-// For tests: a frame drawn in part must look like one drawn whole.
 static void verify(void) {
     static uint64_t frames;
     SDL_Surface *part = SDL_RenderReadPixels(scene.renderer, NULL);
@@ -376,13 +360,11 @@ const Area *scene_end(void) {
     return &scene.drawn;
 }
 
-// ---- For Blood, whose pictures never change ----
-
 void scene_picture(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_FRect *from, const SDL_FRect *to) {
     scene_image(renderer, &(Image){.texture = texture, .from = *from, .to = *to, .id = (uintptr_t)texture | 1ull << 63});
 }
 
 void scene_free_texture(SDL_Texture *texture) {
     SDL_DestroyTexture(texture);
-    scene_forget(-1); // the next one may have the same address
+    scene_forget(-1);
 }

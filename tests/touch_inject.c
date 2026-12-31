@@ -1,5 +1,3 @@
-// Test-only LD_PRELOAD helper that injects SDL finger and session pointer events and simulates a direct touch device.
-// Activated only when VAMPIRE_TOUCH_FIFO is set in the environment.
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
@@ -66,7 +64,6 @@ static void push_finger(SDL_EventType type, uint64_t fid, float x, float y) {
     real_push_event(&e);
 }
 
-// As session.c reports a pointer: a place on the desktop that all displays share, and buttons.
 #define SESSION_ID 0x76616d70u
 static void push_pointer(SDL_EventType type, float x, float y) {
     resolve();
@@ -115,7 +112,6 @@ static void handle_line(const char *line) {
     }
 }
 
-// Raw read() avoids holding a glibc FILE* lock across exit().
 static void *reader(void *arg) {
     const char *path = arg;
     char buf[1024];

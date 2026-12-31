@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# End-to-end test for the Displays page in Vampire Settings on a private Xvfb and private HOME.
-# Exercises `vampire ctl displays`, drag and keyboard reordering, resolution/rate selection,
-# on/off with last-display guard, hotplug while open, Escape revert and 15-second auto-revert.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 bin=${VAMPIRE_BIN:-$root/vampire}
@@ -33,7 +30,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 unset XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_PICTURES_DIR
 export XDG_RUNTIME_DIR=$tmp
@@ -83,7 +79,6 @@ pids+=("$srv_pid")
 await 'vampire --serve socket' grep -q "WAYLAND_DISPLAY=vampire-$srv_pid" "$tmp/server.log"
 export VAMPIRE_SOCKET=$tmp/vampire-$srv_pid.sock
 
-# Verify `vampire ctl displays` reports names, physical sizes, positions, modes and primary.
 initial=$("$bin" ctl displays)
 grep -q $'^display\teDP-1\ton\tprimary\t0,0\t1280x800@60000\t290x180\teDP-1$' <<<"$initial"
 grep -q $'^display\tHDMI-A-1\ton\t-\t1280,0\t1920x1080@143999\t520x290\tHDMI-A-1$' <<<"$initial"
@@ -200,74 +195,61 @@ def press_key(ks, shift=False):
     x.XSync(d, 0)
     time.sleep(0.2)
 
-# Wait for Settings to load initial displays from `vampire ctl displays`.
 def read_pixel(px, py):
     img = x.XGetImage(d, set_win, px, py, 1, 1, 0xFFFFFFFF, 2)
     pix = x.XGetPixel(c_void_p(img), 0, 0) & 0xFFFFFF
     x.XDestroyImage(c_void_p(img))
     return pix
 
-# Selected eDP-1 tile has 3px accent top bar (#ff617b) around x=410, y=68.
 until('initial displays painted', lambda: read_pixel(410, 68) == 0xFF617B)
 
-# 1. Drag HDMI-A-1 (right tile, ~x=640, y=150) left of eDP-1 (~x=350, y=150).
 drag(640, 150, 350, 150)
 until('HDMI-A-1 primary in toml', lambda: '[display.HDMI-A-1]' in cfg_text() and 'order = 1' in cfg_text())
 until('HDMI-A-1 primary live in compositor', lambda: 'display\tHDMI-A-1\ton\tprimary\t0,0\t' in ctl_displays() and 'display\teDP-1\ton\t-\t1920,0\t' in ctl_displays())
 print('PASS: dragging reorders displays and makes the leftmost primary live.')
 
-# Wait for Settings to poll the new arrangement so HDMI-A-1 is on the left.
 time.sleep(0.6)
 
-# 2. Keyboard reorder: click HDMI-A-1 tile (now on the left, ~x=440, y=150) to focus it, then Shift+Right.
 click(440, 150)
-press_key(0xFF53, shift=True)  # Shift + Right
+press_key(0xFF53, shift=True)
 until('eDP-1 primary again live', lambda: 'display\teDP-1\ton\tprimary\t0,0\t' in ctl_displays() and 'display\tHDMI-A-1\ton\t-\t1280,0\t' in ctl_displays())
 print('PASS: keyboard reordering moves displays live.')
 
 time.sleep(0.6)
 
-# 3. Select HDMI-A-1 (now on the right, ~x=640, y=150), change refresh rate to 60 Hz, click Keep settings.
 click(640, 150)
-# Refresh rate dropdown (no Turned off strip, so y is 44px higher: around y=482, x=720).
 click(720, 482)
-press_key(0xFF54)  # Down to 60 Hz
-press_key(0xFF0D)  # Return
+press_key(0xFF54)
+press_key(0xFF0D)
 until('mode 1920x1080@60 written', lambda: 'mode = "1920x1080@60"' in cfg_text())
 until('compositor applied 60 Hz', lambda: 'display\tHDMI-A-1\ton\t-\t1280,0\t1920x1080@60000\t' in ctl_displays())
-# Dialog "Keep these settings?": Keep settings button is at x=440..576, y=280..314 (center ~490, 295).
-# Tab moves focus from Revert (default) to Keep settings, Return accepts it!
-press_key(0xFF09)  # Tab
-press_key(0xFF0D)  # Return
+press_key(0xFF09)
+press_key(0xFF0D)
 time.sleep(0.3)
 assert 'mode = "1920x1080@60"' in cfg_text()
 print('PASS: refresh rate change applies live and Keep settings confirms it.')
 
 time.sleep(0.6)
 
-# 4. Change resolution of HDMI-A-1 to 1280x720, then press Escape to revert immediately.
-click(380, 482)  # Resolution dropdown
-press_key(0xFF54)  # Down to 1280x720
-press_key(0xFF0D)  # Return
+click(380, 482)
+press_key(0xFF54)
+press_key(0xFF0D)
 until('mode 1280x720@60 written', lambda: 'mode = "1280x720@60"' in cfg_text())
 until('compositor applied 1280x720', lambda: '1280x720@60000' in ctl_displays().splitlines()[2])
-press_key(0xFF1B)  # Escape -> immediate revert
+press_key(0xFF1B)
 until('mode reverted to 1920x1080@60', lambda: 'mode = "1920x1080@60"' in cfg_text())
 until('compositor reverted to 1920x1080@60', lambda: '1920x1080@60000' in ctl_displays().splitlines()[2])
 print('PASS: Escape reverts a mode change immediately.')
 
 time.sleep(0.6)
 
-# 5. Turn HDMI-A-1 off, keep it off, verify last active display (eDP-1) cannot be turned off, then turn HDMI-A-1 back on.
-# After Escape revert, the 38px status banner ("Reverted display settings.") is shown, so Enabled toggle is at y=433.
 click(861, 433)
 until('HDMI-A-1 off in toml', lambda: 'off = true' in cfg_text())
 until('HDMI-A-1 off live', lambda: 'display\tHDMI-A-1\toff\t' in ctl_displays())
-press_key(0xFF09)  # Tab to Keep settings
-press_key(0xFF0D)  # Keep (clears status banner)
+press_key(0xFF09)
+press_key(0xFF0D)
 time.sleep(0.6)
 
-# Select eDP-1 (now centered single tile around x=570, y=150) and click its disabled Enabled toggle (y=439 with Turned off strip, no banner).
 click(570, 150)
 time.sleep(0.2)
 before_guard = cfg_text()
@@ -277,14 +259,12 @@ assert cfg_text() == before_guard, f"last active display was turned off!\n{cfg_t
 assert 'display\teDP-1\ton\tprimary\t' in ctl_displays()
 print('PASS: the last active display cannot be turned off.')
 
-# Turn HDMI-A-1 back on by clicking its chip in the "Turned off" strip (~x=380, y=310) and flipping Enabled toggle (y=439).
 click(380, 310)
 time.sleep(0.2)
 click(861, 439)
 until('HDMI-A-1 back on live', lambda: 'display\tHDMI-A-1\ton\t' in ctl_displays())
 print('PASS: a turned-off display can be selected and turned back on.')
 
-# 6. Hotplug a third display (DP-1) and unplug it while Settings is open.
 with open(displays_file + '.new', 'w') as f:
     f.write('\n'.join([
         'eDP-1 1280x800@60 290x180',
@@ -312,23 +292,20 @@ time.sleep(0.7)
 os.kill(app_pid, 0)
 print('PASS: Settings follows displays being plugged and unplugged while open.')
 
-# 7. Real 15-second auto-revert without an answer: change HDMI-A-1 resolution to 1280x720 and wait.
-click(640, 150)  # HDMI-A-1
+click(640, 150)
 time.sleep(0.2)
-click(380, 484)  # Resolution dropdown (no banner, no off strip)
-press_key(0xFF54)  # Down to 1280x720
-press_key(0xFF0D)  # Return
+click(380, 484)
+press_key(0xFF54)
+press_key(0xFF0D)
 t0 = time.monotonic()
 until('1280x720 written before timeout', lambda: 'mode = "1280x720@60"' in cfg_text())
 until('1280x720 applied live', lambda: '1280x720@60000' in ctl_displays().splitlines()[2])
-# Do not touch mouse or keyboard; wait for automatic revert after 15 seconds.
 until('automatic revert after 15s', lambda: 'mode = "1920x1080@60"' in cfg_text(), seconds=19.0)
 elapsed = time.monotonic() - t0
 assert elapsed >= 14.0, f"reverted too early: {elapsed:.1f}s"
 until('compositor restored 1920x1080@60 after timeout', lambda: '1920x1080@60000' in ctl_displays().splitlines()[2])
 print(f'PASS: unanswered mode change reverted automatically after {elapsed:.1f}s.')
 
-# 8. Comments and unrelated keys survived every display edit.
 final = cfg_text()
 assert '# Hand-written settings' in final, final
 assert 'wallpaper = "none" # keep this comment' in final, final

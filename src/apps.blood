@@ -7,7 +7,6 @@ struct App {
     terminal: bool
 }
 
-/// Undo the desktop-file string escapes. Unknown pairs stay whole: they are shell quoting.
 priv fn unescape(value: str) -> str {
     let out = std.bytes.Bytes.new()
     let bytes: [u8] = value
@@ -36,7 +35,6 @@ priv fn unescape(value: str) -> str {
     out.to_str() ?? ""
 }
 
-/// We never pass files or URLs, so every field code expands to nothing.
 priv fn strip_codes(exec: str) -> str {
     let out = std.bytes.Bytes.new()
     let bytes: [u8] = exec
@@ -83,7 +81,6 @@ fn parse_app(text: str) -> Option<App> {
     .Some(app)
 }
 
-/// Where desktop files are, strongest first.
 fn app_folders() -> Vec<str> needs { std.sys.Env } {
     let home = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/share"
     let system = std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
@@ -94,7 +91,6 @@ fn app_folders() -> Vec<str> needs { std.sys.Env } {
     folders
 }
 
-/// The launcher's list, read when first needed and again after something was installed or removed.
 fn Desktop.find_apps(mut d: Desktop) needs { std.sys.Fs, std.sys.Env } {
     let folders = app_folders()
     let stamp = config_stamp(folders)
@@ -110,7 +106,6 @@ fn discover(folders: Vec<str>) -> Vec<App> needs { std.sys.Fs } {
     for folder in folders {
         let entries = std.sys.Fs.list(folder) ?? Vec.new()
         for entry in entries {
-            // Claim the name before parsing: a hidden entry still masks later directories.
             if !entry.name.ends_with(".desktop") || !seen.insert(entry.name.clone()) { continue }
             let text = std.sys.Fs.read_text(std.path.join(folder, entry.name)) ?? ""
             if parse_app(text) is .Some(app) { apps.push(app.clone()) }

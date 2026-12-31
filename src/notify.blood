@@ -15,7 +15,6 @@ const CLOSED_DISMISSED: u32 = 2
 const CLOSED_CLIENT: u32 = 3
 const CLOSED_UNDEFINED: u32 = 4
 
-/// Thin C adapter over sd-bus on the session bus. See native/notify.c.
 extern service Notify {
     fn start(events: EventLoop) -> bool = "notify_start"
     fn stop() = "notify_stop"
@@ -57,15 +56,12 @@ struct Notice {
     id: u32
     app: str = ""
     summary: str = ""
-    /// Markup stripped, entities decoded, single-line for zero-alloc painting.
     body: str = ""
     actions: Vec<NoticeAction> = []
     urgency: u8 = URGENCY_NORMAL
     transient: bool = false
-    /// Monotonic ms when this popup expires, or 0 for never.
     expires_at: u64 = 0
     read: bool = false
-    /// False for Vampire's own messages (no D-Bus signals emitted).
     remote: bool = true
 }
 
@@ -86,9 +82,7 @@ enum ClickOutcome {
 
 struct Notices {
     size: i32 = 14
-    /// Active popups, newest first, at most MAX_POPUPS.
     popups: Vec<Notice> = []
-    /// History, newest first, at most MAX_HISTORY.
     history: Vec<Notice> = []
     players: Vec<Player> = []
     player_seq: u64 = 0
@@ -99,8 +93,6 @@ struct Notices {
     hidden: bool = false
 }
 
-/// Strip simple markup tags and decode the basic XML entities in a single pass.
-/// Preserves literal '<' when not starting a tag (e.g. "1 < 2").
 fn clean_body(raw: str) -> str {
     let out = ""
     let n = raw.len()
@@ -161,7 +153,6 @@ fn clean_body(raw: str) -> str {
     out.trim()
 }
 
-/// The basic XML entity at byte `at`: its length and the character it stands for.
 priv fn entity_at(s: str, at: u64) -> Option<(u64, str)> {
     for e in [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&quot;", "\""), ("&apos;", "'")] {
         if std.text.matches_at(s, at, e.0) { return .Some((e.0.len(), e.1.clone())) }
@@ -180,7 +171,6 @@ priv fn expiry_for(urgency: u8, timeout_ms: i32, now: u64) -> u64 {
     now + wait
 }
 
-/// Insert or replace a notice. Returns an evicted remote popup id, if any.
 fn Notices.receive(mut n: Notices, move note: Notice, timeout_ms: i32, now: u64) -> Option<u32> {
     note.expires_at = expiry_for(note.urgency, timeout_ms, now)
     let id = note.id
@@ -233,7 +223,6 @@ fn Notices.expire(mut n: Notices, now: u64) -> (bool, Vec<u32>) {
     (changed, closed)
 }
 
-/// Milliseconds until the next popup expires, or -1 if none have a deadline.
 fn Notices.wait(n: Notices, now: u64) -> i32 {
     let soonest = 0u64
     for p in n.popups {
@@ -275,7 +264,6 @@ fn Notices.clear(mut n: Notices) {
     n.unread = 0
 }
 
-/// The panel's first two rows are switches, the rest is history to read.
 fn Notices.choose(mut n: Notices, row: u64) {
     if row == 0 { n.toggle_quiet() }
     if row == 1 { n.clear() }
@@ -336,7 +324,6 @@ fn Notices.mpris_status(mut n: Notices, owner: str, status: str) {
     }
 }
 
-/// The player that is currently Playing (most recent if several), else the most recently seen.
 fn Notices.pick_player(n: Notices) -> Option<str> {
     let best_playing: Option<u64> = .None
     let best_any: Option<u64> = .None
@@ -391,7 +378,6 @@ fn Notices.action_rect(n: Notices, card: Rect, count: u64, i: u64) -> Rect {
     Rect { x: card.x + n.px(14) + i.to_i32() * (bw + gap), y: card.y + n.px(66), w: bw, h: n.px(28) }
 }
 
-/// Pure hit test and state update for popup clicks. Caller emits the D-Bus signal.
 fn Notices.hit_click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> ClickOutcome {
     if n.hidden || (code != 272 && code != 273) { return .Miss }
     for i in 0..n.popups.len() {
@@ -438,7 +424,6 @@ fn Notices.media(n: Notices, cmd: Media) needs { Notify } {
     Notify.mpris(dest, cmd.method())
 }
 
-/// Drain incoming session-bus events and expire due popups. True when visible state changed.
 fn Notices.turn(mut n: Notices, now: u64) -> bool needs { Notify } {
     let changed = false
     let had_unread = n.unread > 0
@@ -507,7 +492,6 @@ fn Notices.click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> bool 
     }
 }
 
-/// Draw at most MAX_POPUPS cards at the top right below the bar. Draws nothing when hidden.
 fn Notices.paint(n: Notices, c: Canvas, area: Rect) needs { Host } {
     if n.hidden || n.popups.is_empty() { return }
     let t = c.t

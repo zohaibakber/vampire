@@ -7,7 +7,6 @@ priv fn bt_fixture_main() -> str {
 const DEV_MOUSE: str = "/org/bluez/hci0/dev_02_00_00_00_00_03"
 const HCI: str = "/org/bluez/hci0"
 
-/// Answers the newest call of `method` on `path`, whatever id it went out under.
 priv fn bt_answer(mut b: Bluetooth, mut ops: Vec<BusOp>, path: str, method: str, ok: bool, text: str) -> bool {
     let id = bus_call_id(ops, path, method)
     b.step_event(id, ok, text, mut ops)
@@ -17,7 +16,6 @@ priv fn bt_read(mut b: Bluetooth, mut ops: Vec<BusOp>, objects: str) -> bool {
     bt_answer(mut b, mut ops, BT_ROOT_PATH, "GetManagedObjects", true, objects)
 }
 
-/// A started service that has read the main fixture.
 priv fn bt_loaded(mut ops: Vec<BusOp>) -> Bluetooth {
     let b = Bluetooth {}
     b.step_start(mut ops)
@@ -25,7 +23,6 @@ priv fn bt_loaded(mut ops: Vec<BusOp>) -> Bluetooth {
     b
 }
 
-/// BlueZ asks the pairing agent something. Its calls come under id 0.
 priv fn bt_asks(mut b: Bluetooth, mut ops: Vec<BusOp>, member: str, body: str) -> bool {
     b.step_event(0, true, bus_message(BT_AGENT_PATH, member, body), mut ops)
 }
@@ -58,8 +55,6 @@ test "bluetooth hides unnamed unpaired devices, populates battery, sorts rows" {
     let b = bt_loaded(mut ops)
     assert b.summary() == "AudioBuds"
     let rows = b.rows()
-    // Switch, AudioBuds (connected, 85%), the unnamed paired device, KeysMini (paired),
-    // DeskMouse (stranger). The unnamed stranger is hidden.
     assert rows.len() == 5
     assert rows[0].title == "Bluetooth" && rows[0].on
     assert rows[1].title == "AudioBuds" && rows[1].on && rows[1].level == 85
@@ -73,26 +68,21 @@ test "bluetooth pair then trust then connect flow and forget" {
     let b = bt_loaded(mut ops)
     ops.clear()
 
-    // Choose the unpaired DeskMouse.
     b.step_choose(4, mut ops)
     assert bus_ops_text(ops).contains("org.bluez|$DEV_MOUSE|org.bluez.Device1|Pair|")
     assert b.rows()[4].busy && b.rows()[4].detail == "Pairing…"
 
-    // Pair succeeds -> set Trusted.
     assert bt_answer(mut b, mut ops, DEV_MOUSE, "Pair", true, bus_reply(""))
     assert bus_ops_text(ops).contains("$DEV_MOUSE|org.freedesktop.DBus.Properties|Set|ssv|org.bluez.Device1|Trusted|b|true")
 
-    // Trust succeeds -> Connect.
     assert bt_answer(mut b, mut ops, DEV_MOUSE, "Set", true, bus_reply(""))
     assert bus_ops_text(ops).contains("$DEV_MOUSE|org.bluez.Device1|Connect|")
     assert b.rows()[4].detail == "Connecting…"
 
-    // Connect completes.
     assert bt_answer(mut b, mut ops, DEV_MOUSE, "Connect", true, bus_reply(""))
     assert b.take_error() == ""
     assert !b.rows()[4].busy
 
-    // Forget KeysMini.
     ops.clear()
     b.step_forget(3, mut ops)
     assert bus_ops_text(ops).contains("$HCI|org.bluez.Adapter1|RemoveDevice|o|$HCI/dev_02_00_00_00_00_02")
@@ -102,7 +92,6 @@ test "bluetooth agent prompts for confirmation, passkey, pin and handles reject/
     let ops: Vec<BusOp> = []
     let b = bt_loaded(mut ops)
 
-    // RequestConfirmation formats a 6-digit passkey.
     assert bt_asks(mut b, mut ops, "RequestConfirmation", "\"$DEV_MOUSE\",4231")
     assert b.prompt() is .Some(p) && !p.entry && p.detail.contains("004231") && p.title.contains("DeskMouse")
     ops.clear()
@@ -110,21 +99,18 @@ test "bluetooth agent prompts for confirmation, passkey, pin and handles reject/
     assert b.prompt() == .None
     assert bus_ops_text(ops).contains("ANSWER:true:")
 
-    // RequestPinCode rejects.
     assert bt_asks(mut b, mut ops, "RequestPinCode", "\"$DEV_MOUSE\"")
     assert b.prompt() is .Some(pin) && pin.entry && pin.secret
     ops.clear()
     b.step_respond(false, "", mut ops)
     assert bus_ops_text(ops).contains("ANSWER:false:")
 
-    // A code to show wants no answer.
     assert bt_asks(mut b, mut ops, "DisplayPasskey", "\"$DEV_MOUSE\",7,0")
     assert b.prompt() is .Some(shown) && shown.detail == "000007"
     ops.clear()
     b.step_respond(true, "", mut ops)
     assert b.prompt() == .None && ops.is_empty()
 
-    // Cancel clears a pending prompt.
     assert bt_asks(mut b, mut ops, "RequestPasskey", "\"$DEV_MOUSE\"")
     assert b.prompt() is .Some(_)
     assert bt_asks(mut b, mut ops, "Cancel", "")
@@ -135,7 +121,6 @@ test "bluetooth open/close starts and stops discovery and handles service restar
     let b = Bluetooth {}
     let ops: Vec<BusOp> = []
     b.step_start(mut ops)
-    // Registers the agent first, then asks to be the default.
     assert bus_ops_text(ops).contains("org.bluez|/org/bluez|org.bluez.AgentManager1|RegisterAgent|os|/org/vampire/agent|KeyboardDisplay")
     let _ = bt_answer(mut b, mut ops, BT_MGR_PATH, "RegisterAgent", true, bus_reply(""))
     assert bus_ops_text(ops).contains("org.bluez|/org/bluez|org.bluez.AgentManager1|RequestDefaultAgent|o|/org/vampire/agent")
@@ -147,7 +132,6 @@ test "bluetooth open/close starts and stops discovery and handles service restar
     b.step_close(mut ops)
     assert bus_count(ops, "StopDiscovery") == 1
 
-    // Service restart re-registers the agent and reads again.
     ops.clear()
     let body = "\"org.bluez\",\":1.2\",\":1.7\""
     assert b.step_event(BT_SIG_OWNER, true, bus_message("/org/freedesktop/DBus", "NameOwnerChanged", body), mut ops)

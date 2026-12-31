@@ -1,7 +1,5 @@
 namespace vampire
 
-// Comment-preserving TOML edits backed by `toml.parse` readback verification.
-
 @derive(Eq, Show) struct TomlKey { section: str, key: str }
 @derive(Eq, Show) enum TomlChange { Set { at: TomlKey, value: str }, Remove { at: TomlKey } }
 @derive(Eq, Show) struct ParseIssue { path: str, line: u64, col: u64, msg: str }
@@ -266,7 +264,6 @@ priv fn unchanged_preserved(before: toml.Value, after: toml.Value, changes: Vec<
     true
 }
 
-/// Applies edits and refuses unless `toml.parse` confirms every target and every untouched key.
 fn apply_changes(text: str, changes: Vec<TomlChange>) -> Option<str> {
     let before = try { toml.parse(text)? } catch { toml.Error { .. } => return .None }
     let cur = text.clone()
@@ -322,7 +319,6 @@ fn read_user_config(path: str) -> (str, str, Option<ParseIssue>) needs { std.sys
     }
 }
 
-/// True when the key holds a list or table with comments inside, which a new value would lose.
 priv fn holds_comment(text: str, at: TomlKey) -> bool {
     let bytes: [u8] = text
     let hit = scan_key(text, at)
@@ -335,7 +331,6 @@ priv fn holds_comment(text: str, at: TomlKey) -> bool {
     false
 }
 
-/// Why these changes must not be made, or "". `known` is what the person saw, `now` what the file says.
 priv fn objection(known: str, now: str, changes: Vec<TomlChange>) -> str {
     let (.Ok { value: seen }, .Ok { value: found }) = (try toml.parse(known), try toml.parse(now)) else { return "" }
     for ch in changes {

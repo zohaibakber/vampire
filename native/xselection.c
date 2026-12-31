@@ -1,24 +1,20 @@
-// The clipboard and what an X drag carries. Each selection has one bounded transfer in each
-// direction. INCR advances on property deletion.
 #include "clipboard.h"
 enum { CHUNK = 65536, MAX_BYTES = 8 * 1024 * 1024 };
 typedef struct {
-    uint32_t selection, window; // the window Vampire owns it with, and reads it into
-    // Out to an X client, from whoever writes into the pipe.
+    uint32_t selection, window;
     xcb_selection_request_event_t request;
     struct wl_event_source *reader, *out_timeout;
     int pipe;
     uint8_t *out;
     size_t size, sent, out_room;
-    bool latin1; // the reader asked for STRING, and the pipe carries UTF-8
-    // In from an X client.
+    bool latin1;
     struct wl_event_source *in_timeout;
     unsigned reply;
     uint32_t target;
     bool receiving, incremental;
     uint8_t *in;
     size_t used, in_room;
-    void (*arrived)(void *data, size_t size); // takes data, which is NULL if none came
+    void (*arrived)(void *data, size_t size);
 } Selection;
 static Selection copied = {.pipe = -1}, carried = {.pipe = -1};
 static int xfixes_event;
@@ -27,11 +23,9 @@ static bool clipboard_ours;
 static void drag_owner(uint32_t owner);
 static void drag_requested(xcb_selection_request_event_t *q);
 
-// The timers are gone by the time the last of this is torn down.
 static void arm(struct wl_event_source *timeout, int ms) {
     if (timeout) wl_event_source_timer_update(timeout, ms);
 }
-// Each piece that moves gets this long for the next.
 static void progress(struct wl_event_source *timeout) { arm(timeout, 10000); }
 static void finish_out(Selection *s) {
     remove_watch(&s->reader);
@@ -68,7 +62,6 @@ static void answer(xcb_selection_request_event_t *q, bool ok) {
     memcpy(buf, &n, sizeof n);
     xcb_send_event(conn, 0, q->requestor, 0, buf);
 }
-// The reader of a transfer in pieces takes an empty one for its end.
 static void give_up_out(Selection *s) {
     xcb_selection_request_event_t *q = &s->request;
     if (s->pipe >= 0)
@@ -104,7 +97,6 @@ static void convert(Selection *s, uint32_t target, uint32_t time) {
     xcb_convert_selection(conn, s->window, s->selection, target, A(VAMPIRE_SELECTION), time);
     progress(s->in_timeout);
 }
-// Takes over data, which SDL allocated. NULL if there is no room for it.
 static void *from_latin1(const uint8_t *data, size_t *size) {
     uint8_t *out = data ? SDL_malloc(*size * 2 + 1) : NULL;
     size_t n = 0;
@@ -163,7 +155,6 @@ static void chunk(Selection *s) {
     else
         progress(s->out_timeout);
 }
-// STRING is Latin-1. Characters it has no code for become '?'.
 static size_t to_latin1(uint8_t *text, size_t size) {
     size_t out = 0;
     for (size_t at = 0; at < size;) {
@@ -224,7 +215,6 @@ static int read_out(int fd, uint32_t mask, void *data) {
     send_now();
     return 0;
 }
-// write_to hands the far end of the pipe to whoever has the data, or says it has none of that kind.
 static void serve(Selection *s, xcb_selection_request_event_t *q, bool (*write_to)(uint32_t, int)) {
     int p[2];
     if (s->request.requestor || pipe2(p, O_CLOEXEC)) {
@@ -247,7 +237,6 @@ static bool copy_text(uint32_t target, int fd) {
     return clipboard_text(fd);
 }
 static void requested(xcb_selection_request_event_t *q) {
-    // Writing into the root window, or asking to hear of its changes, would undo Vampire's own hold on it.
     if (q->requestor == root || q->requestor == manager || q->requestor == carried.window) return;
     if (!q->property) q->property = q->target;
     if (carried.window && q->owner == carried.window && q->selection == carried.selection)
@@ -268,7 +257,6 @@ static void read_property(Selection *s) {
         s->reply = xcb_get_property(conn, 0, s->window, A(VAMPIRE_SELECTION), 0, 0, MAX_BYTES / 4).sequence;
 }
 static void converted(Selection *s, xcb_selection_notify_event_t *n) {
-    // An answer to an earlier question, come late, is not about what is being read now.
     if (n->requestor != s->window || n->selection != s->selection || n->target != s->target || !s->receiving)
         return;
     if (n->property == A(VAMPIRE_SELECTION))
@@ -346,7 +334,6 @@ static bool take_reply(Selection *s) {
     }
     free(r);
     progress(s->in_timeout);
-    // Acknowledge only after consuming the reply. Otherwise the next INCR chunk can race it.
     xcb_delete_property(conn, s->window, A(VAMPIRE_SELECTION));
     if (bytes) {
         finish_in(s);

@@ -64,7 +64,7 @@ static void emit_closed(uint32_t id, uint32_t reason) {
 
 static void enqueue(NEvent *e) {
     if (!e) return;
-    if (ns.queued >= MAX_QUEUE && ns.first) { // bound bursts; evict oldest Notify first
+    if (ns.queued >= MAX_QUEUE && ns.first) {
         NEvent **pp = &ns.first;
         while (*pp && (*pp)->kind != 1) pp = &(*pp)->next;
         if (!*pp) pp = &ns.first;

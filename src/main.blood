@@ -1,6 +1,5 @@
 namespace vampire
 
-/// The clock on the lock screen.
 const BIG: i32 = 72
 
 priv const USAGE: str = "usage: vampire [--serve | --greeter | --preview | --layout]
@@ -86,7 +85,6 @@ priv fn check_config(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     if loaded.problems.is_empty() { 0 } else { 1 }
 }
 
-/// Reads what it can. True when a whole file was unusable, so a running desktop keeps its settings.
 fn load_config(paths: Vec<str>, main: i32) -> (Loaded, bool) needs { std.sys.Fs } {
     let layers: Vec<Layer> = []
     let broken: Vec<str> = []
@@ -109,7 +107,6 @@ fn host_error() -> u8 needs { Host, std.sys.Stdio } {
     1
 }
 
-/// Settings that libraries read from the environment once, at startup.
 fn keyboard_environment(cfg: Config) needs { Host } {
     if !cfg.layout.is_empty() {
         let _ = Host.environment("XKB_DEFAULT_LAYOUT=${cfg.layout}\0")
@@ -125,7 +122,7 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
 {
     Wayland.prepare()
     let video = 0x20u32
-    let resizable = 0x2020u64 // resizable, high pixel density
+    let resizable = 0x2020u64
     Outputs.choose_card()
     if !Host.init(video) { return host_error() }
     defer Host.quit()
@@ -142,19 +139,16 @@ priv fn run(mode: Mode, open_launcher: bool) -> u8
     defer Outputs.stop()
 
     let paths = config_paths()
-    // The session reads the keyboard layout as it starts, before it is known which key is main.
     keyboard_environment(load_config(paths, SUPER).0.config)
     let d = Desktop { greeter: mode == .Greeter, standalone: Host.standalone() }
     let main = if d.standalone { SUPER } else { ALT }
     let (loaded, _) = load_config(paths, main)
     let cfg = loaded.config.clone()
-    // Text is sized for the primary display.
     Outputs.scan()
     let first = lay_out(plugged(), cfg.displays, Outputs.lid_closed())
     let normal = default_size(win, if first.is_empty() { Screen {} } else { first[0].clone() }, d.standalone)
     if !loaded.explicit_size { cfg.font_size = normal }
     let problems = loaded.problems.clone()
-    // A font that opens is the one thing we cannot start without.
     let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return host_error() }
     let .Some(big) = Host.font("${cfg.font}\0", pixels(cfg.font_size, BIG).to_f32(), false) else { return host_error() }
     let look = Look {
@@ -221,7 +215,6 @@ fn choose_launcher(mut d: Desktop) needs { Wayland, std.sys.Fs, std.sys.Env } {
     let wanted = d.cfg.launcher.clone()
     d.launcher = match wanted {
         "" | "builtin" => "",
-        // Switchblade draws with Vulkan and cannot show without GPU buffers.
         "switchblade" => if !Wayland.dmabuf() || find_program(["switchblade"]).is_empty() { "" } else { "switchblade --toggle" },
         _ => wanted,
     }

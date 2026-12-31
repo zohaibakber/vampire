@@ -6,7 +6,6 @@ typedef struct wl_resource Resource;
 
 static void destroy_request(struct wl_client *c, Resource *r) { wl_resource_destroy(r); }
 
-// Vampire always answers server-side. The next xdg_surface.configure applies it.
 static void answer(Resource *r) {
     zxdg_toplevel_decoration_v1_send_configure(r, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }

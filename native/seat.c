@@ -14,8 +14,8 @@
 
 typedef struct wl_resource Resource;
 
-#define KEY_LIMIT 768 // Linux KEY_CNT
-#define AXIS_STEP 10  // surface pixels per wheel notch
+#define KEY_LIMIT 768
+#define AXIS_STEP 10
 
 typedef struct {
     Resource *surface;
@@ -71,7 +71,6 @@ static bool owns(Resource *r, Resource *surface) {
     return surface && wl_resource_get_client(r) == wl_resource_get_client(surface);
 }
 
-// A destroyed surface gets no leave event: the client no longer knows the object.
 static void focus_gone(struct wl_listener *listener, void *data) {
     Focus *f = wl_container_of(listener, f, destroy);
     wl_list_remove(&f->destroy.link);
@@ -106,7 +105,7 @@ static bool send_keymap_data(Resource *k, uint32_t format, const char *text, siz
     if (fd < 0) return false;
     bool ok = write(fd, text, size) == (ssize_t)size;
     if (ok) wl_keyboard_send_keymap(k, format, fd, size);
-    close(fd); // libwayland duplicated it
+    close(fd);
     return ok;
 }
 
@@ -157,14 +156,14 @@ void seat_focus(Resource *surface) {
     }
     memset(seat.app_down, 0, sizeof seat.app_down);
     set_focus(&seat.keyboard, surface);
-    ime_focus(NULL); // ends a grab, so what follows is for the app
+    ime_focus(NULL);
     clipboard_focus(surface);
     if (surface) {
         memcpy(seat.app_down, seat.down, sizeof seat.app_down);
         uint32_t serial = next_serial();
         wl_list_for_each(kb, &seat.keyboards, link)
             if (owns(kb->resource, surface)) keyboard_enter(kb, serial);
-        ime_focus(surface); // apps expect the keyboard first
+        ime_focus(surface);
     }
 }
 
@@ -175,7 +174,6 @@ bool seat_keys_to(bool (*is)(struct wl_client *)) {
 void seat_key(uint32_t evdev, bool down) {
     if (!seat.global || evdev >= KEY_LIMIT || seat.down[evdev] == down) return;
     seat.down[evdev] = down;
-    // XKB keycodes are evdev codes offset by 8.
     enum xkb_state_component changed =
         xkb_state_update_key(seat.state, evdev + 8, down ? XKB_KEY_DOWN : XKB_KEY_UP);
     if (!seat.keyboard.surface) return;
@@ -634,7 +632,6 @@ bool seat_init(struct wl_display *display) {
     wl_list_init(&seat.keyboards);
     wl_list_init(&seat.pointers);
     wl_list_init(&seat.touches);
-    // NULL names take the layout from XKB_DEFAULT_* and the system defaults.
     seat.context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (seat.context)
         seat.keymap = xkb_keymap_new_from_names(seat.context, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);

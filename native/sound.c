@@ -1,5 +1,3 @@
-// Thin async libpulse adapter. Events cross to the host thread as EVENT_SOUND.
-// No policy here: Blood converts volume, filters monitors, and times reconnects.
 #define _POSIX_C_SOURCE 200809L
 #include "sound.h"
 #include "events.h"
@@ -58,7 +56,6 @@ static void push_ev(uint32_t kind, uint32_t index, uint32_t raw, uint32_t extra,
     char *n = dup_bounded(name);
     char *l = dup_bounded(label);
     SDL_LockMutex(snd.mu);
-    // Coalesce repeated updates for the same device so a burst stays bounded.
     if (kind == SOUND_SINK || kind == SOUND_SOURCE ||
         kind == SOUND_DEFAULT_SINK || kind == SOUND_DEFAULT_SOURCE) {
         for (Ev *p = snd.first; p; p = p->next) {
@@ -70,7 +67,7 @@ static void push_ev(uint32_t kind, uint32_t index, uint32_t raw, uint32_t extra,
                 p->muted = muted;
                 p->name = n;
                 p->label = l;
-                SDL_UnlockMutex(snd.mu); // the wakeup for what is queued is still on its way
+                SDL_UnlockMutex(snd.mu);
                 return;
             }
         }

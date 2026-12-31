@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# End-to-end input routing: XTest -> private Xvfb -> Vampire -> two native clients.
-# Run after `make build`. INPUT_COMPILE_ONLY=1 only builds the probe.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -30,11 +28,10 @@ cc -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -I"$tmp" \
     "$root/tests/input_probe.c" "$tmp/xdg-shell.c" -o "$tmp/probe" "${flags[@]}"
 [[ -z ${INPUT_COMPILE_ONLY:-} ]] || exit 0
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp
 
-await() { # description, command...
+await() {
     local what=$1
     shift
     for _ in {1..250}; do
@@ -68,7 +65,6 @@ for name in left right; do
     await "$name keymap" has "$name" 'keymap 1 1'
 done
 
-# Client bodies start at (12,87) and (526,87) in the 1040x660 Vampire window.
 "$tmp/probe" click 112 137
 await 'keyboard focus on left only' only_focused left right
 "$tmp/probe" key a
@@ -79,8 +75,8 @@ await 'keyboard focus on right only' only_focused right left
 "$tmp/probe" key b
 await 'key in right' has right 'key 48 0'
 
-sleep 0.3 # let any misrouted or duplicated events arrive
-expect() { # client, event, expected lines
+sleep 0.3
+expect() {
     local got
     got=$(grep "^$2 " "$tmp/$1.log" || true)
     [[ $got == "$3" ]] && return
@@ -95,7 +91,7 @@ echo 'PASS: keyboard and pointer input reached only the clicked client.'
 
 "$tmp/probe" key F3
 await 'the power menu to take the keyboard' eval '! focused right'
-"$tmp/probe" key Return # Lock is the first row
+"$tmp/probe" key Return
 "$tmp/probe" key a
 "$tmp/probe" key F2
 "$tmp/probe" key Escape

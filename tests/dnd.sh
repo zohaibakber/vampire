@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# End-to-end drag-and-drop and touch tests on a private Xvfb.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -40,7 +38,6 @@ read -ra sdl_cflags <<<"$(pkg-config --cflags sdl3)"
 cc -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -shared -fPIC "${sdl_cflags[@]}" \
     "$root/tests/touch_inject.c" -o "$tmp/touch_inject.so" -ldl -lpthread
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp HOME=$tmp
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
@@ -93,7 +90,7 @@ start_client() {
     eval "fd_$name=$fd"
     await "$name ready" has "$name" 'ready [0-9]+ [0-9]+'
 }
-send_cmd() { # client, command; returns once the client has carried it out
+send_cmd() {
     local fd before
     before=$(count "$1" 'did .*')
     eval "fd=\$fd_$1"
@@ -101,7 +98,7 @@ send_cmd() { # client, command; returns once the client has carried it out
     await "$1 doing $2" seen "$1" 'did .*' $((before + 1))
 }
 touch_cmd() { printf '%s\n' "$1" >&"$tfd"; }
-start_ptr_drag() { # client, x, y
+start_ptr_drag() {
     local prev
     prev=$(count "$1" 'drag_started')
     "$tmp/probe" down "$2" "$3"
@@ -114,13 +111,9 @@ for n in src dst; do
     await "$n tiled" has "$n" 'ready 502 527'
 done
 
-# 1. Without a touch device, wl_seat must NOT advertise WL_SEAT_CAPABILITY_TOUCH (bit 4).
 await 'seat caps without touch' has src 'caps 3'
 echo 'PASS: wl_seat omits touch capability when no touch device exists.'
 
-# Client bodies in 1040x660 Vampire window: left=(12,87,502,527), right=(526,87,502,527).
-
-# 2. Wrong serial is ignored: no enter/drop, no icon drawn.
 send_cmd src 'arm_drag 3 text/plain ignored 1 -10 -10 bad_serial'
 "$tmp/probe" down 100 200
 "$tmp/probe" move 600 200
@@ -131,7 +124,6 @@ await 'bad serial cancelled' has src 'src_cancelled'
 [[ $(count dst 'dnd_enter .*') -eq 0 ]] || { echo 'FAIL: bad serial entered target' >&2; exit 1; }
 echo 'PASS: wrong serial ignored.'
 
-# 3. Accepted drop with icon drawn at offset, data received intact, finish -> dnd_finished, icon gone afterwards.
 send_cmd dst 'target_mode accept 3 1 text/plain'
 send_cmd src 'arm_drag 3 text/plain hello-vampire-dnd 1 -16 -16 normal'
 "$tmp/probe" down 100 200
@@ -148,7 +140,6 @@ await 'source finished' has src 'src_finished'
 await 'drag icon gone after drop' is_pixel 610 210 '#00A000'
 echo 'PASS: accepted drop with data, finish, and drag icon offset/cleanup.'
 
-# 4. Move vs Copy with Shift / Ctrl modifiers, plus ASK resolved on drop.
 send_cmd dst 'target_mode accept 7 1 text/plain'
 send_cmd src 'arm_drag 7 text/plain move-payload 0 0 0 normal'
 start_ptr_drag src 100 200
@@ -169,7 +160,6 @@ await 'Shift selects move again' seen dst 'dnd_action 2' 2
 await 'move drop received' has dst 'dnd_received text/plain move-payload'
 await 'move finished' seen src 'src_finished' 2
 
-# ASK drop (target prefers ASK, resolves to MOVE after drop before finish).
 send_cmd dst 'target_mode accept 7 4 text/plain'
 send_cmd src 'arm_drag 7 text/plain ask-payload 0 0 0 normal'
 start_ptr_drag src 100 200
@@ -181,7 +171,6 @@ await 'ask payload received' has dst 'dnd_received text/plain ask-payload'
 await 'ask finished' seen src 'src_finished' 3
 echo 'PASS: Shift/Ctrl move/copy negotiation and ASK resolution.'
 
-# 5. Refused drop (accept(NULL)) cancels source and sends leave, no drop.
 drops_before=$(count dst 'dnd_drop')
 send_cmd dst 'target_mode refuse 3 1 text/plain'
 send_cmd src 'arm_drag 3 text/plain refused-data 0 0 0 normal'
@@ -193,7 +182,6 @@ await 'refused source cancelled' seen src 'src_cancelled' 2
 [[ $(count dst 'dnd_drop') -eq $drops_before ]] || { echo 'FAIL: refused drop delivered drop' >&2; exit 1; }
 echo 'PASS: refused drop cancelled without delivering drop.'
 
-# 6. Escape cancels mid-drag, removes icon, sends leave to target & cancelled to source.
 send_cmd dst 'target_mode accept 3 1 text/plain'
 send_cmd src 'arm_drag 3 text/plain esc-data 1 -16 -16 normal'
 start_ptr_drag src 100 200
@@ -207,19 +195,16 @@ await 'icon gone after escape' is_pixel 610 210 '#00A000'
 "$tmp/probe" up
 echo 'PASS: Escape cancels drag cleanly.'
 
-# 7. Release over top bar cancels drag AND compositor bar does not open Apps panel.
 send_cmd src 'arm_drag 3 text/plain bar-data 1 -8 -8 normal'
 start_ptr_drag src 100 200
 "$tmp/probe" move 50 20
 await 'icon drawn over top bar' is_pixel 48 18 '#FF00FF'
 "$tmp/probe" up
 await 'release over bar cancelled' seen src 'src_cancelled' 4
-# If Apps panel had opened, keyboard focus would have been stolen from windows.
 "$tmp/probe" click 600 200
 await 'desktop still responsive after bar drag' has dst 'kbd enter'
 echo 'PASS: release over bar cancels drag without activating compositor shell.'
 
-# 8. Lock mid-drag cancels drag and hides icon.
 send_cmd src 'arm_drag 3 text/plain lock-data 1 -16 -16 normal'
 start_ptr_drag src 100 200
 "$tmp/probe" move 620 220
@@ -231,7 +216,6 @@ await 'lock cancelled source' seen src 'src_cancelled' 5
 await 'unlocked and tiled again' is_pixel 610 210 '#00A000'
 echo 'PASS: lock mid-drag cancels drag.'
 
-# 9. NULL source (client-internal drag): delivers ONLY to initiating client, never to dst.
 dst_enters=$(count dst 'dnd_enter .*')
 src_drops=$(count src 'dnd_drop')
 send_cmd src 'arm_drag 0 text/plain internal 0 0 0 null_source'
@@ -245,7 +229,6 @@ sleep 0.1
 await 'internal drop on src' seen src 'dnd_drop' $((src_drops + 1))
 echo 'PASS: NULL source delivers only to initiating client.'
 
-# 10. Subsurface, popup, and layer surface targets.
 send_cmd dst 'add_sub 20 20 100 100'
 await 'dst subsurface ready' has dst 'ready_sub'
 send_cmd src 'arm_drag 3 text/plain sub-data 0 0 0 normal'
@@ -255,7 +238,6 @@ await 'drag entered subsurface' has dst 'dnd_enter sub 1 3 .*'
 "$tmp/probe" up
 await 'subsurface received data' has dst 'dnd_received text/plain sub-data'
 
-# Holes in its input region let the pointer through to the window, as Firefox and GTK rely on.
 send_cmd dst 'sub_input 0 0 100 100 0 0 30 30'
 await 'input region' seen dst 'sub_input' 1
 in_main=$(count dst 'dnd_enter main .*') in_sub=$(count dst 'dnd_enter sub .*')
@@ -292,7 +274,6 @@ await 'drag entered layer' has dst 'dnd_enter layer 1 3 .*'
 await 'layer received data' has dst 'dnd_received text/plain layer-data'
 echo 'PASS: drag reaches subsurface, popup, and layer surface.'
 
-# 11. Target killed mid-drag, source killed mid-drag, and origin surface destroyed mid-drag.
 send_cmd src 'arm_drag 3 text/plain kill-dst 1 -16 -16 normal'
 start_ptr_drag src 100 200
 "$tmp/probe" move 620 220
@@ -316,10 +297,8 @@ await 'source death sent leave to target' has dst2 'dnd_leave'
 "$tmp/probe" up
 kill -0 "$server"
 
-# Origin surface destroyed mid-drag while hovering over dst2.
 start_client src2
 await 'src2 tiled' has src2 'ready 502 527'
-# Note: dst2 is left (first) and src2 is right (second) now!
 send_cmd src2 'arm_drag 3 text/plain destroy-orig 0 0 0 normal'
 start_ptr_drag src2 620 220
 "$tmp/probe" move 100 220
@@ -332,7 +311,6 @@ kill "$pid_src2" 2>/dev/null || true
 wait "$pid_src2" 2>/dev/null || true
 echo 'PASS: source killed, target killed, and origin destroyed mid-drag survive cleanly.'
 
-# 12. Protocol misuse checks (errors named by the Wayland spec).
 check_proto() {
     local tag=$1 cmd=$2 expect=$3
     start_client "$tag"
@@ -378,21 +356,18 @@ await 'p7 entered' has p7 'dnd_enter main 1 3 .*'
 await 'after_finish error' has p7 'proto_error wl_data_offer 3'
 echo 'PASS: protocol misuse posts spec error codes.'
 
-# 13. Touch capability advertisement, fixed focus at down, tap focuses tile, bar/close touch, bounded points, touch-drag.
 start_client t2
 await 't2 tiled' has t2 'ready 502 527'
 touch_cmd attach
 await 'dst2 sees touch cap' has dst2 'caps 7'
 await 't2 sees touch cap' has t2 'caps 7'
 
-# Tap left tile (dst2) to focus it (t2 is currently focused).
 touch_cmd 'down 1 0.15 0.35'
 touch_cmd 'up 1 0.15 0.35'
 await 'tap focused dst2' has dst2 'kbd enter'
 await 'dst2 got touch down' has dst2 'touch_down main 0 .*'
 await 'dst2 got touch up' has dst2 'touch_up 0'
 
-# Fixed surface focus at down: touch down on left (dst2), drag finger onto right (t2) & top bar.
 t2_downs=$(count t2 'touch_down .*')
 touch_cmd 'down 2 0.15 0.35'
 await 'dst2 got second touch down' seen dst2 'touch_down main 0 .*' 2
@@ -402,7 +377,6 @@ await 'dst2 got motion outside its bounds' has dst2 'touch_motion 0 [5-9][0-9][0
 touch_cmd 'up 2 0.05 0.03'
 [[ $(count t2 'touch_down .*') -eq $t2_downs ]] || { echo 'FAIL: touch leaked to right tile' >&2; exit 1; }
 
-# Bounded touch points: 20 simultaneous fingers down -> only 16 tracked, no crash.
 for fid in $(seq 10 29); do
     touch_cmd "down $fid 0.15 0.40"
 done
@@ -411,7 +385,6 @@ touch_cmd 'cancel'
 await 'touch cancel received' has dst2 'touch_cancel'
 kill -0 "$server"
 
-# Touch-initiated drag from left (dst2) to right (t2).
 send_cmd t2 'target_mode accept 3 1 text/plain'
 send_cmd dst2 'arm_drag 3 text/plain touch-drag-ok 0 0 0 normal'
 touch_cmd 'down 40 0.15 0.35'
@@ -422,7 +395,6 @@ touch_cmd 'up 40 0.70 0.35'
 await 'touch drag received intact' has t2 'dnd_received text/plain touch-drag-ok'
 await 'touch drag finished' has dst2 'src_finished'
 
-# Touch on Vampire's top bar (Apps button) opens overlay, touch outside closes it.
 touch_cmd 'down 50 0.05 0.03'
 touch_cmd 'up 50 0.05 0.03'
 await 'touch on Apps button stole focus' has dst2 'kbd leave'
@@ -430,12 +402,10 @@ touch_cmd 'down 51 0.01 0.15'
 touch_cmd 'up 51 0.01 0.15'
 await 'touch outside dismissed overlay' seen dst2 'kbd enter' 2
 
-# Touch on close button of right tile (t2: x~1010/1040=0.971, y~69/660=0.105) closes t2.
 touch_cmd 'down 52 0.971 0.105'
 touch_cmd 'up 52 0.971 0.105'
 await 'touch closed right tile' has t2 'closed'
 
-# Vampire's own apps take a tap as a click. Settings opens in the right tile; its second page is 60,102 in.
 WAYLAND_DISPLAY=$socket SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings=$!
 pids+=("$settings")
@@ -445,12 +415,10 @@ touch_cmd 'up 60 0.563 0.286'
 await 'a tap turning the page' is_pixel 535 189 '#FF617B'
 kill "$settings"
 
-# Detach touch device -> WL_SEAT_CAPABILITY_TOUCH removed!
 touch_cmd detach
 await 'touch cap removed' seen dst2 'caps 3' 2
 echo 'PASS: touch capability, fixed focus, shell controls, bounded points, and touch drag.'
 
-# 14. Optional real GTK4 drag-and-drop test when PyGObject + GTK4 is installed.
 if python3 -c 'import gi; gi.require_version("Gtk","4.0"); from gi.repository import Gtk' 2>/dev/null; then
     cat >"$tmp/gtk4_dnd.py" <<'PY'
 import sys, gi

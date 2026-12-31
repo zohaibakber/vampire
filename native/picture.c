@@ -1,11 +1,8 @@
-// Decoding pictures: JPEG and WebP with their own libraries, PNG and BMP with SDL. pictures.blood has
-// read the size already and refused what is too large. Any thread may call this.
 #include <SDL3/SDL.h>
 #include <turbojpeg.h>
 #include <webp/decode.h>
 #include <webp/demux.h>
 
-// Pictures made for print hold how much of each ink to leave out, black last.
 static void from_inks(SDL_Surface *s) {
     for (int y = 0; y < s->h; y++) {
         Uint8 *p = (Uint8 *)s->pixels + y * s->pitch;
@@ -18,11 +15,9 @@ static void from_inks(SDL_Surface *s) {
     }
 }
 
-// Straight to the eighths of its size that are just large enough, which saves most of the work.
 static SDL_Surface *jpeg(const void *data, size_t len, int w, int h) {
     SDL_Surface *s = NULL;
     tjhandle t = tj3Init(TJINIT_DECOMPRESS);
-    // A progressive one is held in memory whole, and could go over it any number of times.
     if (t && !tj3Set(t, TJPARAM_MAXMEMORY, 512) && !tj3Set(t, TJPARAM_SCANLIMIT, 100) &&
         !tj3DecompressHeader(t, data, len)) {
         int full_w = tj3Get(t, TJPARAM_JPEGWIDTH), full_h = tj3Get(t, TJPARAM_JPEGHEIGHT), count = 0;
@@ -35,7 +30,6 @@ static SDL_Surface *jpeg(const void *data, size_t len, int w, int h) {
                 by = all[i];
         if (!tj3SetScalingFactor(t, by))
             s = SDL_CreateSurface(TJSCALED(full_w, by), TJSCALED(full_h, by), SDL_PIXELFORMAT_BGRX32);
-        // A file cut short still shows what there is of it.
         if (s && tj3Decompress8(t, data, len, s->pixels, s->pitch, inks ? TJPF_CMYK : TJPF_BGRX) &&
             tj3GetErrorCode(t) == TJERR_FATAL) {
             SDL_DestroySurface(s);
@@ -50,7 +44,6 @@ static SDL_Surface *jpeg(const void *data, size_t len, int w, int h) {
 static SDL_Surface *webp(const Uint8 *data, size_t len, int w, int h) {
     WebPDecoderConfig c;
     if (!WebPInitDecoderConfig(&c) || WebPGetFeatures(data, len, &c.input) != VP8_STATUS_OK) return NULL;
-    // Of a moving picture the first frame, which nearly always covers all of it.
     WebPDemuxer *moving = c.input.has_animation ? WebPDemux(&(WebPData){data, len}) : NULL;
     WebPIterator first = {0};
     if (c.input.has_animation) {
@@ -80,14 +73,12 @@ static SDL_Surface *webp(const Uint8 *data, size_t len, int w, int h) {
 
 static SDL_Surface *four_bytes(SDL_Surface *s) {
     if (!s || SDL_BYTESPERPIXEL(s->format) == 4) return s;
-    // One that hides all behind it is quicker to draw.
     bool solid = !SDL_ISPIXELFORMAT_INDEXED(s->format) && !SDL_ISPIXELFORMAT_ALPHA(s->format) && !SDL_SurfaceHasColorKey(s);
     SDL_Surface *wide = SDL_ConvertSurface(s, solid ? SDL_PIXELFORMAT_XRGB8888 : SDL_PIXELFORMAT_ARGB8888);
     SDL_DestroySurface(s);
     return wide;
 }
 
-// The way up that a camera noted down: 1 as it is, 2 to 8 mirrored, turned or both.
 static SDL_Surface *upright(SDL_Surface *s, int turn) {
     if (!s || turn < 2 || turn > 8) return s;
     bool swap = turn >= 5, left = turn == 2 || turn == 3 || turn == 7 || turn == 8;
@@ -106,8 +97,6 @@ static SDL_Surface *upright(SDL_Surface *s, int turn) {
     return to;
 }
 
-// Shrunk to w by h, its size once upright. Halving first lets every pixel count, so that a large
-// picture does not turn into noise.
 SDL_Surface *picture_decode(const Uint8 *data, size_t len, int w, int h, int turn) {
     if (turn >= 5) { int side = w; w = h; h = side; }
     SDL_Surface *s;

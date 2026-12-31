@@ -1,6 +1,5 @@
 namespace vampire
 
-/// Presses one key per byte: `~` negates, `<` is backspace.
 fn typed(keys: str) -> str {
     let calc = Calculator {}
     for i in 0..keys.len() {
@@ -65,11 +64,10 @@ test "shifted and keypad keys" {
 test "clicks press the button under the pointer and gaps do nothing" {
     let area = Rect { x: 10, y: 20, w: 400, h: 400 }
     let calc = Calculator {}
-    // Cells are 100 x 60 below a 100 px display.
-    calc.click(area, 60, 210) // 7
-    calc.click(area, 360, 330) // +
-    calc.click(area, 190, 390) // the wide 0
-    calc.click(area, 360, 390) // =
+    calc.click(area, 60, 210)
+    calc.click(area, 360, 330)
+    calc.click(area, 190, 390)
+    calc.click(area, 360, 390)
     assert calc.entry == "7"
     calc.click(area, 210, 390)
     calc.click(area, 60, 60)

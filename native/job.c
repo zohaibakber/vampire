@@ -1,4 +1,3 @@
-// Runs one helper process per thread, feeds its stdin and reports its output as an event.
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
 #include <errno.h>
@@ -14,7 +13,7 @@
 
 #define OUTPUT_LIMIT 65536
 #ifndef LIMIT_MS
-#define LIMIT_MS 60000 // a stuck helper must not leave the lock screen waiting forever
+#define LIMIT_MS 60000
 #endif
 extern char **environ;
 
@@ -37,7 +36,7 @@ static int run(void *data) {
         if (n <= 0) break;
         at += (size_t)n;
     }
-    explicit_bzero(j->input, j->sent); // often a password
+    explicit_bzero(j->input, j->sent);
     free(j->input);
     close(j->in);
     char spill[512];
@@ -58,7 +57,6 @@ static int run(void *data) {
     close(j->out);
     int status = 0;
     pid_t reaped = 0;
-    // A helper that closed its output still has to exit in time.
     while (!overdue && (reaped = waitpid(j->pid, &status, WNOHANG)) == 0) {
         if (SDL_GetTicks() >= deadline) overdue = true;
         else SDL_Delay(2);
@@ -67,14 +65,12 @@ static int run(void *data) {
         kill(j->pid, SIGKILL);
         while ((reaped = waitpid(j->pid, &status, 0)) < 0 && errno == EINTR) {}
     }
-    // Zero means a password was accepted, so only a status we really collected may say so.
     j->status = reaped == j->pid && !overdue && WIFEXITED(status) ? WEXITSTATUS(status) : 255;
     SDL_Event e = {.user = {.type = SDL_EVENT_USER, .code = EVENT_JOB_DONE, .data1 = j}};
     if (!SDL_PushEvent(&e)) free(j);
     return 0;
 }
 
-// argv: arguments, each ending in NUL.
 bool job_start(uint32_t id, const char *argv, size_t len, const char *input, size_t size) {
     char *args[32];
     int n = 0;
@@ -119,7 +115,6 @@ bool job_start(uint32_t id, const char *argv, size_t len, const char *input, siz
     return false;
 }
 
-// Called by vp_wait when the event arrives.
 void job_take(void *data) { free(current); current = data; }
 
 uint32_t job_id(void) { return current ? current->id : 0; }

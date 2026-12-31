@@ -1,7 +1,3 @@
-// Test-only helper for tests/input.sh.
-//   input_probe client NAME   native Wayland client that logs the input it receives
-//   input_probe click X Y     XTest left click, relative to the Vampire X11 window
-//   input_probe key KEYSYM    XTest press and release
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
 #include <X11/extensions/XTest.h>
@@ -172,7 +168,6 @@ static int client(const char *name) {
     return 1;
 }
 
-// There is no window manager on the private server, so search the root's children.
 static Window find_window(Display *x) {
     Window root, parent, *children = NULL, found = None;
     unsigned count = 0;

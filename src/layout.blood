@@ -7,8 +7,6 @@ fn Rect.contains(r: Rect, x: i32, y: i32) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
 
-/// First window on the left, remaining windows stacked on the right.
-/// Split at cumulative boundaries so rounding never loses a pixel.
 fn tile(area: Rect, count: u64, index: u64, percent: i32) -> Rect
     requires index < count
 {
@@ -24,7 +22,6 @@ fn inset(r: Rect, gap: i32) -> Rect {
     Rect { x: r.x + gap, y: r.y + gap, w: r.w - 2 * gap, h: r.h - 2 * gap }
 }
 
-/// Layout dimensions are specified at the default font size.
 fn pixels(size: i32, n: i32) -> i32 {
     let v = size * n + 7
     if v < 0 { (v - 13) / 14 } else { v / 14 }

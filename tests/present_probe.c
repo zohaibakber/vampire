@@ -1,5 +1,3 @@
-// An app that draws whenever it is told to, and reports when each frame was shown.
-// present [FRAMES [WORK_MS [PATCH]]]: changes PATCH by PATCH pixels a frame, or all of them. Prints every frame, then the median and worst delay from commit to screen.
 #define _GNU_SOURCE
 #include <assert.h>
 #include <stdbool.h>
@@ -69,7 +67,7 @@ static void send(bool callback) {
     wl_surface_commit(surface);
 }
 static void draw(void) {
-    if (count == 1) send(false); // replaced at once, so it is never shown
+    if (count == 1) send(false);
     send(true);
 }
 
@@ -131,7 +129,7 @@ int main(int argc, char **argv) {
     int64_t delays[10000];
     int n = 0;
     uint64_t first = 0, last = 0;
-    for (int i = 10 < wanted / 2 ? 10 : 2; i < wanted; i++) { // past the start
+    for (int i = 10 < wanted / 2 ? 10 : 2; i < wanted; i++) {
         if (!frames[i].shown) continue;
         assert(frames[i].shown > last && frames[i].shown >= frames[i].committed);
         last = frames[i].shown;

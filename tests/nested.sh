@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The optional weston-simple-shm executable is only a client. Vampire is the server.
 set -euo pipefail
 command -v weston-simple-shm >/dev/null || { echo 'Need weston-simple-shm on PATH' >&2; exit 1; }
 export XDG_RUNTIME_DIR

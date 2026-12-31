@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Fractional and integer clients on a private Xvfb.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -28,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
-generate() { # xml, name
+generate() {
     wayland-scanner client-header "$1" "$tmp/$2-client.h"
     wayland-scanner private-code "$1" "$tmp/$2.c"
 }
@@ -81,7 +79,6 @@ pids+=("$app")
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
 
-# Sample every pixel of two full rows and columns, plus both edges of each overlay.
 pixels() {
     import -window Vampire -depth 8 rgb:- | python3 -c '
 import sys
@@ -122,7 +119,6 @@ PY
     await has app "pointer $scale $3 $(($4*256)) $(($5*256))"
 }
 color() { import -window Vampire -crop "1x1+$1+$2" -depth 8 txt:- | grep -q "#$3"; }
-# Whether the host pointer shows: hidden, its image is transparent.
 arrow() {
     [[ $1 == "$(python3 - <<'PY'
 import ctypes as c
@@ -216,7 +212,6 @@ print("PASS: GTK4 at 150%")
 PY
 fi
 
-# A native SDL app draws its sidebar at 1.5x and then 2x in the same tile.
 accent() { color "$1" "$2" FF617B; }
 SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings_pid=$!

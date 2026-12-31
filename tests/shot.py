@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Screenshots end to end: a private display and home, real key presses, then the files and the clipboard."""
 import ctypes, os, pathlib, signal, subprocess, sys, tempfile, time
 
 vampire = os.path.abspath(sys.argv[1])
@@ -82,18 +81,17 @@ try:
     paste = subprocess.run(['wl-paste', '--type', 'image/png'], env=env | {'WAYLAND_DISPLAY': socket},
                            capture_output=True, timeout=10)
     check('the clipboard has the same picture', paste.stdout == area.read_bytes())
-    # A reader that takes the offer and leaves must not hurt the desktop.
     for _ in range(3):
         p = subprocess.Popen(['wl-paste', '--type', 'image/png'], env=env | {'WAYLAND_DISPLAY': socket}, stdout=subprocess.PIPE)
         p.kill()
         p.wait()
 
     key(PRINT); key(ESCAPE)
-    key(F3); key(RETURN)  # locked
+    key(F3); key(RETURN)
     key(PRINT, SHIFT); key(PRINT)
     time.sleep(.6)
     check('cancelled and locked screens are not saved', len(files()) == 2)
-    key(RETURN)  # unlock
+    key(RETURN)
 
     folder.chmod(0o500)
     key(PRINT, SHIFT)

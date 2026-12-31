@@ -1,13 +1,7 @@
 namespace vampire
 
-// The thumbnail cache that file managers share (the freedesktop thumbnail specification). Files
-// only reads it: a thumbnail is named by the MD5 of the picture's address and says which state of
-// the file it was made from.
-
-/// No thumbnail of a sane size is larger.
 priv const THUMB_MOST: u64 = 4194304
 
-/// The address other programs know a file by. They leave these marks as they are.
 fn thumb_uri(path: [u8]) -> str { "file://${percent_encode_keeping(path, "!$$&'()*+,:=@")}" }
 
 @overflow(wrap)
@@ -23,7 +17,6 @@ fn md5_hex(data: [u8]) -> str {
         0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
         0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
     ]
-    // The message, a one bit, zeros, and its length in bits, to whole blocks of 64 bytes.
     let all = data.to_vec()
     all.push(0x80u8)
     while all.len() % 64 != 56 { all.push(0u8) }
@@ -70,7 +63,6 @@ fn md5_hex(data: [u8]) -> str {
     out
 }
 
-/// What a PNG's text entry `key` says, or nothing.
 fn png_text(data: [u8], key: str) -> Vec<u8> {
     let at = 8u64
     while at + 12 <= data.len() {
@@ -85,12 +77,10 @@ fn png_text(data: [u8], key: str) -> Vec<u8> {
     []
 }
 
-/// True when the thumbnail was made of the file at `uri` as it was at `time`.
 fn made_of(thumb: [u8], uri: str, time: i64) -> bool {
     same_bytes(png_text(thumb, "Thumb::URI"), uri) && same_bytes(png_text(thumb, "Thumb::MTime"), "$time")
 }
 
-/// A thumbnail some program has made of the file as it is now, from the first of `sizes` that has one.
 fn cached_thumb(cache: [u8], path: [u8], time: i64, sizes: [str]) -> Option<Vec<u8>> needs { std.os.Libc, std.os.FdAtSys } {
     let uri = thumb_uri(path)
     let name = bytes_of("${md5_hex(uri)}.png")

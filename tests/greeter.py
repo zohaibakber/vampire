@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""The login screen against a fake greetd: a wrong password, then the right one.
-
-Usage: greeter.py VAMPIRE [SCREENSHOT]. Needs Xvfb. Touches no real account.
-"""
 import ctypes, json, os, socket, struct, subprocess, sys, tempfile, threading, time
 
 binary, shot = os.path.abspath(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else None
@@ -108,7 +104,6 @@ try:
     if greeter.wait(5) != 0:
         sys.exit('FAIL: the login screen did not leave cleanly')
     assert [m['username'] for m in seen if m['type'] == 'create_session'] == ['ana', 'ana']
-    # greetd joins cmd with spaces into its own `sh -c 'exec …'`.
     assert len(seen[-1]['cmd']) == 1 and not seen[-1]['cmd'][0].startswith('exec ')
     print('PASS: a wrong password is refused and the right one starts the session.')
 finally:

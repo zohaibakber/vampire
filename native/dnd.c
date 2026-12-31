@@ -17,9 +17,8 @@
 #define PLAIN "text/plain;charset=utf-8"
 #define FILES "application/x-vampire-files"
 #define DATA_LIMIT (4u << 20)
-#define WAIT_MS 5000 // a source that neither writes nor closes, or a reader that takes nothing
+#define WAIT_MS 5000
 
-// What an offer carries.
 enum { HAS_LIST = 1, HAS_FILES = 2, HAS_OWN = 4 };
 typedef struct {
     struct wl_data_offer *proxy;
@@ -36,28 +35,26 @@ static struct {
     struct wl_touch *touch;
     struct wl_data_device_manager *manager;
     struct wl_data_device *device;
-    struct wp_viewporter *viewporter; // may be missing
+    struct wp_viewporter *viewporter;
     struct wl_surface *window;
     SDL_Window *sdl;
     SDL_Mutex *lock;
     SDL_Thread *thread;
-    SDL_AtomicInt told; // an event is on its way to the main thread
+    SDL_AtomicInt told;
     int stop[2];
-    char own[64]; // the mime type only this process offers
-    uint32_t serial; // of the last press
-    // The drag out.
+    char own[64];
+    uint32_t serial;
     struct wl_data_source *source;
     struct wl_surface *icon;
     struct wp_viewport *size;
     struct wl_buffer *picture;
     char *uris, *text;
     size_t uris_len, text_len;
-    // The drag over the window.
     Offer *fresh, *offer;
-    Offer *dropped; // the one a drop was last reported for
+    Offer *dropped;
     uint32_t enter_serial, actions, preferred;
     bool answered, ready;
-    int in; // where its list is read from, or -1
+    int in;
     char *data;
     size_t data_len;
     DragState state;
@@ -67,8 +64,6 @@ static void changed(void) {
     if (SDL_CompareAndSwapAtomicInt(&d.told, 0, 1))
         SDL_PushEvent(&(SDL_Event){.user = {.type = SDL_EVENT_USER, .code = EVENT_DRAGGED}});
 }
-
-// ---- the drag over the window ----
 
 static void stop_reading(bool complete) {
     if (d.in < 0) return;
@@ -108,7 +103,6 @@ static void forget_incoming(void) {
     d.state.flags &= DRAG_ENDED;
 }
 
-// The main thread may have let an offer go while its events were being dispatched.
 static Offer *lock_offer(void *data) {
     SDL_LockMutex(d.lock);
     return data == d.offer || data == d.fresh ? data : NULL;
@@ -123,7 +117,7 @@ static void offer_type(void *data, struct wl_data_offer *proxy, const char *mime
 static void offer_sources(void *data, struct wl_data_offer *proxy, uint32_t actions) {
     Offer *o = lock_offer(data);
     if (o) o->offered = actions;
-    if (o && o == d.offer) changed(); // an X source's change with the keys held during a drag
+    if (o && o == d.offer) changed();
     SDL_UnlockMutex(d.lock);
 }
 static void offer_action(void *data, struct wl_data_offer *proxy, uint32_t action) {
@@ -162,7 +156,6 @@ static void device_enter(void *data, struct wl_data_device *device, uint32_t ser
         d.state.entered++;
         d.state.flags |= DRAG_OVER | (d.offer->mimes & HAS_OWN ? DRAG_OWN : 0) |
                          (d.offer->mimes & HAS_FILES ? DRAG_FILES : 0);
-        // Our own list is already known, and reading it here would mean writing it here too.
         int fds[2];
         if (d.offer->mimes & HAS_OWN) d.ready = true;
         else if (!pipe2(fds, O_CLOEXEC)) {
@@ -178,7 +171,6 @@ static void device_enter(void *data, struct wl_data_device *device, uint32_t ser
 
 static void device_leave(void *data, struct wl_data_device *device) {
     SDL_LockMutex(d.lock);
-    // After a drop the offer is still needed, to finish it.
     if (!(d.state.flags & DRAG_DROPPED)) {
         forget_incoming();
         changed();
@@ -201,7 +193,6 @@ static void device_drop(void *data, struct wl_data_device *device) {
     SDL_UnlockMutex(d.lock);
 }
 
-// The clipboard is SDL's business.
 static void device_selection(void *data, struct wl_data_device *device, struct wl_data_offer *proxy) {
     SDL_LockMutex(d.lock);
     if (d.fresh && d.fresh->proxy == proxy) drop_offer(&d.fresh);
@@ -211,8 +202,6 @@ static void device_selection(void *data, struct wl_data_device *device, struct w
 static const struct wl_data_device_listener device_listener = {
     device_offer, device_enter, device_leave, device_motion, device_drop, device_selection,
 };
-
-// ---- the drag out ----
 
 static void end_source(void) {
     if (!d.source) return;
@@ -238,7 +227,6 @@ static char *copy(const void *from, size_t len) {
     return out;
 }
 static void source_send(void *data, struct wl_data_source *s, const char *mime, int32_t fd) {
-    // Written from a copy, so that a slow reader never holds the window up.
     char *all = NULL;
     size_t left = 0;
     SDL_LockMutex(d.lock);
@@ -275,7 +263,6 @@ static const struct wl_data_source_listener source_listener = {
     source_target, source_send, source_cancelled, source_performed, source_finished, source_action,
 };
 
-// SDL keeps the serials of presses to itself, so this listens for its own.
 static void ignore_enter(void *data, struct wl_pointer *p, uint32_t s, struct wl_surface *w, wl_fixed_t x, wl_fixed_t y) {}
 static void ignore_leave(void *data, struct wl_pointer *p, uint32_t s, struct wl_surface *w) {}
 static void ignore_motion(void *data, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {}
@@ -337,7 +324,6 @@ static void global(void *data, struct wl_registry *r, uint32_t name, const char 
 static void global_gone(void *data, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener registry_listener = {global, global_gone};
 
-// Reads the display alongside SDL's thread, so a drag is served while the window is busy.
 static int serve(void *unused) {
     sigset_t pipes;
     sigemptyset(&pipes);
@@ -361,7 +347,6 @@ static int serve(void *unused) {
         }
         if (p[1].revents) break;
         SDL_LockMutex(d.lock);
-        // Only this thread closes `in`, or one that holds the lock and replaces it.
         if (in >= 0 && d.in == in) {
             if (got == 0) stop_reading(false);
             else if (p[2].revents) read_some();
@@ -389,7 +374,6 @@ bool drag_setup(SDL_Window *win) {
     wl_registry_add_listener(registry, &registry_listener, NULL);
     if (wl_display_roundtrip_queue(d.display, d.queue) < 0 || !d.compositor || !d.shm || !d.seat || !d.manager)
         return false;
-    // SDL has a data device too. Turned off, it declines every drag and leaves them to this one.
     SDL_SetEventEnabled(SDL_EVENT_DROP_FILE, false);
     SDL_SetEventEnabled(SDL_EVENT_DROP_TEXT, false);
     SDL_SetEventEnabled(SDL_EVENT_DROP_BEGIN, false);
@@ -401,14 +385,12 @@ bool drag_setup(SDL_Window *win) {
     return d.thread;
 }
 
-// The thread must be gone before SDL closes the display.
 void drag_teardown(void) {
     if (!d.thread) return;
     if (write(d.stop[1], "", 1) == 1) SDL_WaitThread(d.thread, NULL);
     d.thread = NULL;
 }
 
-// The picture that follows the pointer.
 static void draw_icon(SDL_Renderer *r) {
     SDL_Surface *seen = SDL_RenderReadPixels(r, NULL);
     SDL_Surface *s = seen ? SDL_ConvertSurface(seen, SDL_PIXELFORMAT_ARGB8888) : NULL;
@@ -423,9 +405,7 @@ static void draw_icon(SDL_Renderer *r) {
         struct wl_shm_pool *pool = wl_shm_create_pool(d.shm, fd, size);
         d.picture = wl_shm_pool_create_buffer(pool, 0, s->w, s->h, stride, WL_SHM_FORMAT_XRGB8888);
         wl_shm_pool_destroy(pool);
-        // Below and right of the pointer, so that it does not cover the target.
         wl_surface_attach(d.icon, d.picture, 14, 14);
-        // Drawn in pixels of the display, like the window.
         float unit = SDL_GetWindowPixelDensity(d.sdl);
         if (d.viewporter && unit > 0 && unit != 1) {
             d.size = wp_viewporter_get_viewport(d.viewporter, d.icon);
@@ -444,7 +424,6 @@ bool drag_begin(SDL_Renderer *icon, const uint8_t *uris, size_t uris_len, const 
     SDL_LockMutex(d.lock);
     bool ok = d.serial && uris_len <= DATA_LIMIT;
     if (ok) {
-        // A new press: whoever took the last drag and never finished it has had its time.
         end_source();
         d.state.flags &= ~DRAG_ENDED;
         d.uris = copy(uris, uris_len);
@@ -468,13 +447,10 @@ bool drag_begin(SDL_Renderer *icon, const uint8_t *uris, size_t uris_len, const 
     return ok;
 }
 
-// ---- what the main thread asks ----
-
 void drag_poll(DragState *out) {
     SDL_SetAtomicInt(&d.told, 0);
-    SDL_LockMutex(d.lock); // without Wayland there is none, and this does nothing
+    SDL_LockMutex(d.lock);
     *out = d.state;
-    // Told in units of the window; the app draws in pixels.
     float unit = SDL_GetWindowPixelDensity(d.sdl);
     if (unit > 0) {
         out->x *= unit;
@@ -491,7 +467,6 @@ void drag_poll(DragState *out) {
 }
 
 const char *drag_data(void) {
-    // Once ready, nothing writes it until the main thread lets the offer go or another drag enters.
     static char *seen;
     SDL_LockMutex(d.lock);
     free(seen);
@@ -516,12 +491,10 @@ void drag_answer(uint32_t actions, uint32_t preferred) {
 
 void drag_finish(bool done) {
     SDL_LockMutex(d.lock);
-    // Another drag may have come over the window meanwhile. It is not the one that was dropped.
     if (d.offer != d.dropped) {
         SDL_UnlockMutex(d.lock);
         return;
     }
-    // Finishing without an agreed action is a protocol error.
     if (done && d.offer && d.answered && d.actions &&
         (d.offer->action == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY ||
          d.offer->action == WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE))
@@ -531,7 +504,6 @@ void drag_finish(bool done) {
     SDL_UnlockMutex(d.lock);
 }
 
-// SDL's drops arrive as paths; they are put together as the list Wayland would have sent.
 static void add_path(const char *path) {
     size_t need = d.data_len + strlen(path) * 3 + sizeof "file://\r\n";
     char *more = need <= DATA_LIMIT ? realloc(d.data, need) : NULL;
@@ -559,7 +531,6 @@ void drag_sdl(const SDL_Event *e) {
     d.state.offered = d.state.action = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
     d.state.flags |= DRAG_OVER;
     if (e->type == SDL_EVENT_DROP_COMPLETE) {
-        // Also how SDL says that a drag left without letting go.
         d.ready = true;
         d.state.flags = d.data_len ? d.state.flags | DRAG_DROPPED : 0;
     }

@@ -2,12 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-// More than any toolkit needs. A client that goes past it only blurs its own edges.
 enum { STEPS = 1024 };
 
 typedef struct { int64_t left, top, right, bottom; bool add; } Step;
 
-// The adds and subtracts in order: the last one covering a point decides.
 struct Region { int count; Step steps[]; };
 
 static void destroy(struct wl_client *client, struct wl_resource *r) { wl_resource_destroy(r); }
@@ -15,7 +13,6 @@ static void destroy(struct wl_client *client, struct wl_resource *r) { wl_resour
 static void append(struct wl_resource *r, Step step) {
     Region *old = wl_resource_get_user_data(r);
     if (old->count == STEPS || step.right <= step.left || step.bottom <= step.top) return;
-    // Room is taken in powers of two.
     if (!(old->count & (old->count - 1))) {
         size_t room = old->count ? old->count * 2 : 1;
         Region *grown = realloc(old, sizeof *old + room * sizeof *old->steps);
@@ -59,8 +56,6 @@ bool region_has(const Region *region, int x, int y) {
     return false;
 }
 
-// One of the added rectangles that nothing was taken from later. Toolkits add one for all but the
-// rounded corners.
 SDL_Rect region_solid(struct wl_resource *resource) {
     const Region *region = resource ? wl_resource_get_user_data(resource) : NULL;
     const Step *best = NULL;

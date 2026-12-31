@@ -1,69 +1,45 @@
-# Every Vampire setting, with its default.
-# Put only what you change in ~/.config/vampire/vampire.toml, under the same [section].
-# Administrators can set defaults for everyone in /etc/xdg/vampire/vampire.toml.
-# Saving applies at once, except where noted. `vampire check` reports mistakes.
-
 [session]
-autostart = []            # commands to run when the desktop starts
+autostart = []
 
 [theme]
 background = "#110f15"
-surface = "#18151f"       # panels and the login box
-raised = "#231f29"        # inactive title bars and buttons
+surface = "#18151f"
+raised = "#231f29"
 line = "#39333f"
 text = "#f6eef0"
 muted = "#b3a5af"
-accent = "#ff617b"        # selections are this colour, laid over the background
-font = "sans-serif"       # any installed family
-font_size = 14            # scales text and the whole desktop together. Omit for display density (14 to 32).
-# app_scale = 1.25        # 1 to 4. Omit to follow font_size / 14, at least 1.
-wallpaper = "night"       # "night", "none", or the full path of a picture
+accent = "#ff617b"
+font = "sans-serif"
+font_size = 14
+wallpaper = "night"
 
 [layout]
-workspaces = 4            # 1 to 10
-gap = 5                   # pixels around windows
-split_percent = 50        # width of the first window
+workspaces = 4
+gap = 5
+split_percent = 50
 
 [panel]
-show = true               # the top bar. Turn it off to run your own, such as Waybar
+show = true
 clock_24h = true
-hints = true              # the bottom bar with key reminders
+hints = true
 
 [keyboard]
-# mod = "Super"           # what Mod means below. Super, or Alt when Vampire runs in a window.
-layout = ""               # such as "us" or "de,us". Empty follows the system. Applies at next login.
+layout = ""
 variant = ""
-options = ""              # such as "caps:escape,grp:alt_shift_toggle"
-repeat_rate = 25          # per second
-repeat_delay = 600        # milliseconds
+options = ""
+repeat_rate = 25
+repeat_delay = 600
 
 [apps]
-launcher = "switchblade"  # "switchblade", "builtin", or a command
-terminal = ""             # empty picks the first one installed
+launcher = "switchblade"
+terminal = ""
 
 [screenshot]
-folder = ""               # empty is Screenshots in your pictures folder. "~/" works
-
-# One table for each display to change, named as in /sys/class/drm. See the README.
-# [display.HDMI-A-1]
-# order = 1            # 1 to 8, leftmost first. 1 is the primary display
-# off = false
-# mode = "2560x1440"   # or "2560x1440@144". Empty is what the display prefers
+folder = ""
 
 [lock]
-after_minutes = 0         # lock when idle this long. 0 is off. Sleeping always locks.
+after_minutes = 0
 
-# Commands: apps power network bluetooth sound notifications quiet files settings terminal calculator monitor
-#   "volume up" "volume down" "volume mute" "volume mic" "brightness up" "brightness down"
-#   "media play" "media next" "media previous"
-#   "focus next" maximize close reload none
-#   lock sleep logout restart shutdown
-#   "workspace N"   "send N"   "run COMMAND"
-#   screenshot "screenshot window" "screenshot screen"
-# Keys: letters, F1 to F12, Return, Space, Tab, Escape, Print, Plus, arrows (Left…),
-#   VolumeUp, VolumeDown, Mute, MicMute, BrightnessUp, BrightnessDown,
-#   PlayPause, NextTrack, PreviousTrack, Home, End, PageUp, PageDown
-# The same command words work from a terminal: vampire ctl lock
 [keys]
 "Mod+Space" = "apps"
 "F2" = "apps"
@@ -92,5 +68,3 @@ after_minutes = 0         # lock when idle this long. 0 is off. Sleeping always 
 "PlayPause" = "media play"
 "NextTrack" = "media next"
 "PreviousTrack" = "media previous"
-# "Mod+W" = "run firefox"
-# "Mod+1" to "Mod+9" switch workspace. With Shift they move the window there.

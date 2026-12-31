@@ -58,7 +58,7 @@ void present_drawn(int slot, struct wl_list *frames, struct wl_list *list) {
 
 bool present_waiting(int slot) {
     struct wl_list *f = &queues[slot].frames, *b = &queues[slot].feedback;
-    return f->next && (!wl_list_empty(f) || !wl_list_empty(b)); // no lists without clients
+    return f->next && (!wl_list_empty(f) || !wl_list_empty(b));
 }
 
 static void sync_output(Resource *output, void *data) { wp_presentation_feedback_send_sync_output(data, output); }

@@ -1,18 +1,14 @@
 namespace vampire
 
-/// A desktop the greeter can start.
 @derive(Eq, Show)
 struct Session { name: str, exec: str }
 
-/// What the lock screen and the greeter have collected so far.
 @derive(Eq, Show)
 struct Login {
     user: str = ""
     secret: str = ""
     status: str = ""
-    /// Typing goes to the user name.
     naming: bool = false
-    /// The helper checking the password. Answers from any other are stale.
     job: u32 = 0
     attempts: u32 = 0
     users: Vec<str> = []
@@ -40,7 +36,6 @@ fn Login.edit(mut l: Login, key: i32, typed: str) {
     l.status = ""
 }
 
-/// Starts a helper with the password on its stdin. Never in its arguments, which others can read.
 fn Login.submit(mut l: Login, greeter: bool) needs { Jobs } {
     if l.busy() { return }
     if greeter && l.user.is_empty() {
@@ -69,7 +64,6 @@ fn Login.submit(mut l: Login, greeter: bool) needs { Jobs } {
     }
 }
 
-/// True when the helper accepted the password.
 fn Login.finish(mut l: Login, id: u32, status: i32, output: str) -> bool {
     if id != l.job || l.job == 0 { return false }
     l.job = 0
@@ -89,7 +83,6 @@ fn Login.pick_user(mut l: Login, step: u64) {
     l.status = ""
 }
 
-/// People, not services: the range useradd gives to regular accounts.
 fn parse_users(passwd: str) -> Vec<str> {
     let users: Vec<str> = []
     for line in passwd.lines() {
@@ -119,7 +112,6 @@ fn discover_sessions() -> Vec<Session> needs { std.sys.Fs } {
 
 priv const REMEMBER: str = "/var/lib/vampire/last"
 
-/// The previous user and desktop come first, so most people only type a password.
 fn Login.prepare(mut l: Login) needs { std.sys.Fs } {
     l.users = parse_users(std.sys.Fs.read_text("/etc/passwd") ?? "")
     l.sessions = discover_sessions()
@@ -133,7 +125,6 @@ fn Login.prepare(mut l: Login) needs { std.sys.Fs } {
 
 fn Login.remember(l: Login) needs { std.sys.Fs, std.sys.Stdio } {
     let name = if l.session < l.sessions.len() { l.sessions[l.session].name.clone() } else { "" }
-    // Losing this costs a keystroke at the next login.
     try { std.sys.Fs.write_atomic(REMEMBER, "${l.user}\n$name\n")? } catch { e => std.sys.Stdio.eprintln("cannot remember this login: $e") }
 }
 
@@ -144,8 +135,6 @@ priv fn field(reply: str, name: str) -> str {
     if v.get_view(name) is .Some(f) { f.as_str() ?? "" } else { "" }
 }
 
-/// `vampire auth lock` and `vampire auth greet USER COMMAND`, with the password on stdin.
-/// Prints why it refused. Exits with 0 accepted, 1 refused, 2 broken.
 fn authenticate(args: Vec<str>) -> u8 needs { Auth, std.sys.Stdio } fails { std.sys.IoError } {
     let bytes = std.sys.Stdio.read_all_bytes(4096) ?? std.bytes.Bytes.new()
     let password = std.text.from_utf8_lossy(bytes)
@@ -163,11 +152,9 @@ fn authenticate(args: Vec<str>) -> u8 needs { Auth, std.sys.Stdio } fails { std.
 priv fn greet(user: str, command: str, password: str) -> (u8, str) needs { Auth } {
     let reply = ask("{\"type\":\"create_session\",\"username\":${json(user)}}")
     let used = false
-    // PAM may send notices before and after the password. Eight rounds is far more than any needs.
     for _ in 0..8 {
         match field(reply, "type") {
             "success" => {
-                // greetd joins cmd with spaces and runs it through sh after the profile.
                 let cmd = json(command)
                 let started = ask("{\"type\":\"start_session\",\"cmd\":[$cmd],\"env\":[]}")
                 if field(started, "type") == "success" { return (0, "") }

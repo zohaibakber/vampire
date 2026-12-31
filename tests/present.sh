@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# An app is told when each of its frames was shown, and of those that never were.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -43,6 +41,5 @@ await grep -qx "WAYLAND_DISPLAY=vampire-$server" "$tmp/server.log"
 WAYLAND_DISPLAY=vampire-$server timeout 20 "$tmp/probe" 40 >"$tmp/app.log" 2>&1
 grep -qx 'done shown 30 discarded 1 outputs 1' "$tmp/app.log"
 grep -qx 'discarded 1' "$tmp/app.log"
-# A window has no refresh to report.
 grep -Eqx 'shown 0 refresh 0 flags 0' "$tmp/app.log"
 echo 'PASS: each frame reports when it was shown, and the one replaced that it was not.'

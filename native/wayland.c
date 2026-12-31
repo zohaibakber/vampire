@@ -1,5 +1,3 @@
-// C ABI boundary for libwayland resources and SDL texture uploads.
-// No layout, focus or workspace policy here. All callbacks run on the host thread.
 #include <SDL3/SDL.h>
 #include <wayland-server.h>
 #include <unistd.h>
@@ -27,9 +25,9 @@
 #include "generated/idle-inhibit.h"
 #include "generated/idle-inhibit.c"
 
-#define LIMIT 65536      // client offsets and sizes are clamped so box arithmetic cannot overflow
-#define NESTING 16       // subsurfaces deeper than this are not drawn
-#define UNREAD (1 << 20) // bytes a busy client may leave unread before it is disconnected
+#define LIMIT 65536
+#define NESTING 16
+#define UNREAD (1 << 20)
 #define ALL ((1u << SCREENS) - 1)
 
 typedef struct wl_resource Resource;
@@ -39,43 +37,42 @@ typedef struct {
     uint32_t anchor, gravity, adjust;
 } Positioner;
 
-// What one wl_surface.commit carries.
 typedef struct {
     Resource *buffer;
     struct wl_listener gone;
     struct wl_list frames, feedback;
-    SDL_FRect source; // viewport crop of the buffer; empty means all of it
-    int w, h;         // viewport destination; 0 means unset
-    int scale;        // buffer pixels per surface unit, before viewport
-    int dx, dy;       // wl_surface offset
-    SDL_Rect damage;  // buffer pixels that changed since the last upload
-    Region *input;    // where it takes pointer and touch; NULL is everywhere
-    SDL_Rect opaque;  // where nothing shows through it, in surface coordinates
+    SDL_FRect source;
+    int w, h;
+    int scale;
+    int dx, dy;
+    SDL_Rect damage;
+    Region *input;
+    SDL_Rect opaque;
     bool attached, input_set, surface_damage;
 } State;
 
 typedef struct {
     struct wl_list link, frames, feedback;
-    State pending, ready; // requested; committed and, for a synchronized subsurface, awaiting its parent
+    State pending, ready;
     Resource *surface, *xdg, *top, *popup, *sub, *viewport, *fractional;
     Layer *layer;
     ImePopup *ime_popup;
     Region *input;
     SDL_Rect opaque;
-    DmaBuf *dma; // what texture belongs to; NULL when the surface owns it (shm)
+    DmaBuf *dma;
     int logical_w, logical_h;
-    int w, h; // physical extent, set with source when there is a texture
-    SDL_FRect source; // of the buffer
-    uint64_t parent; // of a subsurface or a popup
-    int offset_x, offset_y; // from the parent surface (sub) or parent window geometry (popup)
-    int next_x, next_y; // offset of a subsurface once its parent commits
-    int host_x, host_y; // where the window geometry was last drawn, on its display
-    int screen; // the display it is on, which the client has been told; -1 for none
+    int w, h;
+    SDL_FRect source;
+    uint64_t parent;
+    int offset_x, offset_y;
+    int next_x, next_y;
+    int host_x, host_y;
+    int screen;
     SDL_Rect geometry, next_geometry;
     Positioner rule;
     SDL_Texture *texture;
-    uint64_t version, since; // of its content: now, and when it was last drawn
-    SDL_Rect changed;        // between those two, in pixels of the buffer
+    uint64_t version, since;
+    SDL_Rect changed;
     uint64_t id;
     char *title;
     uint64_t xserial;
@@ -84,25 +81,25 @@ typedef struct {
     uint32_t configure_serial;
     int width, height;
     bool configured, acked, visible, known, active;
-    bool answer; // the client asked for a state and waits for any configure
-    bool sync, waiting, below; // subsurface: tied to its parent's commits, has one ready, under its parent
-    bool drawn, shown; // this frame; on screen for hit testing
+    bool answer;
+    bool sync, waiting, below;
+    bool drawn, shown;
     bool grab, dismissed;
     bool cursor, drag_icon, drag_active;
-    bool xicon; // the picture an X client drags, which takes no input
+    bool xicon;
 } Surface;
 
 static Surface *cursor;
-static bool cursor_hidden; // by the client under the pointer
+static bool cursor_hidden;
 static struct wl_display *display;
-static SDL_Rect usable[SCREENS]; // what layer exclusive zones leave of each display
+static SDL_Rect usable[SCREENS];
 static int focused_screen;
-static uint64_t on_demand, window_focus; // layer surface holding on-demand keys; Blood's last choice
+static uint64_t on_demand, window_focus;
 static bool layer_keys, gpu_buffers;
 static struct wl_list surfaces;
 static SDL_Renderer *renderer;
 static uint64_t serial;
-static unsigned dirty; // a bit for each display that has to repaint
+static unsigned dirty;
 
 static void add_damage(State *c, int x, int y, int w, int h) {
     SDL_Rect r = {x, y, w, h};
@@ -133,7 +130,6 @@ static void set_buffer(State *c, Resource *buffer) {
     wl_resource_add_destroy_listener(buffer, &c->gone);
 }
 
-// Hand a changed input region on to the next stage.
 static void move_input(State *from, Region **to) {
     if (!from->input_set) return;
     free(*to);
@@ -142,7 +138,6 @@ static void move_input(State *from, Region **to) {
     from->input_set = false;
 }
 
-// Give back a committed buffer that will never be shown.
 static void discard(State *c) {
     if (c->buffer) wl_buffer_send_release(c->buffer);
     drop_buffer(c);
@@ -170,16 +165,14 @@ static void drop_texture(Surface *s) {
 static Surface *by_id(uint64_t id);
 static void update_cursor(void);
 
-// Repaint the displays that show s.
 static void damage(const Surface *s) {
     for (int i = 0; i < NESTING && s && s->parent; i++) s = by_id(s->parent);
     if (!s) return;
     if (s == cursor) { update_cursor(); return; }
-    if (s->menu || s->drag_active || s->ime_popup) dirty = ALL; // an X menu without a parent may lie across several
+    if (s->menu || s->drag_active || s->ime_popup) dirty = ALL;
     else if ((s->layer || s->shown) && s->screen >= 0) dirty |= 1u << s->screen;
 }
 
-// Tell the client which display its surface is on.
 static void put(Surface *s, int screen) {
     if (s->screen == screen || !s->surface) return;
     screen_enter(s->surface, s->screen, false);
@@ -202,7 +195,6 @@ static Surface *by_id(uint64_t id) {
     return NULL;
 }
 
-// The toplevel or layer surface a popup or subsurface chain hangs from.
 static Surface *root_of(Surface *s) {
     for (int i = 0; i < NESTING && s && (s->popup || s->sub); i++) s = by_id(s->parent);
     return s;
@@ -222,7 +214,6 @@ static void resize_surface(Surface *s) {
     s->h = pixels(s, s->logical_h);
 }
 
-// Where drawing region to dst hides what is below, going by what the client says.
 static SDL_FRect solid(const Surface *s, SDL_FRect region, SDL_FRect dst) {
     SDL_Rect o = s->opaque;
     if (SDL_RectEmpty(&o)) return (SDL_FRect){0};
@@ -238,7 +229,6 @@ static SDL_FRect solid(const Surface *s, SDL_FRect region, SDL_FRect dst) {
     return (SDL_FRect){dst.x + (left - region.x) * x, dst.y + (top - region.y) * y, (right - left) * x, (bottom - top) * y};
 }
 
-// Draw region, in physical pixels, to dst.
 static void render(const Surface *s, SDL_FRect region, SDL_FRect dst) {
     float x = s->source.w / s->w, y = s->source.h / s->h;
     SDL_FRect src = {s->source.x + region.x * x, s->source.y + region.y * y, region.w * x, region.h * y};
@@ -247,7 +237,6 @@ static void render(const Surface *s, SDL_FRect region, SDL_FRect dst) {
     scene_image(renderer, &image);
 }
 
-// The part of the surface that is the window, without client-side shadows.
 static SDL_Rect geometry(const Surface *s) {
     SDL_Rect full = {0, 0, s->texture ? s->w : 0, s->texture ? s->h : 0}, out;
     if (s->geometry.w > 0) {
@@ -316,7 +305,6 @@ uint64_t vp_activation(void) {
     return id;
 }
 
-// The surface and its role resources can disappear in any order on disconnect.
 static void destroyed(Resource *r) {
     Surface *s = wl_resource_get_user_data(r);
     if (r == s->surface) {
@@ -371,7 +359,6 @@ static void destroyed(Resource *r) {
 static Resource *create(struct wl_client *client, const struct wl_interface *type,
                         int version, uint32_t id, Surface *s);
 
-// Place every layer surface, exclusive ones first so the rest avoid them.
 static void arrange_screen(int screen) {
     SDL_Rect box = screen_box(screen), out = {0, 0, box.w, box.h};
     usable[screen] = out;
@@ -406,7 +393,6 @@ static void arrange(void) {
     for (int i = 0; i < SCREENS; i++) arrange_screen(i);
 }
 
-// A surface keeps its first role for good, but may be a cursor or a drag icon again.
 static bool is_window(const Surface *s) {
     return s->xdg || s->top || s->popup || s->sub || s->layer || s->ime_popup || s->xrole;
 }
@@ -423,7 +409,6 @@ static void *claim_layer(Resource *manager, Resource *surface, Resource *output,
         return NULL;
     }
     s->layer = layer;
-    // On the display asked for, else the focused one. With that gone there is nowhere to go.
     int screen = output ? screen_of(output) : focused_screen;
     put(s, screen);
     if (screen < 0 || SDL_RectEmpty(&(SDL_Rect){0, 0, screen_box(screen).w, screen_box(screen).h})) layer_close(layer);
@@ -437,7 +422,6 @@ static void layer_gone(void *owner) {
     arrange();
 }
 
-// A popup created without an xdg parent is adopted by a layer surface.
 static void adopt_popup(void *owner, Resource *xdg_popup) {
     Surface *parent = owner, *s = wl_resource_get_user_data(xdg_popup);
     if (s->popup != xdg_popup || s->parent) return;
@@ -473,7 +457,7 @@ static const ImeHost ime_host = {claim_ime_popup, ime_popup_gone, ime_dirty};
 static void viewport_gone(Resource *r) {
     Surface *s = wl_resource_get_user_data(r);
     s->viewport = NULL;
-    s->pending.source = (SDL_FRect){0}; // takes effect on the next commit
+    s->pending.source = (SDL_FRect){0};
     s->pending.w = s->pending.h = 0;
 }
 
@@ -522,8 +506,7 @@ static void get_viewport(struct wl_client *client, Resource *manager, uint32_t i
     s->viewport = r;
 }
 
-// A video or a presentation keeps the screen from locking while its surface shows.
-static struct wl_list inhibitors; // of zwp_idle_inhibitor_v1; the user data is the surface's id
+static struct wl_list inhibitors;
 
 static void inhibitor_gone(Resource *r) {
     wl_list_remove(wl_resource_get_link(r));
@@ -566,11 +549,9 @@ static void bind_viewporter(struct wl_client *client, void *data, uint32_t versi
     wl_resource_set_implementation(r, &viewporter_impl, NULL, NULL);
 }
 
-// -1, 0 or 1: which side of an axis an xdg_positioner anchor or gravity names.
 static int side_x(uint32_t e) { return e == 3 || e == 5 || e == 6 ? -1 : e == 4 || e == 7 || e == 8; }
 static int side_y(uint32_t e) { return e == 1 || e == 5 || e == 7 ? -1 : e == 2 || e == 6 || e == 8; }
 
-// One axis of the positioner: flip if that alone fits, else slide inside [lo, hi), as the client allows.
 static int place(int start, int length, int anchor, int gravity, int size, int offset,
                  bool flip, bool slide, int lo, int hi) {
     int at = start + (anchor + 1) * length / 2 + (gravity - 1) * size / 2 + offset;
@@ -583,7 +564,7 @@ static int place(int start, int length, int anchor, int gravity, int size, int o
 static void popup_configure(Surface *s) {
     const Positioner *p = &s->rule;
     Surface *parent = by_id(s->parent);
-    bool placed = parent && parent->shown; // otherwise there is nothing to constrain against
+    bool placed = parent && parent->shown;
     SDL_Rect screen = screen_box(placed ? parent->screen : -1);
     int left = placed ? -logical(parent->host_x, output_scale) : INT_MIN / 2;
     int top = placed ? -logical(parent->host_y, output_scale) : INT_MIN / 2;
@@ -602,7 +583,6 @@ static void popup_configure(Surface *s) {
     s->configured = true;
 }
 
-// The viewport's crop and scale, applied to whatever buffer is current.
 static void apply_size(Surface *s) {
     SDL_FRect all = {0, 0, s->texture->w, s->texture->h}, from = s->ready.source;
     Resource *viewport = s->viewport ? s->viewport : s->surface;
@@ -630,25 +610,22 @@ static void apply_size(Surface *s) {
 
 static bool upload(Surface *s);
 
-// Put the ready state on screen.
 static void show(Surface *s) {
     State *c = &s->ready;
     wl_list_insert_list(s->frames.prev, &c->frames);
     wl_list_init(&c->frames);
-    present_discard(&s->feedback); // it was for the content before
+    present_discard(&s->feedback);
     wl_list_insert_list(&s->feedback, &c->feedback);
     wl_list_init(&c->feedback);
     move_input(c, &s->input);
     damage(s);
-    // Discard what will never be shown, such as popups whose client has not seen popup_done yet.
     if (s->dismissed || (s->layer && s->layer->closed)) {
         discard(c);
         return;
     }
-    // Many clients draw a cursor before they set it, so without a role the content waits for one.
     if (!s->cursor && !s->xrole && !s->sub && !s->layer && !s->drag_icon && !s->ime_popup &&
         !(s->xdg && (s->top || s->popup))) return;
-    if (!c->buffer && !s->texture) c->attached = false; // nothing to take down
+    if (!c->buffer && !s->texture) c->attached = false;
     s->geometry = s->next_geometry;
     s->opaque = c->opaque;
     if (s->layer && !layer_commit(s->layer)) return;
@@ -658,7 +635,6 @@ static void show(Surface *s) {
             s->configured = true;
             arrange();
         }
-        // The initial empty commit requests a configure.
         else if (s->popup && !s->configured) popup_configure(s);
         else if (s->top && !s->configured) s->visible = true;
         return;
@@ -683,12 +659,12 @@ static void show(Surface *s) {
     SDL_Rect news = c->damage;
     DmaBuf *dma = dmabuf_from(c->buffer);
     if (dma) {
-        if (!dmabuf_texture(dma)) { // a failed import: keep what is on screen
+        if (!dmabuf_texture(dma)) {
             drop_buffer(c);
             return;
         }
         if (dma != s->dma) {
-            dmabuf_hold(dma); // released when another buffer replaces it
+            dmabuf_hold(dma);
             drop_texture(s);
             s->dma = dma;
             s->texture = dmabuf_texture(dma);
@@ -698,7 +674,6 @@ static void show(Surface *s) {
         if (!upload(s)) return;
     }
     drop_buffer(c);
-    // Without a word on what is new, everything is.
     c->damage = (SDL_Rect){0};
     if (SDL_RectEmpty(&news)) news = (SDL_Rect){0, 0, s->texture->w, s->texture->h};
     if (SDL_RectEmpty(&s->changed)) s->changed = news;
@@ -712,7 +687,6 @@ static void show(Surface *s) {
     }
 }
 
-// A synchronized subsurface, or any below one, changes only together with its parent.
 static bool synchronized(const Surface *s) {
     for (int i = 0; i < NESTING && s && s->sub; i++, s = by_id(s->parent))
         if (s->sync) return true;
@@ -755,7 +729,6 @@ static void commit(Surface *s) {
         s->offset_y = clamped(s->offset_y + from->dy);
     }
     from->dx = from->dy = 0;
-    // Scale and viewport can be set after damage in the same commit.
     if (from->surface_damage && (from->scale != 1 || from->w || from->source.w > 0))
         add_damage(to, 0, 0, LIMIT, LIMIT);
     else add_damage(to, from->damage.x, from->damage.y, from->damage.w, from->damage.h);
@@ -779,14 +752,12 @@ static void commit(Surface *s) {
     else apply(s, 0);
 }
 
-// Next to a sibling, or directly above or below the parent.
 static void restack(Surface *s, Surface *other, bool above) {
     bool parent = other->id == s->parent;
     if (other == s || (!parent && (!other->sub || other->parent != s->parent))) {
         wl_resource_post_error(s->sub, WL_SUBSURFACE_ERROR_BAD_SURFACE, "not a sibling or the parent");
         return;
     }
-    // Only the order among siblings matters: they are drawn in list order, those below their parent first.
     s->below = parent ? !above : other->below;
     wl_list_remove(&s->link);
     if (parent) wl_list_insert(above ? &surfaces : surfaces.prev, &s->link);
@@ -794,7 +765,6 @@ static void restack(Surface *s, Surface *other, bool above) {
     damage(s);
 }
 
-// Copy a wl_shm buffer into the surface's own texture and give the buffer back.
 static bool upload(Surface *s) {
     struct wl_shm_buffer *buf = wl_shm_buffer_get(s->ready.buffer);
     if (!buf) {
@@ -802,7 +772,7 @@ static bool upload(Surface *s) {
         return false;
     }
     int w = wl_shm_buffer_get_width(buf), h = wl_shm_buffer_get_height(buf);
-    if (wl_shm_buffer_get_stride(buf) / 4 < w) { // libwayland only checks it against the width
+    if (wl_shm_buffer_get_stride(buf) / 4 < w) {
         wl_resource_post_error(s->surface, WL_SURFACE_ERROR_INVALID_SIZE, "stride shorter than a row");
         return false;
     }
@@ -815,9 +785,8 @@ static bool upload(Surface *s) {
     bool fresh = !s->texture;
     if (fresh) s->texture = SDL_CreateTexture(renderer, fmt, SDL_TEXTUREACCESS_STREAMING, w, h);
     if (!s->texture) { wl_client_post_no_memory(wl_resource_get_client(s->surface)); return false; }
-    if (fmt == SDL_PIXELFORMAT_ARGB8888) // wl_shm alpha is premultiplied
+    if (fmt == SDL_PIXELFORMAT_ARGB8888)
         SDL_SetTextureBlendMode(s->texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
-    // Only what changed. Everything for a new texture, or a client that did not say.
     SDL_Rect all = {0, 0, w, h}, part = all;
     if (!fresh && !SDL_RectEmpty(&s->ready.damage) && !SDL_GetRectIntersection(&all, &s->ready.damage, &part))
         part = (SDL_Rect){0};
@@ -838,7 +807,6 @@ static void create_positioner(struct wl_client *client, int version, uint32_t id
 static void get_popup(Surface *s, Resource *xdg, uint32_t id, Resource *parent, Resource *positioner);
 static void configure(Surface *s, int w, int h, bool active);
 
-// libwayland validates request types and decodes the argument union before dispatch.
 static int request(const void *type, void *target, uint32_t op,
                    const struct wl_message *msg, union wl_argument *a) {
     Resource *r = target;
@@ -864,7 +832,7 @@ static int request(const void *type, void *target, uint32_t op,
                 scale_prefer(s->surface, NULL);
             } else wl_client_post_no_memory(client);
         } else region_create(client, a[0].n);
-    } else if (op == 0) { // destroy, on every other advertised interface
+    } else if (op == 0) {
         wl_resource_destroy(r);
     } else if (type == &wl_subcompositor_interface) {
         Surface *child = wl_resource_get_user_data((Resource *)a[1].o);
@@ -881,14 +849,14 @@ static int request(const void *type, void *target, uint32_t op,
     } else if (type == &wl_subsurface_interface && op == 1) {
         s->next_x = clamped(a[0].i);
         s->next_y = clamped(a[1].i);
-    } else if (type == &wl_subsurface_interface && (op == 2 || op == 3)) { // place_above, place_below
+    } else if (type == &wl_subsurface_interface && (op == 2 || op == 3)) {
         restack(s, wl_resource_get_user_data((Resource *)a[0].o), op == 2);
-    } else if (type == &wl_subsurface_interface) { // set_sync, set_desync
+    } else if (type == &wl_subsurface_interface) {
         s->sync = op == 4;
         if (s->waiting && !synchronized(s)) apply(s, 0);
     } else if (type == &wl_surface_interface) {
         switch (op) {
-        case 1: // attach
+        case 1:
             set_buffer(&s->pending, (Resource *)a[0].o);
             if (wl_resource_get_version(r) < 5) {
                 s->pending.dx = clamped(a[1].i);
@@ -896,36 +864,36 @@ static int request(const void *type, void *target, uint32_t op,
             } else if (a[1].i || a[2].i)
                 wl_resource_post_error(r, WL_SURFACE_ERROR_INVALID_OFFSET, "use wl_surface.offset");
             break;
-        case 2: // damage, in surface coordinates, which a viewport or scale takes away from the buffer's
+        case 2:
             s->pending.surface_damage = true;
             add_damage(&s->pending, clamped(a[0].i), clamped(a[1].i), clamped(a[2].i), clamped(a[3].i));
             break;
-        case 7: // set_buffer_transform
+        case 7:
             if (a[0].i != WL_OUTPUT_TRANSFORM_NORMAL)
                 wl_resource_post_error(r, WL_SURFACE_ERROR_INVALID_TRANSFORM, "only normal transform supported");
             break;
-        case 8: // set_buffer_scale
+        case 8:
             if (a[0].i <= 0) wl_resource_post_error(r, WL_SURFACE_ERROR_INVALID_SCALE, "nonpositive scale");
             else s->pending.scale = a[0].i;
             break;
-        case 10: // offset
+        case 10:
             s->pending.dx = clamped(a[0].i);
             s->pending.dy = clamped(a[1].i);
             break;
-        case 9: // damage_buffer
+        case 9:
             add_damage(&s->pending, clamped(a[0].i), clamped(a[1].i), clamped(a[2].i), clamped(a[3].i));
             break;
-        case 3: { // frame
+        case 3: {
             Resource *cb = wl_resource_create(client, &wl_callback_interface, 1, a[0].n);
             if (!cb) { wl_client_post_no_memory(client); break; }
             wl_resource_set_destructor(cb, drop_frame);
             wl_list_insert(s->pending.frames.prev, wl_resource_get_link(cb));
             break;
         }
-        case 4: // set_opaque_region
+        case 4:
             s->pending.opaque = region_solid((Resource *)a[0].o);
             break;
-        case 5: // set_input_region
+        case 5:
             free(s->pending.input);
             s->pending.input = a[0].o ? region_copy((Resource *)a[0].o) : NULL;
             s->pending.input_set = true;
@@ -940,7 +908,7 @@ static int request(const void *type, void *target, uint32_t op,
             if (!s || has_role(s)) {
                 wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "surface already has a role");
             } else {
-                discard(&s->ready); // left from its last use
+                discard(&s->ready);
                 s->xdg = create(client, &xdg_surface_interface, wl_resource_get_version(r), a[0].n, s);
             }
         }
@@ -953,7 +921,6 @@ static int request(const void *type, void *target, uint32_t op,
         if (op == 2) get_popup(s, r, a[0].n, (Resource *)a[1].o, (Resource *)a[2].o);
         if (op == 3 && a[2].i > 0 && a[3].i > 0)
             s->next_geometry = (SDL_Rect){clamped(a[0].i), clamped(a[1].i), clamped(a[2].i), clamped(a[3].i)};
-        // A popup that is repositioned early has several on their way. Any of them will do.
         if (op == 4 && s->configured && (int32_t)(a[0].u - s->configure_serial) >= 0) s->acked = true;
     } else if (type == &xdg_positioner_interface) {
         Positioner *p = wl_resource_get_user_data(r);
@@ -966,22 +933,21 @@ static int request(const void *type, void *target, uint32_t op,
         else if (op == 4) p->gravity = a[0].u;
         else if (op == 5) p->adjust = a[0].u;
         else if (op == 6) { p->dx = clamped(a[0].i); p->dy = clamped(a[1].i); }
-    } else if (type == &xdg_popup_interface && op == 2) { // reposition
+    } else if (type == &xdg_popup_interface && op == 2) {
         s->rule = *(Positioner *)wl_resource_get_user_data((Resource *)a[0].o);
         if (s->configured && !s->dismissed) {
             xdg_popup_send_repositioned(r, a[1].u);
             popup_configure(s);
         }
-    } else if (type == &xdg_popup_interface && op == 1) { // grab
+    } else if (type == &xdg_popup_interface && op == 1) {
         if (s->texture) wl_resource_post_error(r, XDG_POPUP_ERROR_INVALID_GRAB, "already mapped");
         else s->grab = true;
-    } else if (type == &xdg_toplevel_interface && op == 2) { // set_title
+    } else if (type == &xdg_toplevel_interface && op == 2) {
         free(s->title);
         s->title = strdup(a[0].s);
         damage(s);
     } else if (type == &xdg_toplevel_interface && op >= 9 && op <= 12) {
-        // The tiler decides sizes, so maximize changes nothing, but the client may wait for an answer.
-        if (op >= 11) s->full = op == 11; // on the display it is on, whichever it asks for
+        if (op >= 11) s->full = op == 11;
         s->answer = true;
         damage(s);
         if (s->acked) configure(s, s->width, s->height, s->active);
@@ -1008,7 +974,6 @@ static void create_positioner(struct wl_client *client, int version, uint32_t id
 
 static void get_popup(Surface *s, Resource *xdg, uint32_t id, Resource *parent_xdg, Resource *positioner) {
     Surface *parent = parent_xdg ? wl_resource_get_user_data(parent_xdg) : NULL;
-    // Without an xdg parent, zwlr_layer_surface_v1.get_popup names one before the first commit.
     const Positioner *p = wl_resource_get_user_data(positioner);
     if (!s->surface || s->top || s->popup) {
         wl_resource_post_error(xdg, XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED, "invalid popup");
@@ -1028,7 +993,6 @@ static void get_popup(Surface *s, Resource *xdg, uint32_t id, Resource *parent_x
     s->popup = create(wl_resource_get_client(xdg), &xdg_popup_interface, wl_resource_get_version(xdg), id, s);
     s->parent = parent ? parent->id : 0;
     s->rule = *p;
-    // List order is stacking order: a newer popup is above its parent and older popups.
     wl_list_remove(&s->link);
     wl_list_insert(surfaces.prev, &s->link);
 }
@@ -1041,7 +1005,6 @@ static void bind_global(struct wl_client *client, void *data, uint32_t version, 
     } else create(client, data, version, id, NULL);
 }
 
-// A client that binds a display late still hears which of its surfaces are on it.
 static void output_bound(int screen, Resource *output) {
     Surface *s;
     wl_list_for_each(s, &surfaces, link)
@@ -1056,7 +1019,6 @@ static Surface *mapped(uint64_t id) {
     return NULL;
 }
 
-// popup_done to grabbing popups not rooted at keep (0: all of them), topmost first.
 static bool dismiss(uint64_t keep) {
     bool any = false;
     Surface *s;
@@ -1071,7 +1033,6 @@ static bool dismiss(uint64_t keep) {
     return any;
 }
 
-// The layer surface that takes the keyboard from the windows, if one is on screen.
 static Surface *layer_keyboard(void) {
     Surface *s, *best = NULL;
     int best_rank = 0;
@@ -1082,7 +1043,7 @@ static Surface *layer_keyboard(void) {
         int rank = 0;
         if (s != root) rank = s->grab && !s->dismissed && s->texture ? 4 : 0;
         else if (rule->keyboard == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
-                 rule->layer >= ZWLR_LAYER_SHELL_V1_LAYER_TOP) rank = rule->layer; // 2 or 3
+                 rule->layer >= ZWLR_LAYER_SHELL_V1_LAYER_TOP) rank = rule->layer;
         else if (rule->keyboard && root->id == on_demand) rank = 1;
         if (rank && rank >= best_rank) {
             best = root;
@@ -1094,13 +1055,13 @@ static Surface *layer_keyboard(void) {
 
 void vp_focus(int screen, uint64_t id) {
     focused_screen = screen;
-    if (id != window_focus) on_demand = 0; // the user moved to another window
+    if (id != window_focus) on_demand = 0;
     window_focus = id;
     Surface *s, *popup;
     Surface *layer = layer_keyboard();
     layer_keys = layer;
     if (layer) id = layer->id;
-    if (id) dismiss(id); // a grab does not outlive its window's focus
+    if (id) dismiss(id);
     s = mapped(id);
     if (s) wl_list_for_each_reverse(popup, &surfaces, link) {
         if (popup->grab && popup->texture && root_of(popup) == s) {
@@ -1112,22 +1073,16 @@ void vp_focus(int screen, uint64_t id) {
     seat_focus(s ? s->surface : NULL);
 }
 
-// Keep the client's pixel grid intact when it followed the configure. Preserve
-// the old fit-to-tile behaviour while waiting for a resize or for a fixed-size app.
 static int tile_extent(const Surface *s, int size, int tile) {
     if (output_scale == ONE || s->xrole) return tile;
     return size == pixels(s, logical(tile, output_scale)) ? size : tile;
 }
 
-// All hit tests use physical pixels. Only the final surface-local point crosses
-// the protocol boundary, retaining fractional positions for high-density clients.
 static wl_fixed_t local(const Surface *s, int n) {
     if (output_scale == ONE || s->xrole) return wl_fixed_from_int(n);
     return wl_fixed_from_double((double)n * ONE / output_scale);
 }
 
-// A shadow's inset was rounded for rendering. Add the exact logical inset
-// back after converting the point, so input at the window origin stays exact.
 static bool surface_point(const Surface *s, int x, int y, SDL_Rect g, int *lx, int *ly) {
     *lx = local(s, x) + wl_fixed_from_int(logical(g.x, output_scale));
     *ly = local(s, y) + wl_fixed_from_int(logical(g.y, output_scale));
@@ -1155,7 +1110,6 @@ static Resource *hit_subsurfaces(const Surface *parent, int sx, int sy, bool bel
 static Resource *hit_tile(Surface *s, int x, int y, int *lx, int *ly) {
     if (!s) return NULL;
     int sx = s->host_x + x, sy = s->host_y + y;
-    // A grabbed pointer goes on past the edges of the tile, where only the window itself follows it.
     bool inside = SDL_PointInRect(&(SDL_Point){sx, sy}, &(SDL_Rect){s->host_x, s->host_y, s->width, s->height});
     Resource *sub = inside ? hit_subsurfaces(s, sx, sy, false, 0, lx, ly) : NULL;
     if (sub) return sub;
@@ -1176,15 +1130,12 @@ void vp_pointer(uint64_t id, int x, int y) {
 
 bool vp_layer_focused(void) { return layer_keys; }
 
-// A click decides which on-demand layer surface, if any, wants the keyboard.
 static void pressed(Resource *surface) {
     Surface *root = surface ? root_of(wl_resource_get_user_data(surface)) : NULL;
     if (root && root->ime_popup) return;
     on_demand = root && root->layer && root->layer->rule.keyboard ? root->id : 0;
 }
 
-// The client under the pointer sets its image, or hides it without a surface. Without a client
-// it is the arrow again.
 void vp_cursor(Resource *pointer, Resource *surface, int x, int y) {
     Surface *s = surface ? wl_resource_get_user_data(surface) : NULL;
     if (s && (is_window(s) || s->drag_icon)) {
@@ -1253,8 +1204,6 @@ static const DragHost drag_host = {claim_drag_icon, release_drag_icon, drag_dirt
 
 bool vp_dmabuf(void) { return gpu_buffers; }
 
-// SDL uses GLX on X11 unless told otherwise, and only EGL can import dmabufs.
-// Disable SDL's touch-to-mouse emulation so touch reaches wl_touch without duplicating pointer events.
 void vp_prepare(void) {
     SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
@@ -1321,7 +1270,6 @@ int vp_dispatch(void) {
     return changed;
 }
 
-// Drain one map/unmap notification. Only Blood holds workspace membership.
 uint64_t vp_change(bool *opened) {
     Surface *s, *next;
     wl_list_for_each_safe(s, next, &surfaces, link) {
@@ -1365,7 +1313,6 @@ static void configure(Surface *s, int w, int h, bool active) {
     s->answer = false;
 }
 
-// x, y is where the parent's surface origin is on screen.
 static void draw_subsurfaces(const Surface *parent, int x, int y, bool below, int depth) {
     if (depth == NESTING) return;
     Surface *s;
@@ -1374,7 +1321,6 @@ static void draw_subsurfaces(const Surface *parent, int x, int y, bool below, in
         int dx = pixels(s, s->offset_x), dy = pixels(s, s->offset_y);
         s->host_x = x + dx;
         s->host_y = y + dy;
-        // Adjacent subsurfaces must use the same rounded edge.
         if (output_scale != ONE) {
             s->w = pixels(s, s->offset_x + s->logical_w) - dx;
             s->h = pixels(s, s->offset_y + s->logical_h) - dy;
@@ -1393,7 +1339,7 @@ const char *vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
         if (s->id != id || !s->visible) continue;
         put(s, out_painting());
         if (s->xid) {
-            SDL_Rect screen = screen_box(s->screen); // X11 has one space for every display
+            SDL_Rect screen = screen_box(s->screen);
             x_configure(s->xid, screen.x + x, screen.y + y, w, h);
             s->width = w;
             s->height = h;
@@ -1413,10 +1359,8 @@ const char *vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
     return NULL;
 }
 
-// An X menu without a parent is placed on the desktop, not on a display.
 static bool floating(const Surface *s) { return s->menu && !s->parent; }
 
-// Where a popup is on a display. False if it is not on it.
 static bool popup_box(const Surface *s, int screen, SDL_Rect *box) {
     if ((!s->popup && !s->menu) || !s->texture) return false;
     SDL_Rect g = geometry(s), out = screen_box(screen);
@@ -1428,7 +1372,6 @@ static bool popup_box(const Surface *s, int screen, SDL_Rect *box) {
     return SDL_HasRectIntersection(box, &(SDL_Rect){0, 0, out.w, out.h});
 }
 
-// A layer surface's popups go with the top layers, whenever Blood draws the other popups.
 static void draw_popups(bool of_layers) {
     int screen = out_painting();
     Surface *s;
@@ -1436,7 +1379,7 @@ static void draw_popups(bool of_layers) {
         if ((!s->popup && !s->menu) || !s->texture || (root_of(s) && root_of(s)->layer) != of_layers) continue;
         SDL_Rect box;
         if (!floating(s)) {
-            Surface *parent = by_id(s->parent); // earlier in the list, so already drawn
+            Surface *parent = by_id(s->parent);
             if (!parent || parent->screen != screen || !parent->drawn) continue;
             s->host_x = parent->host_x + pixels(s, s->offset_x);
             s->host_y = parent->host_y + pixels(s, s->offset_y);
@@ -1452,7 +1395,6 @@ static void draw_popups(bool of_layers) {
     }
 }
 
-// Popups are drawn after every window.
 void vp_draw_popups(void) { draw_popups(false); }
 
 static bool in_band(const Surface *s, int screen, int level, bool above) {
@@ -1460,7 +1402,6 @@ static bool in_band(const Surface *s, int screen, int level, bool above) {
            above == (level >= ZWLR_LAYER_SHELL_V1_LAYER_TOP);
 }
 
-// Background and bottom layers go below the windows (above = false), top and overlay above.
 void vp_draw_layers(bool above) {
     for (int level = 0; level <= ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY; level++) {
         Surface *s;
@@ -1517,7 +1458,6 @@ static Resource *find_layer(int screen, int x, int y, bool above, int *lx, int *
     return NULL;
 }
 
-// Like vp_popup_pointer, for the layer surfaces of one band.
 bool vp_layer_pointer(int screen, int x, int y, bool above) {
     int lx = 0, ly = 0;
     Resource *hit = find_layer(screen, x, y, above, &lx, &ly);
@@ -1526,7 +1466,6 @@ bool vp_layer_pointer(int screen, int x, int y, bool above) {
     return true;
 }
 
-// How far exclusive zones reach in from each edge, in physical pixels.
 void vp_exclusive(int *top, int *right, int *bottom, int *left) {
     int screen = out_painting();
     SDL_Rect out = screen_box(screen), u;
@@ -1553,7 +1492,6 @@ static Surface *nth_ime_popup(int index) {
     return NULL;
 }
 
-// Where the text cursor is on its display, in pixels. An app that never told gets its corner.
 static bool ime_cursor(int *screen, SDL_Rect *out) {
     SDL_Rect cur = {0};
     bool known = false;
@@ -1575,7 +1513,6 @@ static bool ime_cursor(int *screen, SDL_Rect *out) {
     } else if (s->top) {
         cur.x -= g.x;
         cur.y -= g.y;
-        // An app that has not followed a new size yet is drawn stretched.
         if (g.w > 0 && g.h > 0 && s->width > 0 && s->height > 0) {
             int w = tile_extent(s, g.w, s->width), h = tile_extent(s, g.h, s->height);
             cur = (SDL_Rect){(int64_t)cur.x * w / g.w, (int64_t)cur.y * h / g.h,
@@ -1663,7 +1600,6 @@ bool vp_touch_ime_down(int32_t id, int screen, int x, int y) {
     return true;
 }
 
-// If a drawn popup contains the host point, move pointer focus there and return true.
 bool vp_popup_pointer(int screen, int x, int y) {
     int lx = 0, ly = 0;
     Resource *hit = find_popup(screen, x, y, false, true, &lx, &ly);
@@ -1680,8 +1616,6 @@ static Surface *held_menu(void) {
 
 bool vp_popup_held(void) { return held_menu() != NULL; }
 
-// An X menu keeps the pointer while a button is held on it, wherever that goes. Xwayland has no other
-// way to follow a drag out of one.
 bool vp_popup_motion(int screen, int x, int y) {
     Surface *s = held_menu();
     if (!s) return false;
@@ -1693,10 +1627,9 @@ bool vp_popup_motion(int screen, int x, int y) {
     return true;
 }
 
-// Send popup_done to every grabbing popup. True if there were any.
 bool vp_dismiss_popups(void) { return dismiss(0); }
 
-static int drag_screen; // the display the drag was last over
+static int drag_screen;
 
 void vp_draw_drag_icon(void) {
     int x = 0, y = 0;
@@ -1835,7 +1768,6 @@ void vp_presented(int screen) {
     Surface *s;
     wl_list_for_each(s, &surfaces, link) {
         if (s->screen != screen) continue;
-        // Withhold frame callbacks while a workspace is hidden.
         if (s->drawn) present_drawn(screen, &s->frames, &s->feedback);
         else if (s->visible && s->active) configure(s, s->width, s->height, false);
         if (s->drawn) {
@@ -1853,7 +1785,6 @@ void vp_landed(int slot, Landing landing) {
     wl_display_flush_clients(display);
 }
 
-// Nothing may take input any more: the screen is locking.
 void vp_hide(void) {
     seat_pointer(NULL, 0, 0);
     Surface *s;
@@ -1881,7 +1812,6 @@ void vp_scale(int scale) {
     wl_display_flush_clients(display);
 }
 
-// A display arrived, moved or changed size.
 void vp_screen(int screen, int x, int y, int w, int h, int mhz, int mm_w, int mm_h,
                const char *name, size_t name_len, const char *about, size_t about_len) {
     screen_set(screen, (SDL_Rect){x, y, w, h}, mhz, mm_w, mm_h, name, name_len, about, about_len);

@@ -91,7 +91,6 @@ static int died(int fd, uint32_t mask, void *data) {
     bool running = io;
     waitpid(pid, NULL, WNOHANG);
     pid = 0;
-    // The app that asked is still waiting, so a server that cannot start would be started forever.
     failures = running ? 0 : failures + 1;
     reset();
     if (failures == 3) {
@@ -124,7 +123,6 @@ static int launch(int fd, uint32_t mask, void *data) {
         snprintf(arg[i], 32, "%d", pass[i]);
     char assignment[64];
     snprintf(assignment, sizeof assignment, "WAYLAND_SOCKET=%s", arg[0]);
-    // It stays 10 s after its last app. Quitting at once could catch an app that is just connecting.
     pid = fork();
     if (!pid) {
         for (int i = 0; i < 5; i++)
@@ -204,7 +202,6 @@ static int listen_socket(bool abstract) {
     }
     return fd;
 }
-// A crash leaves the lock behind. /tmp is sticky, so only our own can be removed.
 static bool stale(void) {
     char text[16] = "";
     int fd = open(lock, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);

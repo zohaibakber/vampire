@@ -1,9 +1,7 @@
-// What vp_wait reports and what other threads post to it, as the code of an SDL user event.
-// src/loop.blood has the same table, and a test compares the two.
 #pragma once
 
 enum {
-    EVENT_NONE = 0, // from a thread: a watched socket is ready
+    EVENT_NONE = 0,
     EVENT_QUIT = 1,
     EVENT_EXPOSED = 2,
     EVENT_KEY_DOWN = 3,
@@ -21,8 +19,8 @@ enum {
     EVENT_LOCK_ASKED = 15,
     EVENT_DISPLAYS = 16,
     EVENT_SOUND = 17,
-    EVENT_FLIP = 18, // handled in vp_wait
-    EVENT_REPLY = 19, // only wakes the loop, which asks the bus every turn
+    EVENT_FLIP = 18,
+    EVENT_REPLY = 19,
     EVENT_SHOT_SAVED = 20,
     EVENT_TOUCH_DOWN = 21,
     EVENT_TOUCH_UP = 22,

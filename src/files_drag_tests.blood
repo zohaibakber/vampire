@@ -30,9 +30,7 @@ test "a drag moves on its drive and copies to another" {
     assert rule(["/a/x"], .Files, both, "/usb/y") == (both, DND_COPY)
     assert rule(["/usb/x"], .Here, both, "/usb/y") == (both, DND_MOVE)
     assert rule(["/a/x", "/usb/x"], .Here, both, "/a/y") == (both, DND_COPY)
-    // Nothing from another app is moved unless asked to with Shift.
     assert rule(["/a/x"], .Elsewhere, both, "/a/y") == (both, DND_COPY)
-    // Another window's list may still be on its way.
     assert rule([], .Files, both, "/a/y") == (both, DND_COPY)
 }
 
@@ -44,7 +42,6 @@ test "a drag refuses what would do nothing, or what was never offered" {
     assert rule(["/a/x", "/b/y"], .Here, both, "/a") == (both, DND_MOVE)
     assert rule(["/a/x"], .Elsewhere, DND_MOVE, "/a/y") == (0, 0)
     assert rule(["/a/x"], .Here, DND_NONE, "/a/y") == (0, 0)
-    // The Trash takes only what may be taken away: not what comes out of the Trash, or is only lent.
     assert rule(["/a/x"], .Here, both, "trash") == (DND_MOVE, DND_MOVE)
     assert rule(["/a/x"], .Elsewhere, DND_COPY, "trash") == (0, 0)
     assert rule(["/t/x"], .Here, DND_COPY, "/a") == (DND_COPY | DND_MOVE, DND_MOVE)

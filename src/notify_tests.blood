@@ -7,7 +7,6 @@ test "clean_body strips markup and decodes basic entities once" {
     assert clean_body("&amp;lt;not a tag&amp;gt;") == "&lt;not a tag&gt;"
     assert clean_body("&quot;hi&quot; &apos;there&apos;") == "\"hi\" 'there'"
     assert clean_body("line1\n\tline2\r\n  line3") == "line1 line2 line3"
-    // An entity look-alike followed by wider characters must not cut one in half.
     assert clean_body("&ééé") == "&ééé"
     assert clean_body("é&amp;é €") == "é&é €"
     assert clip_utf8("ééé", 3) == "é…"

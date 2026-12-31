@@ -47,7 +47,6 @@ struct Battery {
     present: bool = false
     percent: i32 = 0
     state: BatteryState = .Idle
-    /// Minutes until empty or full, or -1 when unknown.
     minutes: i32 = -1
     warned_10: bool = false
     warned_5: bool = false
@@ -56,7 +55,6 @@ struct Battery {
 struct Backlight {
     present: bool = false
     name: str = ""
-    /// 0 firmware, 1 platform, 2 raw, 3 other.
     rank: i32 = 9
     brightness: u32 = 0
     max: u32 = 0
@@ -142,7 +140,6 @@ priv fn backlight_percent(cur: u64, max: u64) -> i32 {
     std.num.clamp(((cur * 100 + max / 2) / max).to_i32(), 0, 100)
 }
 
-/// Picks the preferred backlight device: firmware, then platform, then raw.
 fn pick_backlight(sysfs: str) -> Backlight needs { std.sys.Fs } {
     let dir = "$sysfs/class/backlight"
     let best = Backlight {}
@@ -173,18 +170,15 @@ fn read_backlight(sysfs: str, b: Backlight) -> Backlight needs { std.sys.Fs } {
     Backlight { brightness: cur.to_u32(), max: max.to_u32(), percent: backlight_percent(cur, max), ..b.clone() }
 }
 
-/// Computes the next (percent, raw) brightness. Keys never take it to zero.
 fn step_backlight(b: Backlight, delta: i32) -> (i32, u32) {
     let max = b.max.to_u64()
     let target_pct = std.num.clamp(b.percent + delta, 1, 100)
     let raw = std.num.max(((target_pct.to_u64() * max + 50) / 100).to_u32(), 1u32)
-    // Small max_brightness values can round a 5% step back to the same integer.
     if delta > 0 && raw <= b.brightness && b.brightness < b.max { raw = b.brightness + 1 }
     if delta < 0 && raw >= b.brightness && b.brightness > 1 { raw = b.brightness - 1 }
     (std.num.max(backlight_percent(raw.to_u64(), max), 1i32), raw)
 }
 
-/// Combines system batteries by energy, ignoring peripherals with scope Device.
 fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
     let dir = "$sysfs/class/power_supply"
     let total_now = 0u64
@@ -223,7 +217,6 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
             let i_now = read_sys_u64("$base/current_now") ?? 0
             let v_now = read_sys_u64("$base/voltage_now") ?? 0
             if c_full >= 1000 && v_now >= 1000 {
-                // µAh * µV / 1e6 = µWh, scaling first to stay within u64.
                 let vk = v_now / 1000
                 total_full += (c_full / 1000) * vk
                 total_now += (c_now / 1000) * vk
@@ -268,7 +261,6 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
     Battery { present: true, percent, state, minutes }
 }
 
-/// Emits a warning once at 10% and once at 5% while discharging, resetting after recovery.
 fn battery_warning(mut b: Battery) -> str {
     if !b.present || b.state != .Discharging || b.percent > 15 {
         b.warned_10 = false
@@ -367,7 +359,6 @@ priv fn remove_device(mut list: Vec<AudioDevice>, index: u32) -> bool {
     true
 }
 
-/// Waits twice as long before each further attempt to reach the audio server.
 priv fn Status.back_off(mut s: Status, now: u64) {
     s.retry_at = now + s.retry_ms
     s.retry_ms = std.num.min(s.retry_ms * 2, RETRY_MAX_MS)
@@ -384,7 +375,6 @@ fn Status.sound_event(mut s: Status, now: u64) -> bool needs { Sound } {
         let name = Sound.name().to_str() ?? ""
         let label = Sound.label().to_str() ?? ""
         match kind {
-            // The flag says whether the server is there. Either way what we knew is stale.
             SOUND_STATE => {
                 if !flag && (s.connected || !s.sinks.is_empty() || !s.sources.is_empty()) { changed = true }
                 s.connected = flag
@@ -420,7 +410,6 @@ fn Status.sound_event(mut s: Status, now: u64) -> bool needs { Sound } {
                     volume: raw_to_pct(raw),
                     channels: extra & 0xFF,
                     muted: flag,
-                    // Set above the channel count for a source that only echoes an output.
                     is_monitor: (extra & 0x100) != 0,
                 }
                 if kind == SOUND_SINK {
@@ -481,8 +470,6 @@ fn Status.event(mut s: Status, id: u32, ok: bool, text: str) -> bool needs { Bus
     }
 }
 
-/// Periodic work: reconnect audio with back-off, refresh battery every 30 s, expire OSD.
-/// Returns true only when something visible changed.
 fn Status.turn(mut s: Status, now: u64) -> bool needs { Sound, std.sys.Fs } {
     let changed = false
     if s.sound_active && !s.connected && s.retry_at > 0 && now >= s.retry_at {
@@ -500,7 +487,6 @@ fn Status.turn(mut s: Status, now: u64) -> bool needs { Sound, std.sys.Fs } {
     changed
 }
 
-/// Milliseconds until `turn` has something to do, or -1 when nothing is waiting.
 fn Status.wait(s: Status, now: u64) -> i32 {
     let due = std.u64.MAX
     if s.osd.kind != .None { due = s.osd.until }
@@ -572,7 +558,6 @@ fn Status.brightness(mut s: Status, delta: i32, now: u64) needs { Bus } {
     s.show_osd(.Brightness, "Brightness", next_pct, false, now)
 }
 
-/// Output volume 0-100, or -1 when there is no connected output.
 fn Status.current_volume(s: Status) -> i32 {
     let .Some(i) = s.sink_index() else { return -1 }
     s.sinks[i].volume
@@ -596,12 +581,10 @@ fn Status.take_message(mut s: Status) -> str {
     std.mem.take(mut s.message)
 }
 
-/// Inputs a person can pick: monitors only echo an output.
 priv fn Status.inputs(s: Status) -> Vec<AudioDevice> {
     [d.clone() for d in s.sources if !d.is_monitor]
 }
 
-/// Outputs first, then inputs.
 fn Status.rows(s: Status) -> Vec<Row> {
     let out: Vec<Row> = []
     for d in s.sinks {
@@ -623,7 +606,6 @@ fn Status.rows(s: Status) -> Vec<Row> {
     out
 }
 
-/// Makes the device on a row the default.
 fn Status.choose(mut s: Status, row: u64) needs { Sound } {
     if row < s.sinks.len() {
         s.default_sink = s.sinks[row].name.clone()
@@ -634,14 +616,12 @@ fn Status.choose(mut s: Status, row: u64) needs { Sound } {
     }
 }
 
-/// Converts a click/drag x position inside a slider bar to 0..100.
 fn slider_percent(bar: Rect, x: i32) -> i32 {
     if bar.w <= 0 { return 0 }
     let rel = std.num.clamp(x - bar.x, 0, bar.w)
     (rel * 100 + bar.w / 2) / bar.w
 }
 
-/// Draws the icon-free on-screen display: label, bar, percentage.
 fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
     let t = c.t
     let pw = std.num.min(c.px(280), w - c.px(40))

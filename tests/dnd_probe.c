@@ -1,6 +1,3 @@
-// Test-only probe for tests/dnd.sh.
-//   dnd_probe client NAME   stdin-driven Wayland client logging DnD, touch, pointer and errors
-//   dnd_probe move X Y | down X Y | up | click X Y | key KEYSYM | keydown KEYSYM | keyup KEYSYM
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
 #include <X11/extensions/XTest.h>
@@ -43,7 +40,6 @@ static struct wl_touch *touch;
 static int width, height, drawn_width, drawn_height, px, py;
 static uint32_t last_press_serial;
 
-// Armed drag configuration (triggered on next button press or touch down).
 static bool drag_armed;
 static uint32_t arm_actions;
 static char arm_mime[64], arm_payload[256];
@@ -52,7 +48,6 @@ static char arm_flag[64];
 static struct wl_data_source *active_source;
 static struct wl_surface *icon_surface;
 
-// Target offer behavior.
 static char target_mode[32] = "accept";
 static uint32_t target_actions = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
 static uint32_t target_preferred = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
@@ -102,12 +97,10 @@ static const char *surface_tag(struct wl_surface *s) {
     return "other";
 }
 
-// Data source listener
 static void src_target(void *d, struct wl_data_source *s, const char *mime) {
     printf("src_target %s\n", mime ? mime : "none");
 }
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
-    // "*N" stands for N bytes of 'y'.
     bool many = arm_payload[0] == '*';
     size_t len = many ? strtoul(arm_payload + 1, NULL, 10) : strlen(arm_payload);
     char block[4096];
@@ -179,7 +172,6 @@ static void trigger_drag(uint32_t serial, struct wl_surface *origin) {
     puts("drag_started");
 }
 
-// Offer listener
 static void offer_offer(void *d, struct wl_data_offer *o, const char *mime) {
     OfferState *st = d;
     if (!strcmp(mime, target_mime)) st->has_mime = true;
@@ -257,7 +249,6 @@ static void dd_motion(void *d, struct wl_data_device *dev, uint32_t time, wl_fix
     printf("dnd_motion %d %d\n", wl_fixed_to_int(x), wl_fixed_to_int(y));
 }
 
-// Reads what was dropped, and says the drag is done.
 static void take_drop(OfferState *st) {    int fds[2];
     CHECK(pipe2(fds, O_CLOEXEC) == 0);
     wl_data_offer_receive(st->offer, target_mime, fds[1]);
@@ -301,7 +292,6 @@ static void dd_drop(void *d, struct wl_data_device *dev) {
         wl_data_offer_set_actions(st->offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE,
                                   WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
     }
-    // "hold" keeps the drop to be read, or finished, when told to.
     if (!strcmp(target_mode, "hold")) held_offer = st;
     else take_drop(st);
 }
@@ -325,7 +315,6 @@ static const struct wl_data_device_listener dd_listener = {
     .motion = dd_motion, .drop = dd_drop, .selection = dd_selection,
 };
 
-// Keyboard / Pointer / Touch listeners
 static void keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int fd, uint32_t sz) { close(fd); }
 static void kbd_enter(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *sf, struct wl_array *keys) {
     puts("kbd enter");
@@ -481,7 +470,6 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {layer_cfg, 
 static void wm_ping(void *d, struct xdg_wm_base *b, uint32_t s) { xdg_wm_base_pong(b, s); }
 static const struct xdg_wm_base_listener wm_listener = {wm_ping};
 
-// Asks for the clipboard many times over and reads none of it. Refused ones end at once.
 static void flood(int times) {
     int fds[64][2], refused = 0;
     if (!selection_offer || times > 64) return;
@@ -513,7 +501,7 @@ static void handle_cmd(char *line) {
     } else if (!strcmp(cmd, "take") && held_offer) {
         take_drop(held_offer);
         held_offer = NULL;
-    } else if (!strcmp(cmd, "ask") && held_offer) { // asks for the data and leaves it unread
+    } else if (!strcmp(cmd, "ask") && held_offer) {
         int fds[2];
         CHECK(pipe2(fds, O_CLOEXEC) == 0);
         wl_data_offer_receive(held_offer->offer, target_mime, fds[1]);
@@ -545,7 +533,7 @@ static void handle_cmd(char *line) {
             wl_surface_commit(sub_surface);
             wl_surface_commit(main_surface);
         }
-    } else if (!strcmp(cmd, "sub_input")) { // takes input in the first box only, less the second
+    } else if (!strcmp(cmd, "sub_input")) {
         int b[8] = {0};
         sscanf(line, "%*s %d %d %d %d %d %d %d %d", b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7);
         struct wl_region *region = wl_compositor_create_region(compositor);

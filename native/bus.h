@@ -1,5 +1,3 @@
-// Asynchronous D-Bus client for the system bus. Replies and signals arrive as JSON.
-// Call everything on the host thread. No service names or policy here.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

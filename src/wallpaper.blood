@@ -61,7 +61,6 @@ priv fn night(c: Canvas, w: i32, h: i32) needs { Host } {
     }
 }
 
-/// The built-in wallpaper takes thousands of fills, so it is drawn once per window size.
 fn Canvas.night_sheet(c: Canvas, w: i32, h: i32) -> Option<Texture> needs { Host } {
     let .Some(t) = Host.sheet(c.r, 0x16161804, 2, w, h) else { return .None }
     let before = Host.target(c.r)
@@ -71,7 +70,6 @@ fn Canvas.night_sheet(c: Canvas, w: i32, h: i32) -> Option<Texture> needs { Host
     .Some(t)
 }
 
-/// The wallpaper, if any, scaled to cover.
 fn Canvas.backdrop(c: Canvas, w: i32, h: i32) needs { Host } {
     let .Some(t) = c.wallpaper else { return }
     let tw = 0.0f32

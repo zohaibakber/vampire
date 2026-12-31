@@ -8,14 +8,12 @@ const DND_ASK: u32 = 4
 const MAX_TOUCH: u64 = 16
 const TOUCH_SCALE: i64 = 1000000
 
-/// Modifier keys pick the compositor's preferred drag action: Shift=move, Ctrl=copy, both=ask.
 fn dnd_preference(mods: i32) -> u32 {
     let shift = mods & SHIFT != 0
     let ctrl = mods & CTRL != 0
     if shift && ctrl { DND_ASK } else if shift { DND_MOVE } else if ctrl { DND_COPY } else { DND_NONE }
 }
 
-/// Negotiate the drag-and-drop action from source, offer, preference and modifiers.
 fn dnd_choose(source: u32, offer: u32, preferred: u32, mods: i32) -> u32 {
     let avail = source & offer
     if avail == 0 { return DND_NONE }
@@ -28,14 +26,12 @@ fn dnd_choose(source: u32, offer: u32, preferred: u32, mods: i32) -> u32 {
     DND_NONE
 }
 
-/// Scale a normalized touch coordinate (0..TOUCH_SCALE) to window pixels.
 fn touch_coord(raw: i32, span: i32) -> i32 {
     if span <= 0 { return 0 }
     let clamped = std.num.max(0, std.num.min(raw, TOUCH_SCALE.to_i32())).to_i64()
     std.num.min(span - 1, ((clamped * span.to_i64() + TOUCH_SCALE / 2) / TOUCH_SCALE).to_i32())
 }
 
-/// Route drag motion to the topmost Wayland surface at a point of a display.
 fn route_drag(d: Desktop, screen: u64, x: i32, y: i32) needs { Wayland } {
     let slot = d.screens[screen].slot
     if d.overlay != .None {
@@ -58,7 +54,6 @@ enum TouchRole { Free, Shell, Slider, Client }
 @derive(Copy)
 struct TouchSlot {
     role: TouchRole = .Free
-    /// The display it is on, and where on it.
     screen: u64 = 0
     x: i32 = 0
     y: i32 = 0
@@ -84,7 +79,6 @@ fn Touch.clear(mut t: Touch) {
     for i in 0..MAX_TOUCH { t.slots[i] = TouchSlot {} }
 }
 
-/// Decide what a touch down on the focused display, on Vampire's own bars, panels, close buttons or tiles does.
 fn touch_shell_down(mut d: Desktop, x: i32, y: i32) -> (TouchRole, Action) {
     let area = d.work()
     let fullscreen = d.screens[d.on].fullscreen
@@ -124,7 +118,6 @@ fn Touch.down(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i32
         t.slots[idx].role = .Shell
         return d.framed(BUTTON_DOWN, Event { code: 272, x, y })
     }
-    // Like a click, it moves the focus to its display, and one that leaves an open panel only closes it.
     if screen != d.on {
         d.on = screen
         d.redraw()

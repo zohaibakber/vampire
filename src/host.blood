@@ -12,7 +12,6 @@ namespace vampire
 
 @repr(C) @derive(Copy) struct ClipRect { x: i32, y: i32, w: i32, h: i32 }
 
-/// An input method's popup: the text cursor it belongs to, its size and the display's.
 @repr(C) @derive(Copy)
 struct ImeSpot {
     x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0
@@ -22,25 +21,19 @@ struct ImeSpot {
 @repr(C) @derive(Copy)
 struct Event {
     key: i32 = 0, code: i32 = 0, x: i32 = 0, y: i32 = 0
-    /// SHIFT, CTRL, ALT and SUPER bits.
     mods: i32 = 0
-    /// What the pointer's x and y are: a place on the display in that slot, or one of these.
     on: i32 = 0
-    /// When a button moved, which can be a while ago if the window was busy.
     ms: u32 = 0
 }
 
-/// A place on the desktop that the displays share, and a movement across it.
 const ON_DESKTOP: i32 = -1
 const MOVED: i32 = -2
 
-/// A drag over one of our own windows, or out of it. native/dnd.h says what the flags mean.
 @repr(C) @derive(Copy)
 struct DragState {
     x: i32 = 0, y: i32 = 0
     offered: u32 = 0, action: u32 = 0
     flags: u32 = 0
-    /// Counts the drags that have come over the window.
     entered: u32 = 0
 }
 
@@ -50,7 +43,6 @@ const DRAG_FILES: u32 = 4
 const DRAG_DROPPED: u32 = 8
 const DRAG_ENDED: u32 = 16
 
-/// Drag and drop for our apps under Wayland, and SDL's drops under X11. See native/dnd.c.
 extern service Dnd {
     fn setup(win: Window) -> bool = "drag_setup"
     fn stop() = "drag_teardown"
@@ -67,10 +59,8 @@ extern service Host {
     fn quit() = "SDL_Quit"
     fn error() -> std.ffi.CStr = "SDL_GetError"
     fn window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> Option<Window> = "SDL_CreateWindow"
-    /// A resizable window for one of Vampire's own apps.
     fn app_window(title: [u8], w: i32, h: i32) -> Option<Window> = "vp_app_window"
     fn hint(name: std.ffi.CStr, value: [u8]) -> bool = "vp_hint"
-    /// Report held keys again and again, as apps want for typing.
     fn repeats(on: bool) = "vp_repeats"
     fn text_input(win: Window, on: bool, x: i32, y: i32, w: i32, h: i32, cursor: i32) = "vp_text_input"
     fn text_event() -> std.ffi.CStr = "vp_text"
@@ -82,17 +72,13 @@ extern service Host {
     fn renderer(win: Window, name: Option<std.ffi.CStr>) -> Option<Renderer> = "SDL_CreateRenderer"
     fn destroy_renderer(r: Renderer) = "SDL_DestroyRenderer"
     fn size(r: Renderer, mut w: i32, mut h: i32) -> bool = "SDL_GetRenderOutputSize"
-    /// 1 mixes colours by their alpha, 0 overwrites.
-    /// argb is opaque with 0xFF at the top. Text always is.
     fn fill(r: Renderer, x: i32, y: i32, w: i32, h: i32, argb: u32) = "scene_fill"
     fn label(e: Engine, f: Font, s: [u8], x: i32, y: i32, rgb: u32) = "scene_text"
     fn present(r: Renderer) -> bool = "SDL_RenderPresent"
     fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
     fn has_touch() -> bool = "vp_has_touch"
 
-    /// True when Vampire drives the display itself, not a window in another desktop.
     fn standalone() -> bool = "vp_standalone"
-    /// The lock frame is on screen, so the system may sleep.
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn minutes() -> i32 = "vp_minutes"
@@ -101,18 +87,14 @@ extern service Host {
     fn failed() -> bool = "vp_child_failed"
 
     fn environment(assignment: [u8]) -> bool = "text_environment"
-    /// Text a key types, with the user's layout and dead keys. Feed it every key.
     fn typed(code: u32, down: bool) -> std.ffi.CStr = "text_key"
     fn caps() -> bool = "text_caps"
     fn forget_keys() = "text_reset"
 
-    /// As Pictures.decode, for the window's own task.
     fn picture(data: [u8], w: i32, h: i32, turn: u32) -> Option<Surface> = "picture_decode"
     fn free_picture(s: Surface) = "SDL_DestroySurface"
     fn texture(r: Renderer, s: Surface) -> Option<Texture> = "SDL_CreateTextureFromSurface"
-    /// Something to draw into: 0x16161804 is XRGB8888, access 2 a render target.
     fn sheet(r: Renderer, format: u32, access: i32, w: i32, h: i32) -> Option<Texture> = "SDL_CreateTexture"
-    /// Where drawing goes. .None is the window itself.
     fn target(r: Renderer) -> Option<Texture> = "SDL_GetRenderTarget"
     fn onto(r: Renderer, t: Option<Texture>) -> bool = "SDL_SetRenderTarget"
     fn texture_size(t: Texture, mut w: f32, mut h: f32) -> bool = "SDL_GetTextureSize"
@@ -150,7 +132,6 @@ fn Canvas.label_right(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host 
 
 fn Canvas.label_mid(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { c.label(x - c.width(s) / 2, y, rgb, s) }
 
-/// Keep the end in view, as a text field does while typing.
 fn Canvas.label_tail(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host } {
     let over = c.width(s) - w
     if over <= 0 {
@@ -163,7 +144,6 @@ fn Canvas.label_tail(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs 
     c.label(x, y, rgb, s[following(s, fit)..].clone())
 }
 
-/// Shorten to fit w pixels.
 fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host } {
     if w <= 0 { return }
     let used = 0i32
@@ -176,43 +156,30 @@ fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { 
     c.label(x, y, rgb, "${s[0..fit]}…")
 }
 
-/// What is plugged in, and putting frames on it. See native/output.c.
 extern service Outputs {
-    /// Before Host.init: which graphics card to draw on.
     fn choose_card() = "out_choose_card"
     fn start(win: Window, r: Renderer) -> bool = "out_start"
     fn stop() = "out_stop"
-    /// Look at what is connected. A display keeps its slot while it stays.
     fn scan() = "out_scan"
-    /// The test's list of displays was rewritten.
     fn changed() -> bool = "out_changed"
     fn lid_closed() -> bool = "out_lid_closed"
-    /// "" for a slot with nothing connected.
     fn name(slot: i32) -> std.ffi.CStr = "out_name"
     fn edid(slot: i32, mut to: [u8]) -> u64 = "out_edid"
     fn physical(slot: i32, mut mm_w: i32, mut mm_h: i32) = "out_physical"
     fn mode(slot: i32, i: i32, mut w: i32, mut h: i32, mut mhz: i32, mut preferred: bool) -> bool = "out_mode"
-    /// Light it. x and y are only where a test's window goes.
     fn enable(slot: i32, mode: i32, x: i32, y: i32) -> bool = "out_enable"
     fn disable(slot: i32) = "out_disable"
-    /// Draw to this display until end.
     fn begin(slot: i32) -> bool = "out_begin"
     fn end(slot: i32) -> bool = "out_end"
-    /// It can take another frame.
     fn ready(slot: i32) -> bool = "out_ready"
-    /// Nanoseconds. Displays tell on the same clock when a frame landed.
     fn now() -> u64 = "out_now"
     fn landed(slot: i32) -> u64 = "out_landed"
-    /// When the GPU had drawn that frame, or 0 if that is not known.
     fn drawn(slot: i32) -> u64 = "out_drawn"
     fn synced() -> bool = "out_synced"
-    /// The last frame painted for every display has reached it.
     fn shown() -> bool = "out_shown"
     fn cursor(slot: i32, x: i32, y: i32) = "out_cursor"
-    /// Whether the pointer moved since the last frame, and showing that frame again with it.
     fn moved(slot: i32) -> bool = "out_moved"
     fn point(slot: i32) = "out_point"
-    /// The size of the whole desktop, for devices that report a position.
     fn bounds(w: i32, h: i32) = "out_bounds"
 }
 
@@ -234,7 +201,6 @@ extern service Wayland {
     fn popup_held() -> bool = "vp_popup_held"
     fn popup_motion(slot: i32, x: i32, y: i32) -> bool = "vp_popup_motion"
     fn dismiss_popups() -> bool = "vp_dismiss_popups"
-    /// The focused display and window.
     fn focus(slot: i32, id: u64) = "vp_focus"
     fn pointer(id: u64, x: i32, y: i32) = "vp_pointer"
     fn button(code: u32, down: bool) = "seat_button"
@@ -244,7 +210,6 @@ extern service Wayland {
     fn presented(slot: i32) = "vp_presented"
     fn screen(slot: i32, x: i32, y: i32, w: i32, h: i32, mhz: i32, mm_w: i32, mm_h: i32, name: [u8], about: [u8]) = "vp_screen"
     fn screen_gone(slot: i32) = "vp_screen_gone"
-    /// Nothing on screen takes input any more.
     fn hide() = "vp_hide"
     fn prepare() = "vp_prepare"
     fn draw_layers(above: bool) = "vp_draw_layers"
@@ -252,7 +217,6 @@ extern service Wayland {
     fn layer_focused() -> bool = "vp_layer_focused"
     fn exclusive(mut top: i32, mut right: i32, mut bottom: i32, mut left: i32) = "vp_exclusive"
     fn dmabuf() -> bool = "vp_dmabuf"
-    /// Something on screen, a video perhaps, asks for the screen to stay on.
     fn inhibited() -> bool = "vp_inhibited"
     fn draw_drag_icon() = "vp_draw_drag_icon"
     fn dragging() -> bool = "clipboard_dragging"
@@ -279,14 +243,12 @@ extern service Wayland {
     fn touch_up(id: i32) = "vp_touch_up"
     fn touch_cancel() = "vp_touch_cancel"
     fn ime_popup(index: i32, mut spot: ImeSpot) -> bool = "vp_ime_popup"
-    /// True when it moved.
     fn place_ime_popup(index: i32, x: i32, y: i32) -> bool = "vp_place_ime_popup"
     fn draw_ime_popups() = "vp_draw_ime_popups"
     fn ime_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_ime_pointer"
     fn touch_ime_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_ime_down"
 }
 
-/// The system bus. Replies carry the caller's id. See native/bus.c.
 extern service Bus {
     fn start(events: EventLoop) -> bool = "bus_start"
     fn stop() = "bus_stop"
@@ -297,7 +259,6 @@ extern service Bus {
     fn answer(accept: bool, value: std.ffi.CStr) = "bus_answer"
 }
 
-/// Helper processes that would otherwise block the desktop. See native/job.c.
 extern service Jobs {
     fn start(id: u32, argv: [u8], input: [u8]) -> bool = "job_start"
     fn id() -> u32 = "job_id"
@@ -305,7 +266,6 @@ extern service Jobs {
     fn output() -> std.ffi.CStr = "job_output"
 }
 
-/// Commands from `vampire ctl`. See native/ctl.c.
 extern service Ctl {
     fn start(events: EventLoop) -> bool = "ctl_start"
     fn stop() = "ctl_stop"
@@ -316,13 +276,11 @@ extern service Ctl {
     fn reply() -> std.ffi.CStr = "ctl_reply"
 }
 
-/// Password checks. Only helper processes call these. See native/auth.c.
 extern service Auth {
     fn check(password: [u8]) -> i32 = "auth_check"
     fn greetd(json: [u8]) -> std.ffi.CStr = "auth_greetd"
 }
 
-/// Asynchronous libpulse client on a threaded mainloop. See native/sound.c.
 extern service Sound {
     fn start() -> bool = "sound_start"
     fn stop() = "sound_stop"

@@ -1,4 +1,3 @@
 #%PAM-1.0
-# Unlocking the screen: check the password and the account, open no session.
 auth       include    system-auth
 account    include    system-auth

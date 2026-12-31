@@ -1,5 +1,3 @@
-// wl_output and xdg_output: what clients are told about each display. A display that goes
-// away keeps its object, inert, for a while: a client may still be about to bind it.
 #include "screen.h"
 #include "scale.h"
 #include <stdlib.h>
@@ -14,10 +12,10 @@ typedef struct wl_resource Resource;
 typedef struct wl_client Client;
 
 typedef struct {
-    struct wl_list link; // among the retired
+    struct wl_list link;
     struct wl_global *global;
     struct wl_event_source *timer;
-    struct wl_list outputs, logical; // resources
+    struct wl_list outputs, logical;
     SDL_Rect box;
     int mhz, mm_w, mm_h;
     char name[32], about[128];
@@ -108,7 +106,6 @@ static int discard(void *data) {
     return 0;
 }
 
-// Its resources stay until their clients drop them, standing for nothing.
 static void orphan(struct wl_list *list) {
     Resource *r, *next;
     wl_resource_for_each_safe(r, next, list) {
@@ -202,7 +199,7 @@ void screen_finish(void) {
     Head *h, *next;
     wl_list_for_each_safe(h, next, &retired, link) discard(h);
     for (int i = 0; i < SCREENS; i++) {
-        free(heads[i]); // the display's destruction takes the global
+        free(heads[i]);
         heads[i] = NULL;
     }
 }

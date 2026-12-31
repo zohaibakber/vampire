@@ -1,4 +1,3 @@
-// A checkerboard, an integer-only subsurface, a popup and a stretched panel.
 #define _GNU_SOURCE
 #include <assert.h>
 #include <stdio.h>
@@ -136,7 +135,7 @@ static void point(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
         wl_pointer_set_cursor(p, serial, cursor, 6, 6);
         wl_surface_offset(cursor, 2, 2);
         paint(cursor, 8, 8, 0xffff00);
-    } else { // many clients draw it before they set it
+    } else {
         paint(cursor, 8, 8, 0xffff00);
         wl_pointer_set_cursor(p, serial, cursor, 6, 6);
     }

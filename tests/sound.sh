@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# End-to-end audio test against a private PipeWire + WirePlumber + pipewire-pulse.
-# Never connects to the user's real audio server or hardware.
-# Set SOUND_ASAN=1 to build the driver with `blood build --asan`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -90,7 +87,6 @@ timeout 2 pactl set-sink-volume sink_a 50%
 timeout 2 pactl set-sink-mute sink_a 0
 timeout 2 pactl set-source-mute src_a 0
 
-# Build a minimal Blood test harness around the real native/sound.c and src/status.blood.
 mkdir -p "$TMP/pkg/src" "$TMP/pkg/native"
 cp "$ROOT/src/rows.blood" "$ROOT/src/bus.blood" "$ROOT/src/status.blood" "$TMP/pkg/src/"
 cp "$ROOT/native/sound.c" "$ROOT/native/sound.h" "$ROOT/native/events.h" "$TMP/pkg/native/"
@@ -237,7 +233,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
                 std.sys.Stdio.eprintln("FAIL: initial vol=${st.current_volume()} sink=${st.default_sink}")
                 return 1
             }
-            // Hot-path timing.
             let t0 = T.now_us()
             for _ in 0..100 { let _ = st.turn(T.now_ms()) }
             let t1 = T.now_us()
@@ -247,7 +242,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
             let t3 = T.now_us()
             std.sys.Stdio.eprintln("BENCH: 100x_turn=${t1 - t0}us volume=${t2 - t1}us rows=${t3 - t2}us")
 
-            // Step volume +5 -> 55, then cap at 100.
             pump(mut st, 10)
             if st.current_volume() != 55 {
                 std.sys.Stdio.eprintln("FAIL: expected 55 after +5, got ${st.current_volume()}")
@@ -259,7 +253,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
                 std.sys.Stdio.eprintln("FAIL: expected cap at 100, got ${st.current_volume()}")
                 return 1
             }
-            // Mute output and mic.
             st.mute(T.now_ms())
             st.mic(T.now_ms())
             pump(mut st, 10)
@@ -267,7 +260,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
                 std.sys.Stdio.eprintln("FAIL: output not muted")
                 return 1
             }
-            // Switch default sink to Sink B.
             let sb = find_row(st.rows(), "Sink B")
             if sb == 999 {
                 std.sys.Stdio.eprintln("FAIL: Sink B row missing")
@@ -293,7 +285,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
                 return 1
             }
             std.sys.Stdio.write_out("READY\n") ?? ()
-            // Wait for server death (up to 6s).
             let saw_down = false
             for _ in 0..150 {
                 let now = T.now_ms()
@@ -310,7 +301,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
                 return 1
             }
             std.sys.Stdio.write_out("DOWN\n") ?? ()
-            // Wait for server return (up to 10s).
             let saw_up = false
             for _ in 0..250 {
                 let now = T.now_ms()
@@ -340,10 +330,8 @@ if [[ "${SOUND_ASAN:-}" == "1" ]]; then
 fi
 (cd "$TMP/pkg" && blood build "${BUILD_FLAGS[@]}" -o "$TMP/sound_driver")
 
-# 1. No server at all: silent and clean.
 XDG_RUNTIME_DIR="$TMP/empty" PIPEWIRE_RUNTIME_DIR="$TMP/empty" "$TMP/sound_driver" noserver
 
-# 2. Volume, mute, mic mute, default switch (verified in Blood AND via pactl).
 "$TMP/sound_driver" phase1
 echo "Checking pactl state..."
 timeout 2 pactl get-sink-volume sink_a | grep -q '100%'
@@ -352,7 +340,6 @@ timeout 2 pactl get-source-mute src_a | grep -q 'yes'
 timeout 2 pactl get-default-sink | grep -qx 'sink_b'
 echo "PASS: pactl confirms volume=100%, sink mute=yes, mic mute=yes, default=sink_b"
 
-# 3. Server death and return (kill pipewire-pulse, wait for DOWN, restart, wait for reconnect).
 mkfifo "$TMP/fifo"
 "$TMP/sound_driver" reconnect >"$TMP/fifo" 2>"$TMP/rec.err" &
 DRIVER_PID=$!

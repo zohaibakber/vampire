@@ -1,4 +1,3 @@
-// Asynchronous libpulse client on a threaded mainloop. Call on the host thread.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

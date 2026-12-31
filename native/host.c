@@ -14,8 +14,6 @@
 #include "xwayland.h"
 extern char **environ;
 
-// SDL cannot wait on a foreign fd, so a thread turns readiness into an SDL event.
-// It then parks until the host has dispatched the socket and is about to sleep again.
 static SDL_Semaphore *parked;
 static bool woken;
 
@@ -28,7 +26,6 @@ const char *vp_text(void) { return text_buf; }
 void vp_text_input(SDL_Window *win, bool on, int x, int y, int w, int h, int cursor) {
     if (!win) return;
     if (on) {
-        // Ours are pixels, SDL's are units of the window.
         float unit = SDL_GetWindowPixelDensity(win);
         if (unit <= 0) unit = 1;
         SDL_SetTextInputArea(win, &(SDL_Rect){x / unit, y / unit, w / unit, h / unit}, cursor / unit);
@@ -38,7 +35,6 @@ void vp_text_input(SDL_Window *win, bool on, int x, int y, int w, int h, int cur
     }
 }
 
-// title and value end in NUL.
 SDL_Window *vp_app_window(const char *title, size_t len, int w, int h) {
     return len && !title[len - 1] ? SDL_CreateWindow(title, w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) : NULL;
 }
@@ -47,8 +43,6 @@ bool vp_hint(const char *name, const char *value, size_t len) {
     return len && !value[len - 1] && SDL_SetHint(name, value);
 }
 
-// Media keys by their hardware code: neither SDL nor every layout names them all.
-// SDL has no key for the last three, so they keep their XKB keysym. config.blood agrees.
 static SDL_Keycode media_key(uint32_t code, SDL_Keycode key) {
     switch (code) {
     case KEY_MUTE: return SDLK_MUTE;
@@ -74,7 +68,6 @@ static int watch(void *fd) {
     }
 }
 
-// The thread lives as long as the process.
 bool vp_watch(int fd) {
     parked = SDL_CreateSemaphore(0);
     SDL_Thread *thread = parked ? SDL_CreateThread(watch, "wayland", (void *)(intptr_t)fd) : NULL;
@@ -82,8 +75,6 @@ bool vp_watch(int fd) {
     return thread;
 }
 
-// KMSDRM's SDL wait polls every millisecond. Our input comes from the session
-// thread, so on KMS we can sleep until a producer pushes an event.
 static bool wake_host(void *data, SDL_Event *event) {
     if (event->type != SDL_EVENT_POLL_SENTINEL) SDL_SignalSemaphore(data);
     return true;
@@ -110,11 +101,9 @@ static bool wait_event(SDL_Event *event, int timeout) {
         return true;
     }
     if (!SDL_WaitSemaphoreTimeout(ready, timeout)) return false;
-    // Watches run just before the event is queued. If it takes longer, the next call finds it.
     return SDL_WaitEventTimeout(event, 1);
 }
 
-// Bounded table mapping SDL (touchID, fingerID) pairs to small Wayland touch ids.
 #define TOUCH_LIMIT 16
 static struct { bool active; SDL_TouchID tid; SDL_FingerID fid; } touch_slots[TOUCH_LIMIT];
 
@@ -147,15 +136,10 @@ bool vp_has_touch(void) {
     return found;
 }
 
-// SDL exposes evdev codes on Wayland and XKB codes on X11.
 void job_take(void *data);
 void shot_take(void *data);
-// mods: 1 shift, 2 ctrl, 4 left alt, 8 super. on says what x and y of the pointer are:
-// a place on the display in that slot, a place among all displays (-1) or a movement (-2).
-// A finger's are millionths of the display's size; on is -2 for a touchscreen that names no display.
-// ms: when a button moved, which can be a while ago if the window was busy.
 typedef struct { int key, code, x, y, mods, on; Uint32 ms; } Event;
-#define INPUT_ID 0x76616d70u // session.c's events
+#define INPUT_ID 0x76616d70u
 
 static int on(Uint32 which, SDL_WindowID window) {
     if (which != INPUT_ID) return out_window_slot(window);
@@ -170,10 +154,9 @@ int vp_wait(int timeout, Event *out) {
     }
     bool any = wait_event(&e, timeout);
     seat_clock(any ? e.common.timestamp : SDL_GetTicksNS());
-    out_tick(); // before anything is done about what came
+    out_tick();
     if (!any) return 0;
     static bool dense;
-    // High-density SDL windows receive logical positions but draw in renderer pixels.
     if (dense && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                   e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
         SDL_Window *window = SDL_GetWindowFromEvent(&e);
@@ -184,7 +167,7 @@ int vp_wait(int timeout, Event *out) {
         switch (e.user.code) {
         case EVENT_NONE: woken = true; return 0;
         case EVENT_REPLY: return 0;
-        case EVENT_FLIP: return 0; // its display can take the next frame
+        case EVENT_FLIP: return 0;
         case EVENT_JOB_DONE: job_take(e.user.data1); break;
         case EVENT_SHOT_SAVED: shot_take(e.user.data1); break;
         case EVENT_EXPOSED: scene_forget(-1); break;
@@ -208,7 +191,7 @@ int vp_wait(int timeout, Event *out) {
         dense = window && SDL_GetWindowPixelDensity(window) != 1.f;
         return was || dense ? EVENT_DISPLAYS : 0;
     }
-    case SDL_EVENT_WINDOW_RESIZED: return EVENT_DISPLAYS; // a window is a display, so its mode changed
+    case SDL_EVENT_WINDOW_RESIZED: return EVENT_DISPLAYS;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
         if (e.key.repeat && !repeats) return 0;
@@ -219,7 +202,6 @@ int vp_wait(int timeout, Event *out) {
         out->mods = (e.key.mod & SDL_KMOD_SHIFT ? 1 : 0) | (e.key.mod & SDL_KMOD_CTRL ? 2 : 0) |
             (e.key.mod & SDL_KMOD_LALT ? 4 : 0) |
                     (e.key.mod & SDL_KMOD_GUI ? 8 : 0);
-        // When SDL text input is active, SDL queues TEXT_INPUT right after KEY_DOWN for typed text.
         SDL_Event next;
         out->on = e.key.down && SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0 &&
                   next.type == SDL_EVENT_TEXT_INPUT;
@@ -300,19 +282,16 @@ int vp_minutes(void) {
     return tm.tm_hour * 60 + tm.tm_min;
 }
 
-// Jobs reap their own helpers, so apps are waited for one by one.
 #define APP_LIMIT 512
 static pid_t apps[APP_LIMIT];
 static int app_count;
 
 bool vp_dmabuf(void);
 
-// Leave SDL on the host display. Only launched apps see the nested display.
 bool vp_launch(const char *cmd, size_t len) {
-    (void)len; // the command line is complete and NUL terminated
+    (void)len;
     char nested[64] = "", assignment[64], script[8192];
     SDL_snprintf(assignment, sizeof assignment, "WAYLAND_DISPLAY=vampire-%ld", (long)getpid());
-    // Without linux-dmabuf clients can only hand over shared memory, so steer toolkits there.
     const char *software = vp_dmabuf() ? "" : "export QT_QUICK_BACKEND=software GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1; ";
     if (x_display()) SDL_snprintf(nested, sizeof nested, "export DISPLAY=%s; ", x_display());
     if (SDL_snprintf(script, sizeof script, "%s%sexec %s", nested, software, cmd) >= (int)sizeof script) return false;

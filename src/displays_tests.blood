@@ -4,7 +4,6 @@ fn panel_at(slot: i32, name: str, w: i32, h: i32) -> Output {
     Output { slot, name: name.clone(), modes: [VideoMode { w, h, preferred: true }] }
 }
 
-/// A laptop and an external monitor.
 fn pair() -> Vec<Output> { [panel_at(0, "HDMI-A-1", 2560, 1440), panel_at(1, "eDP-1", 1920, 1080)] }
 
 fn places(screens: Vec<Screen>) -> str {
@@ -25,7 +24,6 @@ test "a closed lid or a setting never leaves nothing lit" {
     assert places(lay_out(pair(), [Rule { name: "eDP-1", off: true }], false)) == "HDMI-A-1@0 "
     assert places(lay_out([panel_at(1, "eDP-1", 1920, 1080)], [], true)) == "eDP-1@0 "
     assert places(lay_out([panel_at(1, "eDP-1", 1920, 1080)], [Rule { name: "eDP-1", off: true }], false)) == "eDP-1@0 "
-    // Turning the external one off with the lid shut leaves it on: it is all there is to see.
     assert places(lay_out(pair(), [Rule { name: "HDMI-A-1", off: true }], true)) == "eDP-1@0 "
 }
 
@@ -38,7 +36,6 @@ test "the mode is the size asked for at the nearest rate, else the display's cho
     assert pick_mode(modes, 1920, 1080, 0) == 2
     assert pick_mode(modes, 1920, 1080, 120000) == 3
     assert pick_mode(modes, 800, 600, 60000) == 1
-    // The preferred one did not work, and then neither did the first.
     modes[1].w = 0
     assert pick_mode(modes, 0, 0, 0) == 0
     modes[0].w = 0
@@ -62,7 +59,6 @@ test "display settings are layered one by one" {
     assert l.problems.len() == 2
 }
 
-/// A desktop with the displays plugged in.
 fn plugged_in(outputs: Vec<Output>) -> Desktop {
     let d = Desktop {}
     d.plug(lay_out(outputs, [], false))
@@ -136,7 +132,6 @@ test "the pointer crosses between displays and stops at the outer edges" {
     assert nearest(screens, 1920, 500) == (1u64, 1920, 500)
     assert nearest(screens, -40, -40) == (0u64, 0, 0)
     assert nearest(screens, 9000, 700) == (1u64, 4479, 700)
-    // Below the shorter display it slides along its edge, and crosses where the two meet.
     assert nearest(screens, 100, 1200) == (0u64, 100, 1079)
     assert nearest(screens, 1910, 1200) == (1u64, 1920, 1200)
 }
@@ -144,7 +139,6 @@ test "the pointer crosses between displays and stops at the outer edges" {
 test "a monitor names itself in its EDID" {
     let edid = [0u8; 128]
     for i in 1..7u64 { edid[i] = 255 }
-    // "DEL", then a name descriptor in the second block.
     edid[8] = 0x10
     edid[9] = 0xAC
     edid[75] = 0xFC
@@ -195,19 +189,13 @@ const SIXTY: u64 = 16_666_666
 test "a frame is painted shortly before the refresh it is for" {
     let p = Pace { landed: 1_000_000_000 }
     assert p.due(1_001_000_000, SIXTY) == 1_000_000_000 + SIXTY - p.lead
-    // Too late for that one by a little: paint at once and perhaps still make it.
     assert p.due(1_015_000_000, SIXTY) <= 1_015_000_000
-    // A refresh or two without a frame keeps the beat.
     assert p.due(1_020_000_000, SIXTY) == 1_000_000_000 + 2 * SIXTY - p.lead
-    // After a pause there is nothing to wait for.
     assert p.due(1_500_000_000, SIXTY) == 1_500_000_000
-    // Before any frame landed, and with a clock that is a little behind.
     assert Pace {}.due(5_000_000_000, SIXTY) == 5_000_000_000
     assert p.due(999_000_000, SIXTY) == 1_000_000_000 + SIXTY - p.lead
 }
 
-/// Frames that take `paint` to paint and `after` more to be ready, which the graphics card may
-/// tell. How many refreshes were missed.
 fn frames(mut p: Pace, count: u64, paint: u64, after: u64, told: bool = false) -> u64 {
     let missed = 0u64
     let now = p.landed
@@ -227,15 +215,12 @@ test "how early a frame is begun follows how long frames take" {
     let p = Pace { landed: 1_000_000_000 }
     let _ = frames(mut p, 2 * WINDOW, 500_000, 0)
     assert p.lead == 500_000 + MARGIN
-    // Heavier painting is known at once, whatever the graphics card adds within a few frames.
     assert frames(mut p, 300, 6_000_000, 0) <= 1
     assert frames(mut p, 300, 6_000_000, 5_000_000) <= 8
     let _ = frames(mut p, 80 * WINDOW, 500_000, 0)
     assert frames(mut p, 80 * WINDOW, 500_000, 9_000_000, true) <= 2
-    // One that needs nearly all of the time is begun as soon as the last one landed.
     let _ = frames(mut p, 60, 14_900_000, 0)
     assert frames(mut p, 300, 14_900_000, 0) == 0
-    // And back.
     let _ = frames(mut p, 80 * WINDOW, 500_000, 0)
     assert p.lead == 500_000 + MARGIN
 }
@@ -262,7 +247,7 @@ test "ctl displays wire format round-trips lit and off displays with modes and E
             modes: [
                 VideoMode { w: 2560, h: 1440, mhz: 144000, preferred: true },
                 VideoMode { w: 2560, h: 1440, mhz: 59950 },
-                VideoMode { w: 0, h: 0, mhz: 60000 }, // failed mode omitted
+                VideoMode { w: 0, h: 0, mhz: 60000 },
                 VideoMode { w: 1920, h: 1080, mhz: 60000 },
             ]
         },

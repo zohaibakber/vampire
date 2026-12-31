@@ -19,9 +19,9 @@
 #define PLANES 128
 
 typedef struct {
-    int fd; // -1 is a free place
+    int fd;
     dev_t device;
-    bool renders; // SDL's own
+    bool renders;
     bool atomic, modifiers, gone;
     int cursor_w, cursor_h;
 } Card;
@@ -42,9 +42,7 @@ static int drm(int fd, unsigned long request, void *arg) {
 
 static int fd_of(const Head *h) { return kms.cards[h->card].fd; }
 
-// ---- Objects and their properties ----
-
-enum { OVERLAY, PRIMARY, CURSOR }; // PLANE_TYPE, by the kernel's numbers
+enum { OVERLAY, PRIMARY, CURSOR };
 
 static const char *const property_names[PROPERTIES] = {
     [CRTC_ID] = "CRTC_ID", [FB_ID] = "FB_ID", [SRC_X] = "SRC_X", [SRC_Y] = "SRC_Y", [SRC_W] = "SRC_W",
@@ -76,7 +74,6 @@ static Object object(int fd, uint32_t id, uint32_t type, uint64_t values[PROPERT
     return o;
 }
 
-// The caller frees it.
 static uint8_t *read_blob(int fd, uint32_t id, uint32_t *size) {
     struct drm_mode_get_blob get = {.blob_id = id};
     if (!id || drm(fd, DRM_IOCTL_MODE_GETPROPBLOB, &get) || !get.length) return NULL;
@@ -96,8 +93,6 @@ static void drop_blob(int fd, uint32_t id) {
     if (id) drm(fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &(struct drm_mode_destroy_blob){.blob_id = id});
 }
 
-// ---- Cards ----
-
 static uint64_t capability(int fd, uint64_t which) {
     struct drm_get_cap cap = {.capability = which};
     return drm(fd, DRM_IOCTL_GET_CAP, &cap) ? 0 : cap.value;
@@ -116,7 +111,6 @@ static bool add_card(int fd, dev_t device, bool renders) {
         *c = (Card){.fd = fd, .device = device, .renders = renders};
         c->atomic = client(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES) && !getenv("VAMPIRE_NO_ATOMIC") &&
                     client(fd, DRM_CLIENT_CAP_ATOMIC);
-        // In a virtual machine, whose pointer is really the one of the desktop around it.
         if (c->atomic) client(fd, DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT);
         c->modifiers = capability(fd, DRM_CAP_ADDFB2_MODIFIERS);
         c->cursor_w = capability(fd, DRM_CAP_CURSOR_WIDTH);
@@ -136,8 +130,6 @@ static bool says(const char *path, const char *what) {
     return !strncmp(text, what, strlen(what));
 }
 
-// Before SDL_Init, which would take the first card. The one to draw on has a display, then a GPU,
-// and is then the one the computer started with, which in a laptop is the frugal one.
 void out_choose_card(void) {
     int best = 0;
     DIR *dir = opendir("/sys/class/drm");
@@ -175,7 +167,7 @@ void kms_start(int fd, struct gbm_device *gbm, SDL_Renderer *renderer) {
 }
 
 void kms_stop(void) {
-    for (int i = 0; i < CARDS; i++) kms.cards[i].fd = -1; // the kernel closes what is open
+    for (int i = 0; i < CARDS; i++) kms.cards[i].fd = -1;
 }
 
 void kms_close_gone(void) {
@@ -187,7 +179,6 @@ void kms_close_gone(void) {
     }
 }
 
-// Cards come and go with docks. While another session has the displays, a new one is its to open.
 static void find_cards(void) {
     DIR *dir = session_active() ? opendir("/dev/dri") : NULL;
     for (struct dirent *e; dir && (e = readdir(dir));) {
@@ -201,28 +192,24 @@ static void find_cards(void) {
     if (dir) closedir(dir);
 }
 
-// ---- What is plugged in ----
-
 static const char *const connector_names[] = {
     "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN",
     "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB",
 };
 
-// Asking for the counts alone probes it.
 static bool read_connector(int card, uint32_t id, Connector *to) {
     int fd = kms.cards[card].fd;
     struct drm_mode_get_connector c = {.connector_id = id};
     if (drm(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) || c.connection != 1 || !c.count_modes) return false;
     uint64_t values[PROPERTIES];
     object(fd, id, DRM_MODE_OBJECT_CONNECTOR, values);
-    if (values[NON_DESKTOP]) return false; // a headset
+    if (values[NON_DESKTOP]) return false;
     struct drm_mode_modeinfo *modes = calloc(c.count_modes, sizeof *modes);
     uint32_t *encoders = calloc(c.count_encoders + 1, sizeof *encoders);
     uint32_t room = c.count_modes, encoder_room = c.count_encoders;
     c.modes_ptr = (uintptr_t)modes;
     c.encoders_ptr = (uintptr_t)encoders;
     c.count_props = 0;
-    // The kernel fills nothing if the counts grew in between; the next hotplug event reads again.
     bool ok = modes && encoders && !drm(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) && c.count_modes <= room &&
               c.count_encoders <= encoder_room;
     if (ok) {
@@ -262,7 +249,6 @@ static bool resources(int fd, Resources *r) {
     return true;
 }
 
-// Some drivers go on answering for a card that was pulled out.
 static bool there(const Card *c) {
     char path[32];
     struct stat st;
@@ -272,7 +258,6 @@ static bool there(const Card *c) {
 
 void kms_scan(void (*found)(const Connector *, void *), void *data) {
     find_cards();
-    // The card that renders comes first, as its displays cost least.
     for (int renders = 1; renders >= 0; renders--)
         for (int i = 0; i < CARDS; i++) {
             Card *card = &kms.cards[i];
@@ -285,8 +270,6 @@ void kms_scan(void (*found)(const Connector *, void *), void *data) {
             }
         }
 }
-
-// ---- Buffers ----
 
 static uint32_t add_fb(const Card *c, int w, int h, uint32_t fourcc, uint64_t modifier, int planes,
                        const uint32_t *handles, const uint32_t *offsets, const uint32_t *pitches) {
@@ -314,7 +297,6 @@ static uint32_t add_bo(const Card *c, struct gbm_bo *bo, uint32_t fourcc) {
                   handles, offsets, pitches);
 }
 
-// The same memory on a card that did not make it. The framebuffer keeps it, not the handles.
 static uint32_t add_foreign(const Card *c, const DmaPlanes *p, int planes, int w, int h) {
     uint32_t handles[DMABUF_PLANES] = {0}, fb = 0;
     bool ok = true;
@@ -338,7 +320,6 @@ static void drop_buffer(int fd, Buffer *b) {
     *b = (Buffer){0};
 }
 
-// Plain memory that the display reads. Every card has it.
 static bool make_memory(const Card *c, Buffer *b, int w, int h, uint32_t fourcc) {
     struct drm_mode_create_dumb make = {.width = w, .height = h, .bpp = 32};
     if (drm(c->fd, DRM_IOCTL_MODE_CREATE_DUMB, &make)) return false;
@@ -377,8 +358,6 @@ bool kms_takes(const Head *h, uint32_t fourcc, uint64_t modifier) {
     return at >= 0 && blob_has(formats(h), at, modifier);
 }
 
-// In order of preference: laid out as display and GPU like it best, as the driver sees fit, and
-// as memory that every frame is copied to.
 enum { BEST, PLAIN, MEMORY };
 
 static struct gbm_bo *allocate(const Head *h, int how) {
@@ -388,7 +367,7 @@ static struct gbm_bo *allocate(const Head *h, int how) {
                                             GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING) : NULL;
     if (how == PLAIN) {
         struct gbm_bo *bo = gbm_bo_create(kms.gbm, h->w, h->h, GBM_FORMAT_XRGB8888, both);
-        return bo ? bo : gbm_bo_create(kms.gbm, h->w, h->h, GBM_FORMAT_XRGB8888, 0); // NVIDIA refuses the flags
+        return bo ? bo : gbm_bo_create(kms.gbm, h->w, h->h, GBM_FORMAT_XRGB8888, 0);
     }
     if (!h->formats || !kms.cards[h->card].modifiers) return NULL;
     uint64_t modifiers[256];
@@ -399,7 +378,6 @@ static struct gbm_bo *allocate(const Head *h, int how) {
     return count ? gbm_bo_create_with_modifiers2(kms.gbm, h->w, h->h, GBM_FORMAT_XRGB8888, modifiers, count, both) : NULL;
 }
 
-// A buffer the display can show, and a texture to draw into it with.
 static bool make_buffer(Head *h, Buffer *b, int how) {
     const Card *c = &kms.cards[h->card];
     if (how == MEMORY) {
@@ -417,7 +395,6 @@ static bool make_buffer(Head *h, Buffer *b, int how) {
         p.modifier[i] = gbm_bo_get_modifier(b->bo);
     }
     b->fb = c->renders ? add_bo(c, b->bo, DRM_FORMAT_XRGB8888) : add_foreign(c, &p, planes, h->w, h->h);
-    // Drawn texels are RGBA to GL, so XBGR8888 keeps SDL from swapping them.
     if (b->fb) b->texture = dmabuf_import(kms.renderer, &p, planes, h->w, h->h, DRM_FORMAT_XRGB8888,
                                           SDL_PIXELFORMAT_XBGR8888, SDL_TEXTUREACCESS_TARGET);
     for (int i = 0; i < planes; i++) if (p.fd[i] >= 0) close(p.fd[i]);
@@ -440,7 +417,6 @@ void kms_copy(Head *h, Buffer *b, const Area *drawn) {
     }
 }
 
-// Mesa shares the card's handles with us and counts them itself, so gbm has to do the importing.
 uint32_t kms_client_fb(const DmaPlanes *p, int planes, int w, int h, uint32_t fourcc) {
     const Card *c = NULL;
     for (int i = 0; i < CARDS; i++) if (kms.cards[i].fd >= 0 && kms.cards[i].renders) c = &kms.cards[i];
@@ -454,7 +430,7 @@ uint32_t kms_client_fb(const DmaPlanes *p, int planes, int w, int h, uint32_t fo
     }
     struct gbm_bo *bo = gbm_bo_import(kms.gbm, GBM_BO_IMPORT_FD_MODIFIER, &in, GBM_BO_USE_SCANOUT);
     uint32_t fb = bo ? add_bo(c, bo, fourcc) : 0;
-    if (bo) gbm_bo_destroy(bo); // the framebuffer keeps the memory
+    if (bo) gbm_bo_destroy(bo);
     return fb;
 }
 
@@ -463,15 +439,12 @@ void kms_drop_client_fb(uint32_t fb) {
         if (fb && kms.cards[i].fd >= 0 && kms.cards[i].renders) drm(kms.cards[i].fd, DRM_IOCTL_MODE_RMFB, &fb);
 }
 
-// ---- Commits ----
-
 typedef struct {
     uint32_t objects[16], counts[16], properties[96];
     uint64_t values[96];
     int nobjects, nproperties;
 } Request;
 
-// What an object does not have is left out.
 static void put(Request *r, const Object *o, int property, uint64_t value) {
     if (!o->property[property] || r->nproperties == SDL_arraysize(r->properties)) return;
     if (!r->nobjects || r->objects[r->nobjects - 1] != o->id) {
@@ -508,18 +481,16 @@ static uint32_t damage_blob(const Head *h, const Commit *c) {
     return make_blob(fd_of(h), rects, c->changed->count * sizeof *rects);
 }
 
-// What its event brings back.
 static uint64_t ticket(const Head *h) { return (uint64_t)h->flip << 5 | h->slot; }
 
 static bool commit(const Head *h, const Commit *c) {
     const Card *card = &kms.cards[h->card];
     Request r = {0};
     uint32_t mode = 0, damage = 0;
-    put(&r, &h->crtc, ACTIVE, 1); // the display is part of every commit, so that it reports each
+    put(&r, &h->crtc, ACTIVE, 1);
     if (h->modeset) {
         mode = make_blob(card->fd, &h->mode, sizeof h->mode);
         put(&r, &h->crtc, MODE_ID, mode);
-        // What another desktop may have left.
         put(&r, &h->crtc, GAMMA_LUT, 0);
         put(&r, &h->crtc, DEGAMMA_LUT, 0);
         put(&r, &h->crtc, CTM, 0);
@@ -559,13 +530,11 @@ static bool commit(const Head *h, const Commit *c) {
     return ok;
 }
 
-// Drivers from before atomic commits: whole buffers only, and no plane for the pointer.
 static bool legacy(const Head *h, const Commit *c) {
     uint32_t connector = h->connector.id;
     if (h->modeset) {
         struct drm_mode_crtc set = {.crtc_id = h->crtc.id, .fb_id = c->fb, .set_connectors_ptr = (uintptr_t)&connector,
                                     .count_connectors = 1, .mode = h->mode, .mode_valid = 1};
-        // Another desktop's pointer would stay on top.
         drm(fd_of(h), DRM_IOCTL_MODE_CURSOR, &(struct drm_mode_cursor){.flags = DRM_MODE_CURSOR_BO, .crtc_id = h->crtc.id});
         return !drm(fd_of(h), DRM_IOCTL_MODE_SETCRTC, &set);
     }
@@ -586,8 +555,6 @@ bool kms_show(Head *h, const Commit *c) {
 
 bool kms_waits(const Head *h) { return h->atomic && h->primary.property[IN_FENCE_FD]; }
 void kms_no_fences(Head *h) { h->primary.property[IN_FENCE_FD] = 0; }
-
-// ---- The pointer ----
 
 bool kms_pointer(const Head *h, int *width, int *height) {
     *width = kms.cards[h->card].cursor_w;
@@ -626,8 +593,6 @@ void kms_no_pointer(Head *h) {
     h->pointing = false;
 }
 
-// ---- Turning one on and off ----
-
 static void turn_off(int fd, uint32_t crtc) {
     if (crtc) drm(fd, DRM_IOCTL_MODE_SETCRTC, &(struct drm_mode_crtc){.crtc_id = crtc});
 }
@@ -638,7 +603,6 @@ static bool lit(int card, uint32_t crtc) {
     return false;
 }
 
-// The CRTC it has, else one it can use that no other display holds. Its index too.
 static uint32_t free_crtc(const Connector *c, const Resources *r, int *index) {
     uint32_t pick = 0;
     for (int i = 0; i < r->ncrtcs; i++) {
@@ -649,7 +613,6 @@ static uint32_t free_crtc(const Connector *c, const Resources *r, int *index) {
     return pick;
 }
 
-// The console may show the same on several displays.
 static bool shared(int fd, const Resources *r, uint32_t crtc, uint32_t connector) {
     for (int i = 0; i < r->nconnectors; i++) {
         struct drm_mode_modeinfo mode;
@@ -719,7 +682,7 @@ Head *kms_light(int slot, const Connector *c, const struct drm_mode_modeinfo *mo
     for (int how = BEST; how <= MEMORY; how++) {
         if (make_buffer(h, &h->buffers[0], how) && make_buffer(h, &h->buffers[1], how)) {
             if (!session_active() || kms_show(h, &(Commit){.fb = h->buffers[1].fb, .fence = -1})) return h;
-            if (errno == EACCES || errno == EPERM) return h; // just now lost to another session
+            if (errno == EACCES || errno == EPERM) return h;
         }
         for (int i = 0; i < 2; i++) drop_buffer(fd, &h->buffers[i]);
     }
@@ -727,7 +690,6 @@ Head *kms_light(int slot, const Connector *c, const struct drm_mode_modeinfo *mo
     return NULL;
 }
 
-// Nothing stays on it, so that no old picture comes back with the cable.
 void kms_dark(Head *h) {
     int fd = fd_of(h);
     if (session_active()) turn_off(fd, h->crtc.id);

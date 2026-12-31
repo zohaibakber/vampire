@@ -2,7 +2,6 @@
 Description=Vampire greeter (greetd)
 After=systemd-user-sessions.service plymouth-quit-wait.service getty@tty1.service
 Conflicts=getty@tty1.service
-# Give up after a crash loop, so the console below stays usable.
 StartLimitIntervalSec=60
 StartLimitBurst=5
 OnFailure=getty@tty1.service

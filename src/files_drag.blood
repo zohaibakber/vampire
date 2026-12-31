@@ -1,21 +1,12 @@
 namespace vampire
 
-// Drag and drop in Files. Under Wayland every drag, also one that stays in the window, goes through
-// the compositor and native/dnd.c. Under X11 Files follows its own drags with the mouse and SDL
-// reports the others'. What is let go of becomes one of the jobs that cut and paste use.
-
-/// How far the pointer must go, in units, before a press is a drag. A shaky click moves nothing.
 priv const SLIP: i32 = 8
-/// How long a drag rests on a folder before it opens.
 priv const HOLD_MS: u64 = 700
-/// More than this in one list is refused whole: half a move would be a surprise.
 priv const LIST_MOST: u64 = 65536
-/// The same as native/dnd.c's limit on a list, in bytes.
 priv const BYTES_MOST: u64 = 4194304
 priv const ARGB8888: u32 = 0x16362004
 priv const TARGET: i32 = 2
 
-/// Whose drag is over the window: this window's, another Files window's, or another app's.
 @derive(Copy, Eq, Show)
 enum From { Here, Files, Elsewhere }
 
@@ -24,46 +15,33 @@ enum Dest {
     Trash
 }
 
-/// The target under the pointer, and what may be done there.
 struct Aimed { target: Dest, actions: u32, preferred: u32 }
 
-/// A press on a row that may turn into a drag. `alone`: letting go without one selects only that row.
 struct Grip { x: i32, y: i32, key: Vec<u8>, alone: bool }
 
 struct Hand {
-    /// Drags go through the compositor.
     wayland: bool = false
     grip: Option<Grip> = .None
-    /// What this window is dragging, and whether it came out of the Trash.
     out: Vec<Vec<u8>> = []
     out_trash: bool = false
-    /// A drag over the window from outside it, or any drag under Wayland.
     over: bool = false
     from: From = .Here
     entered: u32 = 0
     items: Vec<Vec<u8>> = []
-    /// Another window's list has arrived and been read.
     listed: bool = false
     offered: u32 = 0
     action: u32 = 0
     x: i32 = -1
     y: i32 = -1
     dropped: bool = false
-    /// The drag this window started is over, once any drop here has been dealt with.
     ended: bool = false
     aim: Option<Aimed> = .None
-    /// The last target named in the trace.
     said: str = ""
-    /// The folder the drag rests on, and since when. MAX once it has been opened.
     held: Vec<u8> = []
     since: u64 = 0
-    /// When to look at the folder once more: whoever took files away may still be moving them.
     again: u64 = 0
 }
 
-// ---- the list of files, in both directions ----
-
-/// text/uri-list. Names are sent byte for byte, so those that are not UTF-8 survive.
 fn uri_list(paths: Vec<Vec<u8>>) -> Vec<u8> {
     let out: Vec<u8> = []
     for p in paths {
@@ -74,7 +52,6 @@ fn uri_list(paths: Vec<Vec<u8>>) -> Vec<u8> {
     out
 }
 
-/// The local files named in a list from another app. Anything else in it is left out.
 fn parse_uri_list(text: [u8]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     let at = 0u64
@@ -94,7 +71,6 @@ fn parse_uri_list(text: [u8]) -> Vec<Vec<u8>> {
         let path = percent_decode(rest)
         if path.len() > 1 && path[path.len() - 1] == '/' { path = path[0..path.len() - 1].to_vec() }
         if path.len() < 2 || path[0] != '/' || std.bytes.find_byte(path, 0, path.len(), 0u8) < path.len() { continue }
-        // "." and ".." would let a name mean a place other than the one it shows.
         if !same_bytes(typed_path(path, "/", "/"), path) { continue }
         if out.len() == LIST_MOST { return [] }
         out.push(path)
@@ -102,9 +78,6 @@ fn parse_uri_list(text: [u8]) -> Vec<Vec<u8>> {
     out
 }
 
-// ---- what a drop may do ----
-
-/// Which of the mounted drives holds the path: the longest mount point above it.
 priv fn drive_of(path: [u8], mounts: Vec<Vec<u8>>) -> u64 {
     let best = mounts.len()
     let long = 0u64
@@ -117,14 +90,10 @@ priv fn drive_of(path: [u8], mounts: Vec<Vec<u8>>) -> u64 {
     best
 }
 
-/// The actions a target accepts and the one it would rather have. (0, 0) refuses.
-/// `items` is empty while another window's list is still on its way.
 fn drop_rule(items: Vec<Vec<u8>>, from: From, offered: u32, target: Dest, mounts: Vec<Vec<u8>>) -> (u32, u32) {
     match target {
-        // Only what may be taken away can be thrown away.
         .Trash => if offered & DND_MOVE != 0 { (DND_MOVE, DND_MOVE) } else { (0, 0) },
         .Folder { path } => {
-            // Another app that only offers to move would have it happen without anyone asking for it.
             if offered & (DND_COPY | DND_MOVE) == 0 || (from == .Elsewhere && offered & DND_COPY == 0) { return (0, 0) }
             let near = from != .Elsewhere && !items.is_empty()
             let new = items.is_empty()
@@ -134,7 +103,6 @@ fn drop_rule(items: Vec<Vec<u8>>, from: From, offered: u32, target: Dest, mounts
                 if !same_bytes(parent, path) { new = true }
                 if near && drive_of(parent, mounts) != drive_of(path, mounts) { near = false }
             }
-            // Everything is there already.
             if !new { return (0, 0) }
             (DND_COPY | DND_MOVE, if near { DND_MOVE } else { DND_COPY })
         },
@@ -145,16 +113,12 @@ fn drag_label(items: Vec<Vec<u8>>) -> str {
     if items.len() == 1 { readable(leaf_name(items[0])) } else { "${items.len()} items" }
 }
 
-// ---- in the window ----
-
-/// A drag that the window has to follow: keys wait, and nothing new is picked up.
 fn Files.dragging(f: Files) -> bool { f.hand.over || (!f.hand.wayland && !f.hand.out.is_empty()) }
 
 priv fn Files.dragged(f: Files) -> Vec<Vec<u8>> {
     if f.hand.from == .Here { f.hand.out.clone() } else { f.hand.items.clone() }
 }
 
-/// Takes in what the compositor, or SDL, says about drags. True when something on screen changed.
 fn Files.drag_news(mut f: Files, u: Ui) -> bool needs { Host, Dnd, std.sys.Stdio } {
     let changed = false
     let now = Host.ticks()
@@ -186,7 +150,6 @@ fn Files.drag_news(mut f: Files, u: Ui) -> bool needs { Host, Dnd, std.sys.Stdio
         if s.flags & DRAG_DROPPED != 0 { f.hand.dropped = true }
         if s.flags & DRAG_ENDED != 0 { f.hand.ended = true }
     } else if !f.hand.wayland {
-        // SDL does not always say that another app's drag has left.
         if u.kind == MOTION || u.kind == BUTTON_DOWN { f.hand.over = false }
         if u.kind == BLURRED { f.hand.out.clear() }
         if !f.hand.out.is_empty() {
@@ -206,7 +169,6 @@ fn Files.drag_news(mut f: Files, u: Ui) -> bool needs { Host, Dnd, std.sys.Stdio
     changed
 }
 
-/// How soon a drag needs the window to wake by itself.
 fn Files.drag_nap(f: Files) -> Option<i32> needs { Host } {
     let due = std.u64.MAX
     if !f.hand.held.is_empty() && f.hand.since != std.u64.MAX { due = f.hand.since + HOLD_MS }
@@ -216,7 +178,6 @@ fn Files.drag_nap(f: Files) -> Option<i32> needs { Host } {
     .Some(if due <= now { 1 } else { (due - now).to_i32() })
 }
 
-/// Before drawing: a drag from outside brings its own pointer.
 fn Files.drag_pointer(mut f: Files, mut u: Ui) {
     f.hand.aim = .None
     if !f.hand.over { return }
@@ -224,23 +185,19 @@ fn Files.drag_pointer(mut f: Files, mut u: Ui) {
     u.y = f.hand.y
 }
 
-/// Called for each thing a drag could be dropped on. True when this one should light up.
 fn Files.aim(mut f: Files, u: Ui, r: Rect, move target: Dest) -> bool {
     if !f.dragging() || f.leaving() || !u.over(r) { return false }
-    // A list that names no local file is nothing to take.
     if f.hand.from != .Here && f.hand.listed && f.hand.items.is_empty() { return false }
     let (actions, preferred) = drop_rule(f.dragged(), f.hand.from, f.hand.offered, target, f.mounts)
     f.hand.aim = .Some(Aimed { target, actions, preferred })
     dnd_choose(f.hand.offered, actions, preferred, 0) != DND_NONE
 }
 
-/// Notes a press on row `k`, which may become a drag. `alone` as in Grip.
 fn Files.grip(mut f: Files, u: Ui, k: u64, alone: bool) {
     if !f.entries[f.shown[k]].chosen { return }
     f.hand.grip = .Some(Grip { x: u.x, y: u.y, key: f.key_of(f.shown[k]), alone })
 }
 
-/// After drawing: start a drag, tell the compositor about the target, or act on a drop.
 fn Files.drag_act(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>) needs { Host, Dnd, std.sys.Stdio } {
     f.follow_grip(mut u)
     let answer = if f.hand.aim is .Some(a) { (a.actions, a.preferred) } else { (0u32, 0u32) }
@@ -286,7 +243,6 @@ priv fn Files.follow_grip(mut f: Files, mut u: Ui) needs { Host, Dnd, std.sys.St
     }
 }
 
-/// Picks up the selection. False to try again at the next movement.
 priv fn Files.lift(mut f: Files, mut u: Ui) -> bool needs { Host, Dnd, std.sys.Stdio } {
     let items = f.target_paths()
     if items.is_empty() { return true }
@@ -314,9 +270,7 @@ priv fn Files.lift(mut f: Files, mut u: Ui) -> bool needs { Host, Dnd, std.sys.S
         let actions = if f.spot.trash { DND_COPY } else { DND_COPY | DND_MOVE }
         let began = Dnd.begin(r, uris, bytes_of(text), actions)
         let _ = Host.onto(r, before)
-        // The press may not have reached the drag's own connection yet.
         if !began { return false }
-        // The compositor has the pointer now, so no release will come.
         u.held = false
         u.drag = 0
     }
@@ -327,7 +281,6 @@ priv fn Files.lift(mut f: Files, mut u: Ui) -> bool needs { Host, Dnd, std.sys.S
     true
 }
 
-/// Opens the folder a drag rests on.
 priv fn Files.rest(mut f: Files) needs { Host } {
     let on: Vec<u8> = []
     if f.hand.aim is .Some(a) && a.actions != 0 {
@@ -338,7 +291,6 @@ priv fn Files.rest(mut f: Files) needs { Host } {
     f.hand.since = Host.ticks()
 }
 
-/// For tests: what letting go now would do.
 priv fn Files.tell_aim(mut f: Files, u: Ui) needs { std.sys.Stdio } {
     if !f.trace || !f.dragging() {
         f.hand.said = ""
@@ -357,12 +309,10 @@ priv fn Files.tell_aim(mut f: Files, u: Ui) needs { std.sys.Stdio } {
     f.note(line)
 }
 
-/// Under Wayland the compositor has settled Shift and Ctrl; under X11 they are ours to read.
 priv fn Files.chosen_action(f: Files, u: Ui, actions: u32, preferred: u32) -> u32 {
     if f.hand.wayland { f.hand.action } else { dnd_choose(f.hand.offered, actions, preferred, u.mods) }
 }
 
-/// Turns a drop into a job. False when nothing was taken.
 priv fn Files.put_down(mut f: Files, u: Ui, jobs: std.sync.Channel<Job>) -> bool needs { std.sys.Stdio } {
     let .Some(aim) = std.mem.replace(mut f.hand.aim, .None) else { return false }
     let action = f.chosen_action(u, aim.actions, aim.preferred)
@@ -393,7 +343,6 @@ priv fn Files.put_down(mut f: Files, u: Ui, jobs: std.sync.Channel<Job>) -> bool
     true
 }
 
-/// What follows the pointer: a picture for the compositor, and under X11 drawn in the window.
 fn draw_chip(u: Ui, r: Rect, label: str) needs { Host } {
     let t = u.theme()
     u.fill(r, t.raised)

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Install Vampire by hand. Build first with `make build`, as your own user.
-#   sudo packaging/install.sh             install the files; change nothing at boot
-#   sudo packaging/install.sh --enable    also make the Vampire greeter the display manager
-#   sudo packaging/install.sh --rollback  restore the previous display manager
 set -euo pipefail
 pkg=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 state=/var/lib/vampire-install
@@ -51,7 +47,6 @@ systemd-tmpfiles --create vampire.conf
 current() { [[ -L $link ]] && basename "$(readlink "$link")" || true; }
 
 if [[ $action == enable ]]; then
-    # Nothing about the current display manager changes until ours checks out.
     id greeter >/dev/null 2>&1 || die 'greetd did not create the greeter user'
     [[ -x /usr/bin/greetd ]] || die '/usr/bin/greetd is missing'
     [[ -s /etc/xdg/vampire/greetd.toml ]] || die '/etc/xdg/vampire/greetd.toml is missing'
@@ -61,7 +56,6 @@ if [[ $action == enable ]]; then
     previous=$(current)
     [[ $previous != vampire-greeter.service ]] || previous=
     install -d "$state"
-    # A second run must not forget what the first one replaced.
     [[ -z $previous ]] || printf '%s\n' "$previous" >"$state/previous-display-manager"
 
     restore() {

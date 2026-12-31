@@ -163,12 +163,10 @@ test "save_changes follows symlinks, preserves file mode, detects external edits
 
         std.sys.write_text(real_path, "# Mine\n[layout]\ngap = 12\n[panel]\nhints = false\n")?
         let r2 = save_changes(link_path, txt1, stmp1, [.Set { at: k("layout", "workspaces"), value: "6" }])
-        // Undo goes back to what someone else wrote, not to what this app last read.
         assert r2 is .Saved { before, .. } && before.contains("hints = false")
         let after_ext = std.sys.Fs.read_text(real_path)?
         assert after_ext.contains("hints = false") && after_ext.contains("workspaces = 6")
 
-        // The same key changed elsewhere, or comments inside a list: neither may be written over.
         let list = "[session]\nautostart = [\n  \"mako\", # bar\n]\n"
         std.sys.write_text(real_path, list)?
         let run = k("session", "autostart")
@@ -288,7 +286,7 @@ test "display settings resolutions, refresh rates, layout scaling, reordering, o
     let modes: Vec<VideoMode> = [
         VideoMode { w: 1920, h: 1080, mhz: 60000 },
         VideoMode { w: 2560, h: 1440, mhz: 143999, preferred: true },
-        VideoMode { w: 2560, h: 1440, mhz: 144000 }, // duplicate at display precision
+        VideoMode { w: 2560, h: 1440, mhz: 144000 },
         VideoMode { w: 2560, h: 1440, mhz: 59950 },
         VideoMode { w: 1280, h: 720, mhz: 60000 },
     ]
@@ -318,7 +316,6 @@ test "display settings resolutions, refresh rates, layout scaling, reordering, o
     assert tiles.len() == 2
     assert tiles[0].index == 0 && tiles[1].index == 1
     assert tiles[0].r.y == tiles[1].r.y && tiles[0].r.x + tiles[0].r.w < tiles[1].r.x
-    // Proportional: 1920/1280 == 1.5, 1080/800 == 1.35.
     assert tiles[1].r.w > tiles[0].r.w && tiles[1].r.h > tiles[0].r.h
     assert drag_target_slot(tiles, 1, tiles[0].r.x) == 0
     assert drag_target_slot(tiles, 0, tiles[1].r.x + tiles[1].r.w) == 1
@@ -328,7 +325,6 @@ test "display settings resolutions, refresh rates, layout scaling, reordering, o
     let loaded = merge([Layer { path: "u", doc: toml.parse(ordered)? }], SUPER)
     assert loaded.config.displays == [Rule { name: "HDMI-A-1", order: 1 }, Rule { name: "eDP-1", order: 2 }]
 
-    // Cannot turn off the last active display.
     assert can_turn_off(displays, "eDP-1") && !can_turn_off(displays, "DP-1")
     assert plan_display_turn_off(displays, "eDP-1") is .Some(_)
     let alone: Vec<DisplayInfo> = [displays[0].clone(), displays[2].clone()]

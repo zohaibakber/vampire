@@ -3,14 +3,11 @@ namespace vampire
 @derive(Copy, Eq, Show)
 enum Act { Lock, Sleep, Logout, Restart, Shutdown }
 
-/// The desktop is either in use or covered by exactly one of these.
-/// Clients get no input under any overlay. Asleep can only wake into Locked.
 @derive(Copy, Eq, Show)
 enum Overlay { None, Apps, Power, Network, Bluetooth, Sound, Notices, Ask { act: Act }, Locked, Asleep, Greet, Shoot }
 
 fn Overlay.secure(o: Overlay) -> bool { o == .Locked || o == .Asleep || o == .Greet }
 
-/// What logind answers to CanSuspend. No answer is Unknown.
 @derive(Copy, Eq, Show)
 enum Sleep { Ready, Auth, Inhibited, Unsupported, Denied, Unknown }
 
@@ -25,7 +22,6 @@ fn parse_sleep(reply: str) -> Sleep {
     }
 }
 
-/// Why Sleep is unavailable, or an empty string.
 fn Sleep.reason(s: Sleep) -> str {
     match s {
         .Ready => "",
@@ -37,7 +33,6 @@ fn Sleep.reason(s: Sleep) -> str {
     }
 }
 
-/// The panel and the launcher both come through here, so they cannot disagree.
 fn request(act: Act, sleep: Sleep) -> Overlay {
     match act {
         .Lock => .Locked,
@@ -46,17 +41,14 @@ fn request(act: Act, sleep: Sleep) -> Overlay {
     }
 }
 
-/// Bus call ids. The answers come back through the main loop.
 const CAN_SLEEP: u32 = 300
 const POWERED: u32 = 301
 
-/// VAMPIRE_SLEEP replaces logind's answer, to preview each case.
 fn query_sleep(mut d: Desktop) needs { Bus, std.sys.Env } {
     if std.sys.Env.var_non_empty("VAMPIRE_SLEEP") is .Some(reply) { d.sleep = parse_sleep(reply) }
     else if !Bus.call(CAN_SLEEP, logind("CanSuspend", "")) { d.sleep = .Unknown }
 }
 
-/// Real only when Vampire is the session. In a window it must never reach the host.
 fn power(d: Desktop, act: Act) needs { Bus } requires d.standalone {
     let method = match act {
         .Sleep => "Suspend",

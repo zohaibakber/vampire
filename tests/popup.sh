@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# xdg_popup end to end: XTest -> private Xvfb -> Vampire -> popup_probe.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -30,11 +28,10 @@ read -ra libs <<<"$(pkg-config --cflags --libs wayland-client x11 xtst)"
 cc "${cflags[@]}" "$root/tests/popup_probe.c" "$tmp/xdg-shell.c" -o "$tmp/popup" "${libs[@]}"
 cc "${cflags[@]}" "$root/tests/input_probe.c" "$tmp/xdg-shell.c" -o "$tmp/xtest" "${libs[@]}"
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp
 
-await() { # description, command...
+await() {
     local what=$1
     shift
     for _ in {1..250}; do
@@ -46,8 +43,7 @@ await() { # description, command...
 }
 has() { grep -Eqx -- "$2" "$tmp/$1.log" 2>/dev/null; }
 count() { grep -Ecx -- "$2" "$tmp/$1.log" || true; }
-seen() { (($(count "$1" "$2") >= $3)); } # log, line, times
-# Pixel at Vampire window coordinates. No window manager, so SDL picks the window's place.
+seen() { (($(count "$1" "$2") >= $3)); }
 pixel() {
     import -window root -crop "1x1+$((left + $1))+$((top + $2))" -depth 8 txt:- |
         grep -o '#[0-9A-F]\{6\}'
@@ -75,7 +71,6 @@ start_client() {
 start_client app
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
-# The only window's body is 1016x527 at (12,87). Its red shadow must be cropped away.
 await 'cropped window at the body origin' is_pixel 12 87 '#00A000'
 is_pixel 1027 613 '#00A000' || { echo 'FAIL: window geometry not cropped' >&2; exit 1; }
 
@@ -116,7 +111,7 @@ await 'flipped popup focus' seen app 'kbd menu' 2
 await 'reposition token' has app 'repositioned menu 7'
 await 'reposition configure' has app 'configure menu 301 201 200 100'
 await 'popup moved on screen' is_pixel 313 288 '#0000FF'
-"$tmp/xtest" key r # no-op move; the popup must stay usable
+"$tmp/xtest" key r
 
 "$tmp/xtest" key n
 await 'second submenu' seen app 'ready sub 120 60' 2

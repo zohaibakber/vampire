@@ -1,4 +1,3 @@
-# Vampire's commands inside Switchblade. Installed to /usr/share/switchblade/providers.d.
 schema = 1
 slug = "vampire"
 title = "Vampire"

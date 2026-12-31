@@ -118,7 +118,6 @@ extern service TestLoop {
 struct Driver {
     net: Network = Network {}
     blue: Bluetooth = Bluetooth {}
-    /// The ids of the replies and signals heard so far.
     heard: Vec<u32> = []
 }
 
@@ -131,7 +130,6 @@ fn check(ok: bool, what: str) needs { std.sys.Stdio } {
     assert ok
 }
 
-/// Delivers bus traffic until `done`, failing after five seconds.
 fn Driver.until(mut d: Driver, what: str, done: Driver -> bool) needs { Bus, TestLoop, std.sys.Stdio } {
     let deadline = TestLoop.now() + 5000
     loop {
@@ -159,7 +157,6 @@ fn find_row(rows: Vec<Row>, title: str) -> u64 {
     999
 }
 
-/// The row with that title, or an empty one.
 fn row(rows: Vec<Row>, title: str) -> Row {
     rows.get_cloned(find_row(rows, title)) ?? Row { title: "" }
 }
@@ -177,19 +174,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         d.net.start()
         d.blue.start()
 
-        // 1. Initial listing: merged SavedHome (88), NewLab (64). BT hides unnamed dev_3, shows battery 77.
         d.until("initial listing", { d =>
             d.net.rows().len() == 3 && row(d.net.rows(), "SavedHome").level == 88 && row(d.net.rows(), "SavedHome").detail.contains("Saved")
                 && d.blue.rows().len() == 3 && row(d.blue.rows(), "FakeBuds").level == 77
         })
 
-        // 2. Open and close discovery on Bluetooth.
         d.blue.open()
         d.until("discovery starts", { d => d.blue.rows()[0].detail == "Scanning…" })
         d.blue.close()
         d.until("discovery stops", { d => d.blue.rows()[0].detail == "On" })
 
-        // 3. Connect to a new WPA network: wrong password, then the right one.
         d.net.choose(find_row(d.net.rows(), "NewLab"))
         check(d.net.prompt() is .Some(_), "no password prompt for NewLab")
         d.net.respond(true, "wrongpass1")
@@ -198,40 +192,33 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         d.net.respond(true, "correcthorse")
         d.until("NewLab did not connect", { d => d.net.summary() == "NewLab" && row(d.net.rows(), "NewLab").on })
 
-        // 4. Disconnect NewLab.
         d.net.choose(find_row(d.net.rows(), "NewLab"))
         d.until("not Offline after disconnect", { d => d.net.summary() == "Offline" && !row(d.net.rows(), "NewLab").on })
 
-        // 5. Forget SavedHome.
         d.net.forget(find_row(d.net.rows(), "SavedHome"))
         d.until("SavedHome still saved after forget", { d =>
             d.count(NET_DELETE) == 1 && !d.net.read.busy && !row(d.net.rows(), "SavedHome").detail.contains("Saved")
         })
 
-        // 6. Radio off and on.
         d.net.choose(0)
         d.until("Wi-Fi still on after toggle off", { d => !d.net.rows()[0].on && !d.net.rows()[0].busy })
         d.net.choose(0)
         d.until("Wi-Fi still off after toggle on", { d => d.net.rows()[0].on && !d.net.rows()[0].busy })
 
-        // 7. Pair FakeBuds with passkey confirmation -> Trusted -> Connected.
         d.blue.choose(find_row(d.blue.rows(), "FakeBuds"))
         d.until("no passkey confirmation prompt", { d => d.blue.prompt() is .Some(_) })
         d.blue.respond(true, "")
         d.until("FakeBuds did not connect", { d => d.blue.summary() == "FakeBuds" && d.blue.flow is .None })
 
-        // 8. Reject pairing FakeKeys.
         d.blue.choose(find_row(d.blue.rows(), "FakeKeys"))
         d.until("no prompt for FakeKeys", { d => d.blue.prompt() is .Some(_) })
         d.blue.respond(false, "")
         d.until("rejected pairing never ended", { d => d.blue.flow is .None })
         check(!row(d.blue.rows(), "FakeKeys").on, "rejected FakeKeys connected")
 
-        // 9. Forget FakeBuds.
         d.blue.forget(find_row(d.blue.rows(), "FakeBuds"))
         d.until("FakeBuds still present after forget", { d => find_row(d.blue.rows(), "FakeBuds") == 999 })
 
-        // 10. Service restart for BlueZ and NetworkManager.
         restart_svc("org.bluez")
         d.until("BlueZ did not come back", { d => d.count(BT_REG_AGENT) == 2 && d.blue.summary() == "On" })
         restart_svc("org.freedesktop.NetworkManager")
@@ -248,9 +235,6 @@ EOF
 
 STATUS="$(dbus-send --system --print-reply=literal --dest=org.vampire.TestControl /org/vampire/TestControl org.vampire.TestControl.Status | tr -s ' ')"
 echo "STATUS:$STATUS"
-# Expect: 1 remaining NM conn (NewLab, broken wrong-pass profile deleted), 2 deleted (wrong NewLab + SavedHome),
-# wifi on, 2 bt devs left (FakeBuds removed), bt agent registered twice (initial + restart),
-# discovery started & stopped once.
 echo "$STATUS" | grep -q "nm_conns=1"
 echo "$STATUS" | grep -q "deleted=2"
 echo "$STATUS" | grep -q "wifi=1"

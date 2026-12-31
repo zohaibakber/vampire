@@ -1,37 +1,32 @@
-// Included by xwm.c. XDND 5 both ways. Vampire is the source towards the X window a Wayland drag is
-// over, and the target of an X drag wherever that is over something other than X. Between two X
-// clients it only keeps the right window on top.
 enum {
     XDND = 5,
-    TYPES = 128,      // Java, LibreOffice and GIMP offer dozens
-    ALIASES = 4,      // room kept for the names plain text goes by
+    TYPES = 128,
+    ALIASES = 4,
     NAME = 256,
-    WAITING = 8,      // conversions a Wayland target may have asked for at once
-    ANSWER_MS = 5000, // for a status, or for a drop once the button is up
-    ENTER_MS = 500,   // for an X source that has not come to the cover when the button goes up
+    WAITING = 8,
+    ANSWER_MS = 5000,
+    ENTER_MS = 500,
     FINISH_MS = 60000,
 };
 
-static uint32_t cover; // stands for all that is not X, and owns XdndSelection for a Wayland drag
+static uint32_t cover;
 
-// Towards an X window.
 static struct {
     enum { TO_NONE, TO_ASKING, TO_DEAF, TO_OVER, TO_DROPPED } state;
-    uint32_t window, send, asked; // under the drag, where its messages go, and whose answer is due
+    uint32_t window, send, asked;
     uint32_t version, action, offered;
     int x, y;
     bool waiting, moved, drop, accepted;
     int count;
     uint32_t types[TYPES];
-    char names[TYPES][NAME], mimes[TYPES][NAME]; // what X calls each, and what Wayland does
+    char names[TYPES][NAME], mimes[TYPES][NAME];
     unsigned interned[TYPES], proxy, aware;
     struct wl_event_source *timer;
 } to;
 
-// From an X client.
 static struct {
     bool on, covering, dropped, accepted;
-    bool away; // the cover has been gone since the source came to it
+    bool away;
     uint32_t owner, source, raised, action, chosen, offered;
     enum { LISTING, NAMING, NAMED } state;
     int count;
@@ -62,7 +57,6 @@ static uint32_t action_atom(uint32_t action) {
     if (action == WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK) return A(XdndActionAsk);
     return action ? A(XdndActionCopy) : 0;
 }
-// Wayland has no link or private action: those copy.
 static uint32_t action_of(uint32_t atom) {
     if (atom == A(XdndActionMove)) return WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE;
     if (atom == A(XdndActionAsk)) return WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
@@ -86,8 +80,6 @@ static void forget(unsigned *sequence) {
     if (*sequence) xcb_discard_reply(conn, *sequence);
     *sequence = 0;
 }
-
-// ---- a Wayland drag over an X window ----
 
 static void reset_to(void) {
     give_up_out(&carried);
@@ -151,7 +143,6 @@ static void enter(void) {
          to.types[1], to.types[2]);
     position();
 }
-// The atoms were asked for first, so they have all come once the window's answer has.
 static bool window_answered(void) {
     if (to.state != TO_ASKING) return false;
     void *reply = NULL;
@@ -170,7 +161,7 @@ static bool window_answered(void) {
             ask(proxy);
             return true;
         }
-    } else if (proxy == to.asked) { // a proxy that names itself is not left over from a crash
+    } else if (proxy == to.asked) {
         to.send = to.asked;
         to.version = version;
     }
@@ -185,7 +176,6 @@ static void add_type(const char *name, const char *mime) {
     to.interned[to.count] = xcb_intern_atom(conn, 0, strlen(name), name).sequence;
     strcpy(to.mimes[to.count++], mime);
 }
-// The names plain text in UTF-8 goes by. STRING is one more, in Latin-1.
 static const char *const text_names[] = {"text/plain;charset=utf-8", "UTF8_STRING", "text/plain"};
 static bool text_name(const char *name) {
     for (int i = 0; i < 3; i++)
@@ -195,7 +185,6 @@ static bool text_name(const char *name) {
 void x_drag_enter(uint32_t xid, int x, int y, uint32_t actions, char *const *mimes, int count) {
     if (!conn || !cover) return;
     x_drag_leave();
-    // Taking the selection ends what could still be read of an earlier X drag.
     if (from.on) {
         x_drag_abort();
         clipboard_x_gone();
@@ -253,7 +242,6 @@ void x_drag_drop(void) {
     if (to.state == TO_OVER && !to.waiting) drop_now();
     send_now();
 }
-// A target may answer with something the source never offered: then it is what was proposed.
 static uint32_t offered_action(uint32_t atom) {
     uint32_t action = atom ? action_of(atom) & to.offered : 0;
     return action ? action : to.action;
@@ -263,7 +251,6 @@ static void target_status(const uint32_t *d) {
     to.waiting = false;
     to.accepted = d[1] & 1;
     clipboard_x_status(to.accepted, to.accepted ? offered_action(d[4]) : 0);
-    // The drop goes where the pointer was let go, so the target hears of that place first.
     if (to.moved && to.action)
         position();
     else if (to.drop)
@@ -288,7 +275,6 @@ static bool send_drag(uint32_t target, int fd) {
 }
 static uint32_t client_of(uint32_t id) { return id & ~xcb_get_setup(conn)->resource_id_mask; }
 static void drag_requested(xcb_selection_request_event_t *q) {
-    // What is dragged is for the window it is over, not for whoever cares to ask.
     uint32_t who = client_of(q->requestor);
     if ((to.state != TO_OVER && to.state != TO_DROPPED) ||
         (who != client_of(to.window) && who != client_of(to.send))) {
@@ -300,7 +286,6 @@ static void drag_requested(xcb_selection_request_event_t *q) {
         property(q->requestor, q->property, XCB_ATOM_ATOM, to.count, to.types);
         answer(q, true);
     } else if (q->target == A(DELETE)) {
-        // A move. The Wayland source deletes once it hears that the drop is done.
         property(q->requestor, q->property, XCB_ATOM_INTEGER, 0, NULL);
         answer(q, true);
     } else if (type_offered(q->target) >= 0)
@@ -314,12 +299,8 @@ static int target_silent(void *data) {
     return 0;
 }
 
-// ---- an X client's drag ----
-
-// What the source shows under the pointer. It takes no input and is placed on the desktop.
 static bool drag_icon(const Window *w) {
     if (!w->menu || !from.on || client_of(w->id) != client_of(from.owner)) return false;
-    // One that says nothing is taken for the picture, until the drop.
     return w->kind == SAYS_PICTURE || (w->kind == SAYS_NOTHING && !from.dropped);
 }
 static void republish(void) {
@@ -372,7 +353,6 @@ static void status(void) {
 }
 static void drag_owner(uint32_t owner) {
     if (!cover || owner == cover) return;
-    // The same window again is the same drag, unless that one has already dropped.
     if (from.on && owner == from.owner && !from.dropped && clipboard_dragging()) return;
     if (from.on) {
         if (from.dropped) x_drag_abort();
@@ -418,12 +398,8 @@ static void source_left(const uint32_t *d) {
     forget_types();
     from.source = 0;
     from.accepted = false;
-    // A leave with the cover there all along means the source gave up, and the cover must not take the next
-    // click. Otherwise it is late word of an X window it was over, and a release without the cover would drop
-    // on whatever X window lies underneath.
     if (!from.away) set_cover(false);
     clipboard_x_leave();
-    // With the button up, a leave says that it will not drop.
     if (!clipboard_dragging()) {
         clipboard_x_gone();
         end_from();
@@ -435,12 +411,11 @@ static void source_dropped(const uint32_t *d) {
         return;
     }
     from.dropped = true;
-    set_cover(false); // it has nothing left to look for, and clicks are for the windows again
-    republish();      // and its menus are menus again
+    set_cover(false);
+    republish();
     wl_event_source_timer_update(from.timer, FINISH_MS);
     clipboard_x_drop();
 }
-// The type list and actions come first, then the names of the types.
 static bool source_answered(void) {
     if (!from.source || from.state == NAMED) return false;
     void *reply = NULL;
@@ -501,7 +476,6 @@ static uint32_t type_named(const char *name) {
         if (!strcasecmp(from.names[i], name)) return from.types[i];
     return 0;
 }
-// The X type to read a Wayland target's request from.
 static uint32_t type_of(const char *mime) {
     uint32_t type = type_named(mime);
     if (type || !text_name(mime)) return type;
@@ -543,11 +517,9 @@ void x_drag_receive(const char *mime, int fd, struct wl_client *reader) {
 void x_drag_over(uint32_t xid) {
     if (!conn || !from.on) return;
     set_cover(!xid);
-    // Its own hit tests go by X stacking, where a window of a hidden workspace may lie on top.
     Window *w = find_window(xid);
     if (w && !w->menu && xid != from.raised) {
         raise_window(xid);
-        // Its menus, and any other, stay above it.
         for (Window *m = windows; m < windows + LIMIT_X; m++)
             if (m->id && m->mapped && m->menu) raise_window(m->id);
         from.raised = xid;
@@ -560,15 +532,13 @@ void x_drag_status(bool accepted, uint32_t action) {
     if (accepted == from.accepted && action == from.chosen) return;
     from.accepted = accepted;
     from.chosen = action;
-    if (from.dropped) return; // what became of it is said once, with XdndFinished
+    if (from.dropped) return;
     status();
     send_now();
 }
 void x_drag_finished(bool done, uint32_t action) {
     if (!conn || !from.on) return;
     if (from.dropped && from.source) {
-        // GTK deletes what was moved only when told to here. A file manager would delete the files
-        // themselves, which whoever takes a list of them has moved already.
         if (done && action == WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE && !type_named("text/uri-list"))
             xcb_convert_selection(conn, cover, A(XdndSelection), A(DELETE), A(DELETE), XCB_CURRENT_TIME);
         tell(from.source, from.source, A(XdndFinished), cover, done, done ? action_atom(action) : 0, 0, 0);
@@ -576,7 +546,6 @@ void x_drag_finished(bool done, uint32_t action) {
     end_from();
     send_now();
 }
-// The button is up. Over X the clients settle it between them.
 void x_drag_released(void) {
     if (!conn || !from.on) return;
     if (!from.covering) {
@@ -602,8 +571,6 @@ static int source_silent(void *data) {
     return 0;
 }
 
-// ---- both ----
-
 static void xdnd_event(xcb_generic_event_t *e, int type) {
     if (!cover) return;
     if (type == XCB_CLIENT_MESSAGE) {
@@ -621,9 +588,8 @@ static void xdnd_event(xcb_generic_event_t *e, int type) {
         if (to.state && (window == to.window || window == to.send)) give_up();
     } else if ((type == XCB_MAP_NOTIFY && ((xcb_map_notify_event_t *)e)->window == cover) ||
                (type == XCB_UNMAP_NOTIFY && ((xcb_unmap_notify_event_t *)e)->window == cover)) {
-        // An X source looks for its target only when the pointer moves.
         seat_pointer_again(x_client);
-        if (client) wl_client_flush(client); // Xwayland may have hung up on Wayland before X
+        if (client) wl_client_flush(client);
     }
 }
 static bool xdnd_reply(void) {
@@ -642,9 +608,8 @@ static void xdnd_start(void) {
                       XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK,
                       (uint32_t[]){1, XCB_EVENT_MASK_PROPERTY_CHANGE});
     property(cover, A(XdndAware), XCB_ATOM_ATOM, 1, &version);
-    property(cover, A(WM_STATE), A(WM_STATE), 2, (uint32_t[]){1, 0}); // some sources look for clients
+    property(cover, A(WM_STATE), A(WM_STATE), 2, (uint32_t[]){1, 0});
 }
-// Xwayland is gone, and with it the other side of any drag.
 static void xdnd_stop(void) {
     if (to.state) reset_to();
     clipboard_x_finished(false, 0);

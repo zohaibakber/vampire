@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
-# Drag and drop between X11 and Wayland clients, on a private Xvfb.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
-# With no arguments every section runs, spread over several desktops side by side.
-# With the names of sections, those run on one.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-compile() { # directory
+compile() {
     local xml_xdg xml_layer libs sdl cflags
     xml_xdg=$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
     xml_layer=$root/native/protocols/wlr-layer-shell-unstable-v1.xml
@@ -26,7 +22,6 @@ if (($# == 0)); then
     build=$(mktemp -d)
     trap 'rm -rf -- "$build"' EXIT
     compile "$build"
-    # Three desktops at a time: more starve the other suites that `make smoke` runs beside this one.
     groups=(
         'wayland_to_x slow_from_x x_to_x'
         'x_to_wayland toolkit xwayland_dies second_drag next_drag late_leave late_answer action_first text_from_x many_from_x no_nudge shift_over_files'
@@ -74,12 +69,11 @@ cleanup() {
 trap cleanup EXIT
 if [[ -n ${XDND_BUILD:-} ]]; then cp "$XDND_BUILD"/{probe,xprobe,touch_inject.so} "$tmp"; else compile "$tmp"; fi
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp HOME=$tmp
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 
-await() { # description, command...; SLOW=1 and SLOW=2 allow for the time-outs under test
+await() {
     local what=$1 tries=250
     shift
     if [[ ${SLOW:-0} == 1 ]]; then tries=600; fi
@@ -126,10 +120,10 @@ read -r left top <<<"$(xwininfo -name Vampire |
 ctl() { VAMPIRE_SOCKET="$tmp/$socket.sock" "${VAMPIRE:-$root/vampire}" ctl "$@"; }
 
 declare -A pid
-start_client() { # name
+start_client() {
     rm -f "$tmp/$1.in"
     mkfifo "$tmp/$1.in"
-    : >"$tmp/$1.log" # or the wait below reads what the last client of this name wrote
+    : >"$tmp/$1.log"
     "$tmp/probe" client "$1" <"$tmp/$1.in" >"$tmp/$1.log" 2>&1 &
     pid[$1]=$!
     pids+=("$!")
@@ -137,14 +131,14 @@ start_client() { # name
     eval "fd_$1=$fd"
     await "$1 ready" has "$1" 'ready [0-9]+ [0-9]+'
 }
-send_cmd() { # client, command; returns once the client has carried it out
+send_cmd() {
     local fd before
     before=$(count "$1" 'did .*')
     eval "fd=\$fd_$1"
     printf '%s\n' "$2" >&"$fd"
     await "$1 doing $2" seen "$1" 'did .*' $((before + 1))
 }
-start_probe() { # name, probe arguments...
+start_probe() {
     local name=$1
     shift
     : >"$tmp/$name.log"
@@ -152,17 +146,17 @@ start_probe() { # name, probe arguments...
     pid[$name]=$!
     pids+=("$!")
 }
-start_x() { # name, probe arguments...; waits for its window to be tiled
+start_x() {
     start_probe "$@"
     await "$1 tiled" has "$1" 'tile [0-9]+ 87 [0-9]+ 527'
 }
-copy_wayland() { # bytes: the Wayland clipboard holds that many of 'w'
+copy_wayland() {
     head -c "$1" /dev/zero | tr '\0' w >"$tmp/copied"
     wl-copy --foreground --type 'text/plain;charset=utf-8' <"$tmp/copied" &
     pid[wlcopy]=$!
     pids+=("$!")
 }
-stop() { # names...
+stop() {
     local n
     for n; do
         kill -KILL "${pid[$n]}" 2>/dev/null || true
@@ -170,18 +164,17 @@ stop() { # names...
     done
 }
 mouse() { "$tmp/probe" "$@"; }
-# The first of two windows is on the left. Their bodies are (12,87,502,527) and (526,87,502,527).
 L=(200 250)
 R=(700 250)
 press() { mouse down "$1" "$2"; }
 move() { mouse move "$1" "$2"; }
-drag_wayland() { # client: presses in its window and waits for the drag to start
+drag_wayland() {
     local before
     before=$(count "$1" 'drag_started')
     press "${L[@]}"
     await "$1 drag started" seen "$1" 'drag_started' $((before + 1))
 }
-drag_x() { # name, x, y: presses there and moves far enough for the X client to start dragging
+drag_x() {
     local before
     before=$(count "$1" 'dragging')
     press "$2" "$3"
@@ -189,8 +182,7 @@ drag_x() { # name, x, y: presses there and moves far enough for the X client to 
     move $(($2 + 20)) "$3"
     await "$1 dragging" seen "$1" 'dragging' $((before + 1))
 }
-# The desktop takes clicks: a grab that stayed behind would swallow them.
-desktop_free() { # wayland client, x, y
+desktop_free() {
     local before
     before=$(count "$1" 'ptr_btn .*')
     mouse click "$2" "$3"
@@ -202,7 +194,6 @@ start_client src
 start_x x target accept text/uri-list
 await 'src tiled' has src 'ready 502 527'
 
-# 1. A file list, with everything a source is told.
 send_cmd src 'arm_drag 3 text/uri-list file:///tmp/a%20file 0 0 0 normal'
 drag_wayland src
 move "${R[@]}"
@@ -218,7 +209,6 @@ await 'source finished' has src 'src_finished'
 desktop_free src "${L[@]}"
 echo 'PASS: Wayland files drop on an X11 window.'
 
-# 2. Plain text, moved with Shift, leaving and coming back.
 stop x
 start_x x target accept 'text/plain;charset=utf-8'
 send_cmd src 'arm_drag 3 text/plain;charset=utf-8 moved-words 0 0 0 normal'
@@ -240,7 +230,6 @@ await 'X asked for the deletion' has x 'deleted 1'
 await 'move finished' seen src 'src_finished' 2
 echo 'PASS: Wayland text moves to an X11 window.'
 
-# 3. More than one request fits.
 send_cmd src 'arm_drag 3 text/plain;charset=utf-8 *300000 0 0 0 normal'
 drag_wayland src
 accepted=$(count src 'src_target text/plain;charset=utf-8')
@@ -252,7 +241,6 @@ await 'big text received' has x 'received text/plain;charset=utf-8 300000 all y'
 await 'big transfer finished' seen src 'src_finished' 3
 echo 'PASS: a large Wayland drop arrives in pieces.'
 
-# 4. Through a proxy window.
 stop x
 start_x proxied target proxy text/uri-list
 send_cmd src 'arm_drag 3 text/uri-list file:///proxy 0 0 0 normal'
@@ -267,7 +255,6 @@ await 'proxy finished' seen src 'src_finished' 4
 stop proxied
 echo 'PASS: XdndProxy is followed.'
 
-# 5. A target that says no.
 start_x x target refuse text/uri-list
 send_cmd src 'arm_drag 3 text/uri-list file:///no 0 0 0 normal'
 drag_wayland src
@@ -281,7 +268,6 @@ await 'refusing target left' has x 'leave'
 desktop_free src "${L[@]}"
 echo 'PASS: a refused drop is cancelled.'
 
-# 6. Targets that never answer: the pointer is free at once, and the source hears in the end.
 stop x
 start_x mute target silent text/uri-list
 send_cmd src 'arm_drag 3 text/uri-list file:///mute 0 0 0 normal'
@@ -339,7 +325,6 @@ x_to_wayland() {
 start_client dst
 start_x xs source good text/uri-list 'file:///tmp/from%20x'
 await 'dst tiled' has dst 'ready 502 527'
-# dst is on the left, the X source on the right.
 send_cmd dst 'target_mode accept 3 1 text/uri-list'
 drag_x xs "${R[@]}"
 await 'the drag picture is drawn' is_pixel $((R[0] + 20)) "${R[1]}" '#FF00FF'
@@ -356,7 +341,6 @@ desktop_free dst "${L[@]}"
 await 'the picture is gone' is_pixel "${L[@]}" '#00A000'
 echo 'PASS: X11 files drop on a Wayland window.'
 
-# Again, and Shift asks for a move.
 send_cmd dst 'target_mode accept 3 1 text/uri-list'
 drag_x xs "${R[@]}"
 move "${L[@]}"
@@ -371,7 +355,6 @@ await 'moved' has xs 'finished 1 move'
 [[ $(count xs 'delete asked') == 0 ]] || fail 'asked to delete files that were dragged'
 echo 'PASS: X11 asks for a move.'
 
-# Out to X and back: the offer is made again.
 send_cmd dst 'target_mode accept 3 1 text/uri-list'
 drag_x xs "${R[@]}"
 move "${L[@]}"
@@ -387,7 +370,6 @@ mouse up
 await 'dropped after coming back' seen xs 'finished 1 copy' 2
 echo 'PASS: an X11 drag can leave and come back.'
 
-# Release over X: nothing is delivered and nothing stays grabbed.
 drops=$(count dst 'dnd_drop')
 drag_x xs "${R[@]}"
 move "${L[@]}"
@@ -398,7 +380,6 @@ await 'released over X' seen xs 'released' 4
 [[ $(count dst 'dnd_drop') == "$drops" ]] || fail 'dropped on Wayland after release over X'
 desktop_free dst "${L[@]}"
 
-# Over something that takes nothing.
 drag_x xs "${R[@]}"
 move 500 20
 await 'over the bar' seen xs 'over [0-9]+' 1
@@ -407,7 +388,6 @@ await 'released over the bar' seen xs 'released' 5
 desktop_free dst "${L[@]}"
 echo 'PASS: releasing over X11 or the panel delivers nothing.'
 
-# A workspace switch ends the X client's drag too.
 drag_x xs "${R[@]}"
 move "${L[@]}"
 await 'in before the switch' seen dst 'dnd_enter main 1 .*' 6
@@ -419,7 +399,6 @@ ctl workspace 1
 mouse up
 desktop_free dst "${L[@]}"
 
-# Escape is the source's own.
 drag_x xs "${R[@]}"
 move "${L[@]}"
 await 'in before Escape' seen dst 'dnd_enter main 1 .*' 7
@@ -431,7 +410,6 @@ mouse up
 desktop_free dst "${L[@]}"
 echo 'PASS: switching workspace or pressing Escape ends an X11 drag.'
 
-# 7. Sources that go away.
 drag_x xs "${R[@]}"
 move "${L[@]}"
 await 'in before the source dies' seen dst 'dnd_enter main 1 .*' 8
@@ -456,7 +434,6 @@ desktop_free dst "${L[@]}"
 stop hung
 echo 'PASS: a source that dies or hangs is given up on.'
 
-# 8. A large drop.
 start_x xs source good 'text/plain;charset=utf-8' '*300000'
 send_cmd dst 'target_mode accept 3 1 text/plain;charset=utf-8'
 drag_x xs "${R[@]}"
@@ -470,7 +447,6 @@ echo 'PASS: a large X11 drop arrives in pieces.'
 }
 
 x_to_x() {
-# A window of a hidden workspace lies under the Wayland one. It must not take the drop meant for that.
 start_x hidden target accept text/uri-list
 ctl send 2
 start_client dst
@@ -500,8 +476,6 @@ await 'X finished' seen xs 'finished 1 copy' 2
 echo 'PASS: X11 to X11 goes straight between the clients.'
 stop xs xt
 }
-
-# ---- a real toolkit ----
 
 toolkit() {
 if python3 -c 'import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk' 2>/dev/null; then
@@ -537,7 +511,7 @@ window.connect("map-event", lambda *_: print("gtk_ready", flush=True))
 window.show_all()
 Gtk.main()
 PY
-    gtk() { # name, backend, role
+    gtk() {
         : >"$tmp/$1.log"
         GDK_BACKEND=$2 DISPLAY=$nested python3 "$tmp/gtk.py" "$3" >"$tmp/$1.log" 2>&1 &
         pid[$1]=$!
@@ -545,7 +519,7 @@ PY
         await "$1 ready" has "$1" 'gtk_ready'
         sleep 0.5
     }
-    slow_drag() { # from, to
+    slow_drag() {
         press "$1" 250
         for x in $(seq "$1" $((($2 - $1) / 10)) "$2"); do
             move "$x" 250
@@ -596,7 +570,6 @@ PY
 fi
 }
 
-# Last on its desktop: Xwayland goes.
 xwayland_dies() {
 start_client dst
 start_x xs source good text/uri-list file:///last
@@ -614,9 +587,6 @@ kill -0 "$server"
 echo 'PASS: Xwayland dying mid-drag leaves the desktop working.'
 }
 
-# ---- what can go wrong, Wayland to X11 ----
-
-# A large transfer into the root window would take over Vampire's own events on it.
 root_requestor() {
     start_x x target accept text/uri-list
     copy_wayland 300000
@@ -752,7 +722,6 @@ flood() {
     echo 'PASS: a client has a bounded number of transfers waiting.'
 }
 
-# Last on its desktop: Xwayland goes.
 socket_closes_first() {
     start_client dst
     start_x x target accept text/uri-list
@@ -762,7 +731,6 @@ socket_closes_first() {
     await 'the cover is poked' has poke 'poked'
     xwayland=$(pgrep -P "$server" -x Xwayland)
     kill -KILL "$xwayland"
-    # Both sockets have hung up once it is a zombie, so the server finds everything waiting at once.
     await 'Xwayland is gone' zombie "$xwayland"
     kill -CONT "$server"
     sleep 0.5
@@ -773,9 +741,6 @@ socket_closes_first() {
     echo 'PASS: Xwayland closing its Wayland socket first is survived.'
 }
 
-# ---- what can go wrong, X11 to Wayland ----
-
-# Three windows: dst on the left, the X source above the second Wayland one on the right.
 second_drag() {
     start_client dst
     start_x xs source good text/uri-list file:///first
@@ -919,7 +884,6 @@ no_nudge() {
     echo 'PASS: only Xwayland is nudged.'
 }
 
-# Shift goes down with the drag already over the Trash in Files, which takes only what may be moved.
 shift_over_files() {
     mkdir -p "$tmp/from" "$tmp/into"
     : >"$tmp/from/thrown.txt"
@@ -943,8 +907,6 @@ shift_over_files() {
     await 'it left' test ! -e "$tmp/from/thrown.txt"
     echo 'PASS: Shift pressed mid-drag reaches Files.'
 }
-
-# ---- popups, touch and keys ----
 
 popup_drag() {
     start_client dst
@@ -979,7 +941,7 @@ menu_after_drop() {
 }
 
 touch_cmd() { printf '%s\n' "$1" >&"$touch_fd"; }
-finger() { # verb, x, y
+finger() {
     local size
     size=$(xwininfo -name Vampire | awk '/Width:/ { w = $2 } /Height:/ { print w, $2 }')
     touch_cmd "$1 1 $(awk -v s="$size" -v x="$2" -v y="$3" 'BEGIN { split(s, d); print x / d[1], y / d[2] }')"
@@ -996,7 +958,6 @@ touch_cancel() {
     finger motion $((R[0] + 30)) "${R[1]}"
     await 'dragging' has xs 'dragging'
     finger motion "${L[@]}"
-    # A finger is never still, and the source looks for its target only as it moves.
     sleep 0.2
     finger motion $((L[0] + 10)) "${L[1]}"
     await 'entered' has dst 'dnd_enter main 1 .*'
@@ -1027,8 +988,6 @@ escape_stays_home() {
     [[ $(count dst 'key 1 .*') == 0 ]] || fail 'a Wayland window was sent Escape'
     echo 'PASS: cancelling a drag presses no key in a Wayland window.'
 }
-
-# ---- transfers that take longer than any one time-out ----
 
 slow_from_x() {
     start_x x target accept text/uri-list

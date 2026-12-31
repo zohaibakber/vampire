@@ -1,9 +1,8 @@
-// Fonts come from fontconfig, so any family the user has works and other scripts fall back.
 #include <SDL3_ttf/SDL_ttf.h>
 #include <fontconfig/fontconfig.h>
 #include "scene.h"
 
-#define NEXT "vampire.fallback" // font property: the fallback opened after this one
+#define NEXT "vampire.fallback"
 
 static TTF_Font *open_match(const char *family, FcChar32 sample, float size, char *seen[], int *count) {
     FcPattern *want = FcPatternCreate(), *got = NULL;
@@ -44,11 +43,8 @@ static TTF_Font *open_match(const char *family, FcChar32 sample, float size, cha
     return font;
 }
 
-// Fallbacks are only worth opening for text that varies, such as window titles.
-// family ends in NUL.
 TTF_Font *font_open(const char *family, size_t len, float size, bool fallbacks) {
     if (!len || family[len - 1]) return NULL;
-    // Power symbol, maths, then one character from each widely used script.
     static const FcChar32 samples[] = {0x23FB, 0x221A, 0x0416, 0x03A9, 0x05D0, 0x0627, 0x0905,
         0x0995, 0x0BA4, 0x0C24, 0x0E01, 0x10D0, 0x0531, 0x4E2D, 0x3042, 0xAC00};
     char *seen[SDL_arraysize(samples) + 1];
@@ -67,7 +63,6 @@ TTF_Font *font_open(const char *family, size_t len, float size, bool fallbacks) 
     return font;
 }
 
-// The font and the fallbacks opened with it.
 void font_close(TTF_Font *font) {
     while (font) {
         TTF_Font *next = SDL_GetPointerProperty(TTF_GetFontProperties(font), NEXT, NULL);
@@ -79,7 +74,6 @@ void font_close(TTF_Font *font) {
 
 static char *family_list;
 
-// Scalable font family names, one per line. Queried once from fontconfig.
 const char *font_families(void) {
     if (family_list) return family_list;
     FcPattern *pat = FcPatternCreate();

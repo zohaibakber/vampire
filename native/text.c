@@ -1,4 +1,3 @@
-// Typed text for Vampire's own fields. Clients interpret keys themselves; this state is only ours.
 #include <SDL3/SDL.h>
 #include <locale.h>
 #include <stdbool.h>
@@ -32,7 +31,6 @@ static bool start(void) {
     return (state = xkb_state_new(keymap));
 }
 
-// Feed every key. Returns the printable text a press produces, or "".
 const char *text_key(uint32_t evdev, bool down) {
     explicit_bzero(typed, sizeof typed);
     if (!start()) return typed;
@@ -56,7 +54,6 @@ bool text_caps(void) {
     return state && xkb_state_mod_name_is_active(state, XKB_MOD_NAME_CAPS, XKB_STATE_MODS_LOCKED) > 0;
 }
 
-// Keys released while another window had the keyboard never reach us.
 void text_reset(void) {
     if (!state) return;
     xkb_mod_mask_t locked = xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED);
@@ -69,16 +66,13 @@ void text_reset(void) {
     if (compose) xkb_compose_state_reset(compose);
 }
 
-// "NAME=value", ending in NUL. For libraries and children that read the environment.
 bool text_environment(const char *assignment, size_t len) {
     char *kept = len && !assignment[len - 1] ? strdup(assignment) : NULL;
     return kept && !putenv(kept);
 }
 
-// text ends in NUL.
 bool text_copy(const char *text, size_t len) { return len && !text[len - 1] && SDL_SetClipboardText(text); }
 
-// Valid until the next call.
 const char *text_paste(void) {
     static char *pasted;
     SDL_free(pasted);

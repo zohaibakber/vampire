@@ -76,7 +76,6 @@ struct NetAp {
     security: WifiSecurity = .Open
 }
 
-/// A profile NetworkManager keeps.
 struct NetSaved {
     conn_type: str = ""
     ssid: Vec<u8> = []
@@ -92,7 +91,6 @@ struct NetActive {
     state: u64 = 0
 }
 
-/// A network to join, and the access point to join it through.
 struct NetTarget {
     ssid: Vec<u8>
     display: str
@@ -102,39 +100,30 @@ struct NetTarget {
     ap_path: str
 }
 
-/// One line of the Wi-Fi list: every access point with the same name and security.
 struct NetWifi {
     target: NetTarget
     saved_conn: str
     active_conn: str
     strength: i32
-    /// Connected now.
     on: bool
-    /// NetworkManager is bringing it up.
     activating: bool
 }
 
-/// The password question on screen.
 struct NetAsk {
     target: NetTarget
     detail: str
 }
 
-/// The connection NetworkManager is making for us.
 struct NetPending {
     target: NetTarget
-    /// Its profile and active connection, empty until NetworkManager names them.
     conn_path: str = ""
     ac_path: str = ""
-    /// This attempt made the profile, so a wrong password deletes it.
     is_new: bool = false
 }
 
-/// How a connection attempt ended.
 enum NetEnd {
     Connected
     WrongPassword
-    /// `error` is empty when nothing needs saying.
     Failed { error: str }
 }
 
@@ -148,16 +137,13 @@ struct Network {
     devices: Vec<NetDevice> = []
     aps: Vec<NetAp> = []
     saved: Map<str, NetSaved> = Map.new()
-    /// Profiles being read, by the call id that will answer.
     pending_settings: Map<u32, str> = Map.new()
     settings_queue: Vec<str> = []
     active: Vec<NetActive> = []
-    /// The Wi-Fi list in row order, rebuilt when what it shows changes.
     wifi: Vec<NetWifi> = []
     error_msg: str = ""
     asked: Option<NetAsk> = .None
     pending: Option<NetPending> = .None
-    /// A saved profile whose password stopped working. Its replacement removes it.
     outdated: str = ""
 }
 
@@ -178,7 +164,6 @@ fn Network.step_start(mut x: Network, mut ops: Vec<BusOp>) {
     x.request_read(mut ops)
 }
 
-/// The panel came up: look for networks, or ask again who is there.
 fn Network.open(mut x: Network) needs { Bus } {
     let ops: Vec<BusOp> = []
     x.step_open(mut ops)
@@ -315,7 +300,6 @@ fn Network.summary(x: Network) -> str {
     if x.has_device(NM_DEV_WIFI) || x.has_device(NM_DEV_ETHERNET) { "Offline" } else { "" }
 }
 
-/// What went wrong since last asked.
 fn Network.take_error(mut x: Network) -> str {
     std.mem.take(mut x.error_msg)
 }
@@ -326,7 +310,6 @@ priv fn Network.run(mut x: Network, move ops: Vec<BusOp>) needs { Bus } {
     }
 }
 
-/// The bus would not take the call, so no reply will come.
 priv fn Network.unsent(mut x: Network, id: u32) {
     match id {
         NET_READ => x.read = BusRead {},
@@ -344,7 +327,6 @@ priv fn Network.unsent(mut x: Network, id: u32) {
     }
 }
 
-/// The answer to something the user asked for.
 priv fn Network.on_call_reply(mut x: Network, id: u32, ok: bool, text: str) {
     if id == NET_RADIO { x.radio_busy = false }
     if !ok {
@@ -352,7 +334,6 @@ priv fn Network.on_call_reply(mut x: Network, id: u32, ok: bool, text: str) {
         x.error_msg = bus_error(text, "Network error")
     } else if id == NET_ACTIVATE || id == NET_ADD_ACTIVATE {
         if std.mem.take(mut x.pending) is .Some(p) {
-            // AddAndActivateConnection answers (profile, active connection), the other only the latter.
             if id == NET_ADD_ACTIVATE { p.conn_path = bus_string(text, 0) ?? "" }
             p.ac_path = bus_string(text, if id == NET_ADD_ACTIVATE { 1u64 } else { 0u64 }) ?? ""
             x.pending = .Some(move p)
@@ -381,7 +362,6 @@ priv fn Network.toggle_radio(mut x: Network, mut ops: Vec<BusOp>) {
     ops.push(.Call { id: NET_RADIO, fields: bus_fields([NM_SERVICE, NM_PATH, "org.freedesktop.DBus.Properties", "Set", "ssv", NM_IFACE, "WirelessEnabled", "b", next]) })
 }
 
-/// A network's row was chosen: leave it, or connect, asking for the password if it is new.
 priv fn Network.join(mut x: Network, w: NetWifi, mut ops: Vec<BusOp>) {
     let security = w.target.security
     if x.is_busy(w) { return }
@@ -400,7 +380,6 @@ priv fn Network.join(mut x: Network, w: NetWifi, mut ops: Vec<BusOp>) {
 }
 
 priv fn Network.add_and_activate(mut x: Network, target: NetTarget, secret: str, mut ops: Vec<BusOp>) {
-    // The security section: its size and entries. A password, when there is one, comes last.
     let security: Vec<str> = match target.security {
         .WpaPsk => ["2", "key-mgmt", "s", "wpa-psk", "psk", "s"],
         .Sae => ["2", "key-mgmt", "s", "sae", "psk", "s"],
@@ -431,7 +410,6 @@ priv fn Network.delete(mut x: Network, conn_path: str, id: u32, mut ops: Vec<Bus
 
 priv fn Network.on_owner_changed(mut x: Network, text: str, mut ops: Vec<BusOp>) -> bool {
     let .Some(owner) = bus_new_owner(text, NM_SERVICE) else { return false }
-    // Everything learnt from the previous owner is void.
     x.devices.clear()
     x.aps.clear()
     x.active.clear()
@@ -451,7 +429,6 @@ priv fn Network.on_owner_changed(mut x: Network, text: str, mut ops: Vec<BusOp>)
     true
 }
 
-/// A device reports (new state, old state, reason). .Some when that ends our attempt.
 priv fn Network.device_end(x: Network, signal: str) -> Option<NetEnd> {
     let .Some(p) = x.pending else { return .None }
     if bus_header(signal, "path") != p.target.device_path { return .None }
@@ -474,7 +451,6 @@ priv fn Network.device_end(x: Network, signal: str) -> Option<NetEnd> {
     } })
 }
 
-/// An active connection reports (state, reason). .Some when that ends our attempt.
 priv fn Network.active_end(x: Network, signal: str) -> Option<NetEnd> {
     let .Some(p) = x.pending else { return .None }
     if p.ac_path.is_empty() || bus_header(signal, "path") != p.ac_path { return .None }
@@ -485,7 +461,6 @@ priv fn Network.active_end(x: Network, signal: str) -> Option<NetEnd> {
         NM_AC_DEACTIVATED => .Some(match reason {
             NM_AC_REASON_NO_SECRETS | NM_AC_REASON_LOGIN_FAILED => .WrongPassword,
             0 | NM_AC_REASON_USER_DISCONNECTED => .Failed { error: "" },
-            // NetworkManager's two activation timeouts.
             6 | 7 => .Failed { error: "Connection timed out" },
             _ => .Failed { error: "Connection failed" },
         }),
@@ -493,7 +468,6 @@ priv fn Network.active_end(x: Network, signal: str) -> Option<NetEnd> {
     }
 }
 
-/// Closes the attempt. False when there was nothing to close.
 priv fn Network.settle(mut x: Network, move ended: Option<NetEnd>, mut ops: Vec<BusOp>) -> bool {
     let .Some(end) = ended else { return false }
     let .Some(p) = std.mem.take(mut x.pending) else { return false }
@@ -533,8 +507,6 @@ priv fn Network.on_read_reply(mut x: Network, ok: bool, text: str, mut ops: Vec<
     true
 }
 
-/// Takes devices, access points and active connections from a GetManagedObjects reply,
-/// and queues the saved profiles not read yet.
 priv fn Network.read_objects(mut x: Network, reply: str) fails { std.json.Bad } {
     let devices: Vec<NetDevice> = []
     let aps: Vec<NetAp> = []
@@ -546,7 +518,6 @@ priv fn Network.read_objects(mut x: Network, reply: str) fails { std.json.Bad } 
     while objects.next_field()? is .Some(obj) {
         let path = obj.key_str()?
         let ifaces = obj.value
-        // A radio spreads over two interfaces, in either order.
         let device = NetDevice { path: path.clone() }
         let is_device = false
         while ifaces.next_field()? is .Some(ifc) {
@@ -598,7 +569,6 @@ priv fn Network.read_objects(mut x: Network, reply: str) fails { std.json.Bad } 
         if is_device { devices.push(move device) }
     }
 
-    // An access point its radio has not listed yet is still reached through the first one.
     let radio = if devices.find_index({ d => d.kind == NM_DEV_WIFI }) is .Some(i) { devices[i].path.clone() } else { "" }
     for ap in mut aps { ap.device_path = ap_devices.get_cloned(ap.path) ?? radio.clone() }
 
@@ -620,7 +590,6 @@ priv fn Network.is_reading(x: Network, path: str) -> bool {
     x.settings_queue.contains(path)
 }
 
-/// Reads queued profiles while there are call ids free to hear the answers on.
 priv fn Network.request_settings(mut x: Network, mut ops: Vec<BusOp>) {
     for id in NET_SETTINGS_BASE..NET_SETTINGS_END {
         if x.settings_queue.is_empty() { return }
@@ -661,13 +630,11 @@ priv fn net_read_profile(reply: str) -> NetSaved fails { std.json.Bad } {
     profile
 }
 
-/// Connected wired links, listed under the Wi-Fi switch.
 priv fn Network.wired(x: Network) -> Vec<NetDevice> {
     if !x.service_present { return [] }
     [d.clone() for d in x.devices if d.kind == NM_DEV_ETHERNET && d.state == NM_DEV_STATE_ACTIVATED]
 }
 
-/// The Wi-Fi list: connected, then saved, then the rest, each strongest first.
 priv fn Network.networks(x: Network) -> Vec<NetWifi> {
     if !x.service_present || !x.wireless_enabled || !x.wireless_hw_enabled || !x.has_device(NM_DEV_WIFI) {
         return []
@@ -679,7 +646,6 @@ priv fn Network.networks(x: Network) -> Vec<NetWifi> {
         if ap.ssid.is_empty() && !in_use { continue }
         let key = net_merge_key(ap.ssid, ap.security)
         if by_key.get_view_str(key) is .Some(i) {
-            // Join through the access point in use, or else the strongest.
             if in_use || ap.strength > out[i].strength {
                 out[i].target.ap_path = ap.path.clone()
                 out[i].target.device_path = ap.device_path.clone()
@@ -704,7 +670,6 @@ priv fn Network.networks(x: Network) -> Vec<NetWifi> {
     out
 }
 
-/// The network on a row. The rows above the list are the switch and the wired links.
 priv fn Network.network_at(x: Network, row: u64) -> Option<NetWifi> {
     let first = 1 + x.wired().len()
     if row < first { return .None }
@@ -732,7 +697,6 @@ priv fn Network.saved_for(x: Network, ssid: Vec<u8>, security: WifiSecurity) -> 
     ""
 }
 
-/// The live connection through this access point or saved profile, or an empty one.
 priv fn Network.active_for(x: Network, ap_path: str, saved_conn: str) -> NetActive {
     for c in x.active {
         if c.state != NM_AC_DEACTIVATED && (c.specific_obj == ap_path || (!saved_conn.is_empty() && c.conn_path == saved_conn)) {
@@ -784,7 +748,6 @@ priv fn net_deactivate(active_conn: str, mut ops: Vec<BusOp>) {
     ops.push(.Call { id: NET_DEACTIVATE, fields: bus_fields([NM_SERVICE, NM_PATH, NM_IFACE, "DeactivateConnection", "o", active_conn.clone()]) })
 }
 
-/// Why `secret` cannot be the password, or an empty string.
 priv fn net_password_problem(security: WifiSecurity, secret: str) -> str {
     match security {
         .WpaPsk | .Sae if secret.len() < 8 || secret.len() > 64 => "Password must be 8–64 characters",
@@ -822,7 +785,6 @@ priv fn net_cmp(a: NetWifi, b: NetWifi) -> Ordering {
     std.text.cmp(std.text.lower(a.target.display), std.text.lower(b.target.display))
 }
 
-/// SSIDs are bytes, so two can look alike once decoded. Group on the bytes.
 priv fn net_merge_key(ssid: Vec<u8>, sec: WifiSecurity) -> str {
     let out = std.bytes.Bytes.new()
     for b in ssid { out.push_hex(b.to_u64(), 2, .Lower) }

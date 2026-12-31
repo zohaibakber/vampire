@@ -1,8 +1,5 @@
 namespace vampire
 
-/// Place an input-method candidate popup next to the cursor rectangle on a display.
-/// Prefers below the cursor, flips above when there is no room below and room (or more space)
-/// above, and clamps inside [0, screen_w) x [0, screen_h).
 fn ime_popup_place(cursor: Rect, popup_w: i32, popup_h: i32, screen_w: i32, screen_h: i32) -> (i32, i32) {
     let below = cursor.y + cursor.h
     let above = cursor.y - popup_h
@@ -20,7 +17,6 @@ fn ime_popup_place(cursor: Rect, popup_w: i32, popup_h: i32, screen_w: i32, scre
     (std.num.clamp(cursor.x, 0, max_x), std.num.clamp(y, 0, max_y))
 }
 
-/// Puts every input method popup next to the text cursor. True when one moved.
 fn sync_ime_popups() -> bool needs { Wayland } {
     let moved = false
     let spot = ImeSpot {}
@@ -34,7 +30,6 @@ fn sync_ime_popups() -> bool needs { Wayland } {
     moved
 }
 
-/// Start fcitx5 automatically in a standalone session unless the user already configured an IME.
 fn should_autostart_fcitx5(standalone: bool, autostart: Vec<str>, xmodifiers: str) -> bool {
     if !standalone { return false }
     let xm = std.text.lower(xmodifiers)

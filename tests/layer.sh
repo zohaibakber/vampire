@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# wlr-layer-shell, viewporter and hostile clients end to end:
-# XTest -> private Xvfb -> Vampire -> layer_probe.
-# Run after `make build`. VAMPIRE=path overrides the binary under test.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -24,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 
 protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
-generate() { # xml, name
+generate() {
     wayland-scanner client-header "$1" "$tmp/$2-client.h"
     wayland-scanner private-code "$1" "$tmp/$2.c"
 }
@@ -38,11 +35,10 @@ cc "${cflags[@]}" "$root/tests/layer_probe.c" "$tmp/xdg-shell.c" "$tmp/viewporte
     "$tmp/linux-dmabuf.c" "$tmp/layer.c" -o "$tmp/layer" "${libs[@]}"
 cc "${cflags[@]}" "$root/tests/input_probe.c" "$tmp/xdg-shell.c" -o "$tmp/xtest" "${libs[@]}"
 
-# Nothing below may reach the host session.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME=$tmp/state
 
-await() { # description, command...
+await() {
     local what=$1
     shift
     for _ in {1..250}; do
@@ -54,7 +50,7 @@ await() { # description, command...
 }
 has() { grep -Eqx -- "$2" "$tmp/$1.log" 2>/dev/null; }
 count() { grep -Ecx -- "$2" "$tmp/$1.log" || true; }
-seen() { (($(count "$1" "$2") >= $3)); } # log, line, times
+seen() { (($(count "$1" "$2") >= $3)); }
 keyboard() { [[ $(grep '^kbd ' "$tmp/$1.log" | tail -n 1) == "kbd $2" ]]; }
 pixel() {
     import -window root -crop "1x1+$((left + $1))+$((top + $2))" -depth 8 txt:- |
@@ -109,11 +105,11 @@ await 'popup drawn' is_pixel 560 360 '#0000FF'
 await 'click in the popup' has app 'button menu 19 17'
 
 keys=$(count app 'key .*')
-"$tmp/xtest" key F3 # Vampire's own overlay takes the keys, though the launcher stays on screen
+"$tmp/xtest" key F3
 "$tmp/xtest" key b
 sleep 0.3
 (($(count app 'key .*') == keys)) || { echo 'FAIL: a key reached a client under an overlay' >&2; exit 1; }
-"$tmp/xtest" key Return # Lock
+"$tmp/xtest" key Return
 await 'no layer keyboard on the lock screen' keyboard app none
 await 'locked screen hides the launcher' eval '! is_pixel 430 290 "#FFFF00"'
 "$tmp/xtest" key b

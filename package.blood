@@ -10,4 +10,5 @@ Package {
         }
     }
     deps: [Dep { name: "toml", source: .Blood }]
+    toolchain: "0.0.28"
 }

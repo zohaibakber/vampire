@@ -4,7 +4,7 @@
 
 ## Get oriented
 
-The exercise is implemented. Use Blood 0.0.26 and the [build dependencies](../README.md#run-on-arch). Predict the rectangles for each case below before you run the example.
+The exercise is implemented. Install the [pinned Blood version and build dependencies](../README.md#try-it-in-a-window). Predict the rectangles for each case below before you run the example.
 
 ```sh
 make prepare

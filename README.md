@@ -8,7 +8,9 @@ An opinionated desktop environment for Arch Linux, built from scratch in [Blood]
 
 ## Try it in a window
 
-Use Blood 0.0.26 with Clang, Make, pkgconf and these Arch packages: `wayland`, `wayland-protocols`, `sdl3`, `sdl3_ttf`, `libxkbcommon`, `libxcb`, `libinput`, `systemd-libs`, `pam`, `fontconfig`, `libpulse`, `libdrm`, `mesa`, `libjpeg-turbo`, `libwebp` and `noto-fonts`. Install a terminal too, such as `foot`.
+[package.blood](package.blood) pins the Blood compiler. Install the pinned version with `blood toolchain install 0.0.28`. This leaves your default compiler unchanged.
+
+You also need Clang, Git, Make, pkgconf and these Arch packages: `wayland`, `wayland-protocols`, `sdl3`, `sdl3_ttf`, `libxkbcommon`, `libxcb`, `libinput`, `systemd-libs`, `pam`, `fontconfig`, `libpulse`, `libdrm`, `mesa`, `libglvnd`, `libjpeg-turbo`, `libwebp` and `noto-fonts`. Install a terminal too, such as `foot`.
 
 ```sh
 make
@@ -114,6 +116,8 @@ Drag the selection onto a folder, a place in the sidebar, the Trash or a part of
 - A drag in Files does not scroll the list: rest it on a folder, the sidebar or the path bar to get elsewhere. Drags out of the Trash only copy.
 
 ## Check the build
+
+[GitHub Actions](https://github.com/zohaibakber/vampire/actions/workflows/build.yml) builds Vampire on Arch Linux x86-64 and runs `make check` on pushes and pull requests. Each successful run includes a `vampire-linux-x86_64` artifact. Extract the archive to get the executable. It uses the system libraries listed above.
 
 - `make check` runs the type checker, tests and linter.
 - `make smoke` runs real clients, a fake NetworkManager and BlueZ, a private sound server and a fake greetd against Vampire on private displays. It needs `xorg-server-xvfb`, `libxtst`, `xorg-xwininfo`, `imagemagick`, `python-dbus`, `python-gobject`, `pipewire-pulse` and `wireplumber`.

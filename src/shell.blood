@@ -90,9 +90,13 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
         return
     }
     if d.overlay != .None || d.fade.screen == at {
+        // What stands in the middle of the screen dims the rest. Panels that hang from the bar don't. The dimming takes
+        // three steps and not one a frame, because each redraws the whole screen and the panel alone redraws little.
+        if d.face() == .Apps || d.face() == .Power || d.face() is .Ask { .. } {
+            Host.opacity((d.fade.level * 3 + 254) / 255 * 85)
+            Host.fill(c.r, 0, 0, w, h, if t.light() { 0x38000000 } else { 0x57000000 })
+        }
         Host.opacity(d.fade.level)
-        // What stands in the middle of the screen dims the rest. Panels that hang from the bar don't.
-        if d.face() == .Apps || d.face() == .Power || d.face() is .Ask { .. } { Host.fill(c.r, 0, 0, w, h, if t.light() { 0x38000000 } else { 0x57000000 }) }
         match d.face() {
             .Apps => launcher(c, d, area),
             .Power => power_menu(c, d, area),

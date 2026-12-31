@@ -193,7 +193,7 @@ priv fn Loop.locate(mut l: Loop, mut event: Event) needs { Outputs } {
     event.y = l.at_y - l.d.screens[screen].y
 }
 
-priv fn Loop.clients(mut l: Loop) -> bool needs { Wayland } {
+priv fn Loop.clients(mut l: Loop) -> bool needs { Wayland, std.sys.Fs, std.sys.Env } {
     let changed = Wayland.dispatch()
     if changed < 0 { return false }
     for s in mut l.d.screens {
@@ -203,7 +203,11 @@ priv fn Loop.clients(mut l: Loop) -> bool needs { Wayland } {
         let opened = false
         let id = Wayland.change(mut opened)
         if id == 0 { break }
-        if opened { l.d.open(id) } else { l.d.close(id) }
+        if opened {
+            // The first window needs the names and icons of the apps. Later ones find them here.
+            if l.d.apps_stamp.is_empty() { l.d.find_apps() }
+            l.d.open(id)
+        } else { l.d.close(id) }
         l.d.redraw()
     }
     let requested = Wayland.activation()

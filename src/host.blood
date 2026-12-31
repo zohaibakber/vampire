@@ -243,7 +243,6 @@ extern service Wayland {
     fn close(id: u64) = "vp_close"
     fn title(id: u64) -> std.ffi.CStr = "vp_title"
     fn app(id: u64) -> std.ffi.CStr = "vp_app"
-    fn fixed(id: u64, mut w: i32, mut h: i32) -> bool = "vp_fixed"
     fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, radius: i32, active: bool) = "vp_draw"
     fn look(x: i32, y: i32, w: i32, h: i32) = "vp_look"
     fn draw_popups() = "vp_draw_popups"

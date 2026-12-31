@@ -487,6 +487,8 @@ void scene_round(SDL_Renderer *r, int x, int y, int w, int h, int radius, uint32
     op->shape = box;
     op->radius = radius;
     op->color = color;
+    SDL_Rect middle = {x, y + radius, w, h - 2 * radius};
+    if (color >> 24 == 255 && middle.h > 0) SDL_GetRectIntersection(&middle, &op->box, &op->solid);
     op->key = mix(mix(mix(ROUND + 1, &box, sizeof box), &radius, sizeof radius), &op->color, sizeof op->color);
 }
 
@@ -798,6 +800,33 @@ static Area difference(const List *was, const List *is) {
     return out;
 }
 
+#define COVERS 32
+#define PIECES 12
+#define WORTH 4096
+
+// Cuts a hole out of some boxes. Leaves them as they were when that would make too many of them.
+static int without(SDL_Rect *boxes, int count, SDL_Rect hole) {
+    SDL_Rect out[PIECES];
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        SDL_Rect b = boxes[i], in;
+        bool hit = SDL_GetRectIntersection(&b, &hole, &in);
+        SDL_Rect rest[4] = {hit ? (SDL_Rect){b.x, b.y, b.w, in.y - b.y} : b,
+                            {b.x, in.y + in.h, b.w, b.y + b.h - in.y - in.h},
+                            {b.x, in.y, in.x - b.x, in.h},
+                            {in.x + in.w, in.y, b.x + b.w - in.x - in.w, in.h}};
+        for (int k = 0; k < (hit ? 4 : 1); k++) {
+            if (rest[k].w <= 0 || rest[k].h <= 0) continue;
+            if (n == PIECES) return count;
+            out[n++] = rest[k];
+        }
+    }
+    memcpy(boxes, out, n * sizeof *out);
+    return n;
+}
+
+static bool plain;
+
 static void redraw(SDL_Rect part) {
     const List *l = &scene.now;
     int first = l->count;
@@ -810,23 +839,36 @@ static void redraw(SDL_Rect part) {
     SDL_SetRenderClipRect(scene.renderer, &part);
     if (first > 0) first--;
     else draw(&(Op){.kind = FILL, .color = 0xff000000, .box = part});
+    static SDL_Rect cover[COVERS];
+    static int from[COVERS];
+    int covers = 0;
+    for (int i = l->count - 1; !plain && i > first && covers < COVERS; i--) {
+        SDL_Rect in;
+        if (!SDL_GetRectIntersection(&l->ops[i].solid, &part, &in) || size(in) < WORTH) continue;
+        cover[covers] = in;
+        from[covers++] = i;
+    }
     for (int i = first; i < l->count; i++) {
         const Op *op = &l->ops[i];
-        if (!SDL_HasRectIntersection(&op->box, &part)) continue;
-        if (op->clipped) {
-            SDL_Rect in;
-            if (!SDL_GetRectIntersection(&op->clip, &part, &in)) continue;
-            SDL_SetRenderClipRect(scene.renderer, &in);
+        SDL_Rect left[PIECES];
+        if (!SDL_GetRectIntersection(&op->box, &part, &left[0])) continue;
+        if (op->clipped && !SDL_GetRectIntersection(&op->clip, &left[0], &left[0])) continue;
+        // What a later operation covers is never seen, so it isn't painted either.
+        int pieces = 1;
+        if (size(left[0]) >= WORTH) for (int k = 0; k < covers && from[k] > i && pieces; k++) pieces = without(left, pieces, cover[k]);
+        for (int k = 0; k < pieces; k++) {
+            SDL_SetRenderClipRect(scene.renderer, &left[k]);
+            draw(op);
         }
-        draw(op);
-        if (op->clipped) SDL_SetRenderClipRect(scene.renderer, &part);
     }
 }
 
 static void verify(void) {
     static uint64_t frames;
     SDL_Surface *part = SDL_RenderReadPixels(scene.renderer, NULL);
+    plain = true;
     redraw(scene.all);
+    plain = false;
     SDL_SetRenderClipRect(scene.renderer, NULL);
     SDL_Surface *full = SDL_RenderReadPixels(scene.renderer, NULL);
     frames++;

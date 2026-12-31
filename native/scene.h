@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define AREA_RECTS 8
+#define AREA_RECTS 16
 typedef struct { int count; SDL_Rect rects[AREA_RECTS]; } Area;
 void area_add(Area *area, SDL_Rect rect);
 

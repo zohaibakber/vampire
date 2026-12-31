@@ -7,11 +7,34 @@
 
 static int64_t size(SDL_Rect r) { return (int64_t)r.w * r.h; }
 
+// What is left of a box around a hole, in at most four pieces.
+static int around(SDL_Rect b, SDL_Rect hole, SDL_Rect out[4]) {
+    SDL_Rect in;
+    if (!SDL_GetRectIntersection(&b, &hole, &in)) { out[0] = b; return 1; }
+    SDL_Rect rest[4] = {{b.x, b.y, b.w, in.y - b.y},
+                        {b.x, in.y + in.h, b.w, b.y + b.h - in.y - in.h},
+                        {b.x, in.y, in.x - b.x, in.h},
+                        {in.x + in.w, in.y, b.x + b.w - in.x - in.w, in.h}};
+    int n = 0;
+    for (int i = 0; i < 4; i++) if (rest[i].w > 0 && rest[i].h > 0) out[n++] = rest[i];
+    return n;
+}
+
+// Boxes that overlap become one, unless that box would hold much that neither of them has.
+#define WASTE (64 * 64)
 void area_add(Area *a, SDL_Rect r) {
     if (r.w <= 0 || r.h <= 0) return;
     for (int i = 0; i < a->count;) {
+        SDL_Rect both;
         if (!SDL_HasRectIntersection(&a->rects[i], &r)) { i++; continue; }
-        SDL_GetRectUnion(&a->rects[i], &r, &r);
+        SDL_GetRectUnion(&a->rects[i], &r, &both);
+        if (a->count + 4 <= AREA_RECTS && size(both) > size(a->rects[i]) + size(r) + WASTE) {
+            SDL_Rect rest[4];
+            int n = around(r, a->rects[i], rest);
+            for (int k = 0; k < n; k++) area_add(a, rest[k]);
+            return;
+        }
+        r = both;
         a->rects[i] = a->rects[--a->count];
         i = 0;
     }
@@ -133,7 +156,9 @@ typedef struct {
     uint64_t key, version;
     SDL_Rect box;
     SDL_Rect solid;
+    SDL_Rect body;
     uint32_t color, low;
+    uint8_t light;
     Word *word;
     int x, y;
     Image image;
@@ -145,7 +170,7 @@ typedef struct { Op *ops; int count, room; } List;
 
 static struct {
     SDL_Renderer *renderer;
-    bool recording, clipped;
+    bool recording, clipped, blends;
     SDL_Rect clip;
     int corner;
     int slot;
@@ -176,8 +201,16 @@ static uint32_t opacity = 255;
 
 void scene_opacity(uint32_t alpha) { opacity = SDL_min(alpha, 255); }
 
+// How bright what is drawn next comes out, of 255. Dimming the screen this way costs nothing: every colour is made darker
+// as it is noted down, where a black sheet over the whole would paint the screen a second time.
+static uint32_t light = 255;
+
+void scene_dim(uint32_t by) { light = 255 - SDL_min(by, 255); }
+
 static uint32_t faded(uint32_t color) {
-    return (color & 0xffffff) | ((((color >> 24) * opacity + 127) / 255) << 24);
+    uint32_t out = ((color >> 24) * opacity + 127) / 255 << 24;
+    for (int at = 0; at < 24; at += 8) out |= ((color >> at & 255) * light + 127) / 255 << at;
+    return out;
 }
 
 static SDL_Texture *keep_mask(SDL_Renderer *r, int radius, int depth, SDL_Surface *surface) {
@@ -350,7 +383,7 @@ static int cut(const Corner *in, int n, Corner *out, int axis, float at, bool ke
     return m;
 }
 
-static void draw_piece(SDL_Renderer *r, const Image *image, const Corner *shape, int n, bool premultiplied) {
+static void draw_piece(SDL_Renderer *r, const Image *image, float light, const Corner *shape, int n, bool premultiplied) {
     Corner a[EDGE + 8], b[EDGE + 8];
     SDL_FRect to = image->to;
     n = cut(shape, n, a, 0, to.x, false);
@@ -364,7 +397,7 @@ static void draw_piece(SDL_Renderer *r, const Image *image, const Corner *shape,
     for (int i = 0; i < n; i++) {
         float u = image->from.x + (b[i].x - to.x) / to.w * image->from.w;
         float v = image->from.y + (b[i].y - to.y) / to.h * image->from.h;
-        float ink = premultiplied ? b[i].a : 1;
+        float ink = premultiplied ? light * b[i].a : light;
         vertices[i] = (SDL_Vertex){{b[i].x, b[i].y}, {ink, ink, ink, b[i].a}, {u / tw, v / th}};
         if (i > 1) { order[count++] = 0; order[count++] = i - 1; order[count++] = i; }
     }
@@ -385,17 +418,17 @@ static void outline(SDL_Rect tile, int radius, Corner inside[EDGE], Corner outsi
         }
 }
 
-static void draw_rounded(SDL_Renderer *r, const Image *image, SDL_Rect tile, int radius) {
+static void draw_rounded(SDL_Renderer *r, const Image *image, float light, SDL_Rect tile, int radius) {
     Corner inside[EDGE], outside[EDGE];
     outline(tile, radius, inside, outside);
     SDL_BlendMode mode = SDL_BLENDMODE_NONE;
     SDL_GetTextureBlendMode(image->texture, &mode);
     bool premultiplied = mode != SDL_BLENDMODE_BLEND;
-    draw_piece(r, image, inside, EDGE, premultiplied);
+    draw_piece(r, image, light, inside, EDGE, premultiplied);
     if (mode == SDL_BLENDMODE_NONE) SDL_SetTextureBlendMode(image->texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
     for (int i = 0; i < EDGE; i++) {
         int n = (i + 1) % EDGE;
-        draw_piece(r, image, (Corner[]){inside[i], inside[n], outside[n], outside[i]}, 4, premultiplied);
+        draw_piece(r, image, light, (Corner[]){inside[i], inside[n], outside[n], outside[i]}, 4, premultiplied);
     }
     if (mode == SDL_BLENDMODE_NONE) SDL_SetTextureBlendMode(image->texture, mode);
 }
@@ -434,6 +467,24 @@ static void draw_slope(SDL_Renderer *r, const Op *op) {
     SDL_RenderGeometry(r, NULL, v, 2 * EDGE, order, count);
 }
 
+static bool on_grid(SDL_FRect r) { return r.x == floorf(r.x) && r.y == floorf(r.y) && r.w == floorf(r.w) && r.h == floorf(r.h); }
+
+static void draw_image(SDL_Renderer *r, const Op *op) {
+    const Image *i = &op->image;
+    // A picture shown at its own size needs one of its pixels for each of the screen's, not a mix of four.
+    SDL_ScaleMode mode = SDL_SCALEMODE_LINEAR;
+    SDL_GetTextureScaleMode(i->texture, &mode);
+    bool exact = i->from.w == i->to.w && i->from.h == i->to.h && on_grid(i->from) && on_grid(i->to);
+    if (exact) SDL_SetTextureScaleMode(i->texture, SDL_SCALEMODE_NEAREST);
+    if (op->radius) draw_rounded(r, i, op->light / 255.f, op->shape, op->radius);
+    else {
+        SDL_SetTextureColorMod(i->texture, op->light, op->light, op->light);
+        SDL_RenderTexture(r, i->texture, &i->from, &i->to);
+        SDL_SetTextureColorMod(i->texture, 255, 255, 255);
+    }
+    if (exact) SDL_SetTextureScaleMode(i->texture, mode);
+}
+
 static void draw(const Op *op) {
     SDL_Renderer *r = scene.renderer;
     if (op->kind == FILL) {
@@ -454,8 +505,7 @@ static void draw(const Op *op) {
     } else if (op->kind == TEXT) {
         TTF_SetTextColor(op->word->text, op->color >> 16, op->color >> 8, op->color, op->color >> 24);
         TTF_DrawRendererText(op->word->text, op->x, op->y);
-    } else if (op->radius) draw_rounded(r, &op->image, op->shape, op->radius);
-    else SDL_RenderTexture(r, op->image.texture, &op->image.from, &op->image.to);
+    } else draw_image(r, op);
 }
 
 void scene_fill(SDL_Renderer *renderer, int x, int y, int w, int h, uint32_t argb) {
@@ -488,7 +538,8 @@ void scene_round(SDL_Renderer *r, int x, int y, int w, int h, int radius, uint32
     op->radius = radius;
     op->color = color;
     SDL_Rect middle = {x, y + radius, w, h - 2 * radius};
-    if (color >> 24 == 255 && middle.h > 0) SDL_GetRectIntersection(&middle, &op->box, &op->solid);
+    if (argb >> 24 == 255 && middle.h > 0) SDL_GetRectIntersection(&middle, &op->box, &op->body);
+    if (color >> 24 == 255) op->solid = op->body;
     op->key = mix(mix(mix(ROUND + 1, &box, sizeof box), &radius, sizeof radius), &op->color, sizeof op->color);
 }
 
@@ -711,6 +762,7 @@ void scene_image(SDL_Renderer *renderer, const Image *image) {
     Op *op = add(IMAGE, box);
     if (!op) return;
     op->image = *image;
+    op->light = light;
     op->clipped = scene.clipped;
     op->clip = scene.clip;
     op->version = image->version;
@@ -723,12 +775,13 @@ void scene_image(SDL_Renderer *renderer, const Image *image) {
     SDL_Rect solid = whole(opaque ? image->to : image->solid, true);
     if (op->radius) {
         SDL_Rect middle = {op->clip.x, op->clip.y + op->radius, op->clip.w, op->clip.h - 2 * op->radius};
-        if (!SDL_GetRectIntersection(&solid, &middle, &solid)) solid = (SDL_Rect){0};
+        // SDL's own software renderer blends a cut picture even when it is opaque, so there it hides nothing.
+        if (scene.blends || !SDL_GetRectIntersection(&solid, &middle, &solid)) solid = (SDL_Rect){0};
     }
     SDL_GetRectIntersection(&solid, &op->box, &op->solid);
     op->key = mix(mix(IMAGE + 1, &image->id, sizeof image->id), &image->from, 2 * sizeof image->from);
     op->key = mix(mix(op->key, &op->box, sizeof op->box), &op->solid, sizeof op->solid);
-    op->key = mix(op->key, &op->radius, sizeof op->radius);
+    op->key = mix(mix(op->key, &op->radius, sizeof op->radius), &op->light, 1);
 }
 
 // Pictures drawn until the next scene_clip are cut to this box with rounded corners.
@@ -746,13 +799,15 @@ void scene_clip(const SDL_Rect *clip) {
 void scene_begin(SDL_Renderer *renderer, int slot, int w, int h) {
     scene.renderer = renderer;
     scene.recording = true;
+    const char *name = SDL_GetRendererName(renderer);
+    scene.blends = name && !strcmp(name, SDL_SOFTWARE_RENDERER);
     scene.clipped = false;
     scene.corner = 0;
     scene.slot = slot;
     scene.all = (SDL_Rect){0, 0, w, h};
     scene.now.count = 0;
     scene.drawn.count = 0;
-    opacity = 255;
+    opacity = light = 255;
 }
 
 void scene_forget(int slot) {
@@ -769,6 +824,34 @@ static void compare(const Op *was, const Op *is, Area *to) {
     SDL_Rect r = whole((SDL_FRect){on.x + (c.x - from.x) * x, on.y + (c.y - from.y) * y, c.w * x, c.h * y}, false);
     r = (SDL_Rect){r.x - more, r.y - more, r.w + 2 * more, r.h + 2 * more};
     if (SDL_GetRectIntersection(&r, &is->box, &r)) area_add(to, r);
+}
+
+#define COVERS 32
+#define PIECES 12
+#define WORTH 4096
+
+// Cuts a hole out of some boxes. Leaves them as they were when that would make too many of them.
+static int without(SDL_Rect *boxes, int count, SDL_Rect hole) {
+    SDL_Rect out[PIECES], rest[4];
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        int more = around(boxes[i], hole, rest);
+        if (n + more > PIECES) return count;
+        memcpy(out + n, rest, more * sizeof *rest);
+        n += more;
+    }
+    memcpy(boxes, out, n * sizeof *out);
+    return n;
+}
+
+// Marks where one operation showed. What a later one covers was never seen.
+static void add_seen(Area *to, const List *l, const Op *op) {
+    SDL_Rect left[PIECES] = {op->box};
+    int pieces = 1;
+    if (size(op->box) >= WORTH)
+        for (const Op *o = op + 1; o < l->ops + l->count && pieces; o++)
+            if (size(o->solid) >= WORTH && SDL_HasRectIntersection(&o->solid, &op->box)) pieces = without(left, pieces, o->solid);
+    for (int i = 0; i < pieces; i++) area_add(to, left[i]);
 }
 
 #define TABLE (1 << 18)
@@ -790,39 +873,14 @@ static Area difference(const List *was, const List *is) {
         int i = 0, j = 0;
         while (i < n && j < m) {
             if (a[i].key == b[j].key) compare(&a[i++], &b[j++], &out);
-            else if (best[(i + 1) * row + j] >= best[i * row + j + 1]) area_add(&out, a[i++].box);
-            else area_add(&out, b[j++].box);
+            else if (best[(i + 1) * row + j] >= best[i * row + j + 1]) add_seen(&out, was, &a[i++]);
+            else add_seen(&out, is, &b[j++]);
         }
         a += i; b += j; n -= i; m -= j;
     }
-    while (n--) area_add(&out, a++->box);
-    while (m--) area_add(&out, b++->box);
+    while (n--) add_seen(&out, was, a++);
+    while (m--) add_seen(&out, is, b++);
     return out;
-}
-
-#define COVERS 32
-#define PIECES 12
-#define WORTH 4096
-
-// Cuts a hole out of some boxes. Leaves them as they were when that would make too many of them.
-static int without(SDL_Rect *boxes, int count, SDL_Rect hole) {
-    SDL_Rect out[PIECES];
-    int n = 0;
-    for (int i = 0; i < count; i++) {
-        SDL_Rect b = boxes[i], in;
-        bool hit = SDL_GetRectIntersection(&b, &hole, &in);
-        SDL_Rect rest[4] = {hit ? (SDL_Rect){b.x, b.y, b.w, in.y - b.y} : b,
-                            {b.x, in.y + in.h, b.w, b.y + b.h - in.y - in.h},
-                            {b.x, in.y, in.x - b.x, in.h},
-                            {in.x + in.w, in.y, b.x + b.w - in.x - in.w, in.h}};
-        for (int k = 0; k < (hit ? 4 : 1); k++) {
-            if (rest[k].w <= 0 || rest[k].h <= 0) continue;
-            if (n == PIECES) return count;
-            out[n++] = rest[k];
-        }
-    }
-    memcpy(boxes, out, n * sizeof *out);
-    return n;
 }
 
 static bool plain;
@@ -855,6 +913,8 @@ static void redraw(SDL_Rect part) {
         if (op->clipped && !SDL_GetRectIntersection(&op->clip, &left[0], &left[0])) continue;
         // What a later operation covers is never seen, so it isn't painted either.
         int pieces = 1;
+        // A shadow falls around what casts it and not under it, also while both fade.
+        if (op->kind == SHADOW && i + 1 < l->count && op[1].body.w > 0) pieces = without(left, pieces, op[1].body);
         if (size(left[0]) >= WORTH) for (int k = 0; k < covers && from[k] > i && pieces; k++) pieces = without(left, pieces, cover[k]);
         for (int k = 0; k < pieces; k++) {
             SDL_SetRenderClipRect(scene.renderer, &left[k]);
@@ -910,18 +970,21 @@ void scene_skip(void) {
     scene.recording = false;
     scene.drawn.count = 0;
     scene.lost[scene.slot] = true;
-    opacity = 255;
+    opacity = light = 255;
     sweep();
 }
 
 const Area *scene_end(void) {
     if (!scene.recording) return &scene.drawn;
     scene.recording = false;
-    opacity = 255;
+    opacity = light = 255;
     List *before = &scene.before[scene.slot];
     if (scene.lost[scene.slot]) scene.drawn = (Area){1, {scene.all}};
     else scene.drawn = difference(before, &scene.now);
     scene.lost[scene.slot] = false;
+    int64_t total = 0;
+    for (int i = 0; i < scene.drawn.count; i++) total += size(scene.drawn.rects[i]);
+    if (total > size(scene.all) / 16 * 15) scene.drawn = (Area){1, {scene.all}};
     for (int i = 0; i < scene.drawn.count; i++) redraw(scene.drawn.rects[i]);
     SDL_SetRenderClipRect(scene.renderer, NULL);
     static int checking = -1;
@@ -944,7 +1007,7 @@ void scene_photo(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_FRect *
     radius = SDL_clamp(radius, 0, SDL_min(tile.w, tile.h) / 2);
     Image image = {.texture = texture, .from = *from, .to = *to, .id = (uintptr_t)texture | 1ull << 63};
     if (!scene.recording) {
-        if (radius) draw_rounded(renderer, &image, tile, radius);
+        if (radius) draw_rounded(renderer, &image, 1, tile, radius);
         else scene_image(renderer, &image);
         return;
     }

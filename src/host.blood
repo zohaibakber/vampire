@@ -123,6 +123,7 @@ extern service Host {
     fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
     fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"
     fn opacity(alpha: u32) = "scene_opacity"
+    fn dim(by: u32) = "scene_dim"
     fn close_font(f: Font) = "font_close"
     fn engine(r: Renderer) -> Option<Engine> = "TTF_CreateRendererTextEngine"
     fn destroy_engine(e: Engine) = "scene_destroy_engine"

@@ -44,6 +44,10 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
         return
     }
     let area = d.area(d.screens[at])
+    // What stands in the middle of the screen dims the rest. Panels that hang from the bar don't. The screen dims with the
+    // key that opens it, before the panel shows, and clears with the key that closes it, while the panel still hides what is
+    // under it. So the whole screen is redrawn once each way, and never in a frame that also blends the panel.
+    if here && (d.overlay == .Apps || d.overlay == .Power || d.overlay is .Ask { .. }) { Host.dim(if t.light() { 56 } else { 87 }) }
     c.fill(0, 0, w, h, t.background)
     if serve { c.backdrop(w, h) }
     if serve { Wayland.draw_layers(false) }
@@ -90,12 +94,7 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
         return
     }
     if d.overlay != .None || d.fade.screen == at {
-        // What stands in the middle of the screen dims the rest. Panels that hang from the bar don't. The dimming takes
-        // three steps and not one a frame, because each redraws the whole screen and the panel alone redraws little.
-        if d.face() == .Apps || d.face() == .Power || d.face() is .Ask { .. } {
-            Host.opacity((d.fade.level * 3 + 254) / 255 * 85)
-            Host.fill(c.r, 0, 0, w, h, if t.light() { 0x38000000 } else { 0x57000000 })
-        }
+        Host.dim(0)
         Host.opacity(d.fade.level)
         match d.face() {
             .Apps => launcher(c, d, area),

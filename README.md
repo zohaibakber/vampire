@@ -117,7 +117,7 @@ Drag the selection onto a folder, a place in the sidebar, the Trash or a part of
 
 ## Check the build
 
-[GitHub Actions](https://github.com/zohaibakber/vampire/actions/workflows/build.yml) builds Vampire on Arch Linux x86-64 and runs `make check` on pushes and pull requests. Each successful run includes a `vampire-linux-x86_64` artifact. Extract the archive to get the executable. It uses the system libraries listed above.
+[GitHub Actions](https://github.com/zohaibakber/vampire/actions/workflows/build.yml) builds Vampire on Arch Linux x86-64 and runs `make check` on pushes and pull requests. Download `vampire-linux-x86_64.tar.gz` from a successful run and extract it with `tar -xzf vampire-linux-x86_64.tar.gz`. The executable uses the system libraries listed above.
 
 - `make check` runs the type checker, tests and linter.
 - `make smoke` runs real clients, a fake NetworkManager and BlueZ, a private sound server and a fake greetd against Vampire on private displays. It needs `xorg-server-xvfb`, `libxtst`, `xorg-xwininfo`, `imagemagick`, `python-dbus`, `python-gobject`, `pipewire-pulse` and `wireplumber`.

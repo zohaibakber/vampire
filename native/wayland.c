@@ -1,3 +1,4 @@
+#include <malloc.h>
 #include <SDL3/SDL.h>
 #include <wayland-server.h>
 #include <unistd.h>
@@ -1211,6 +1212,9 @@ static const DragHost drag_host = {claim_drag_icon, release_drag_icon, drag_dirt
 bool vp_dmabuf(void) { return gpu_buffers; }
 
 void vp_prepare(void) {
+    // Pictures of windows come and go in blocks of megabytes. Left alone, the allocator learns to keep such blocks in its
+    // heap, where one small thing after them holds the memory of a closed window.
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
     SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");

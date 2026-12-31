@@ -43,14 +43,15 @@ const KEY_F5: i32 = 0x4000003E
 const KEY_F10: i32 = 0x40000043
 const KEY_F12: i32 = 0x40000045
 
-const BUILTINS_COUNT: u64 = 17
-const COMMANDS: [(str, str); 33] = [
+const BUILTINS_COUNT: u64 = 18
+const COMMANDS: [(str, str); 34] = [
     ("Files", "files"), ("Settings", "settings"),
     ("Terminal", "terminal"), ("Screenshot", "screenshot"), ("Calculator", "calculator"), ("System monitor", "monitor"),
     ("Lock", "lock"), ("Sleep", "sleep"), ("Log out", "logout"),
     ("Restart", "restart"), ("Shut down", "shutdown"),
     ("Network", "network"), ("Bluetooth", "bluetooth"), ("Sound", "sound"),
     ("Notifications", "notifications"), ("Do not disturb", "quiet"), ("Reload settings", "reload"),
+    ("Toggle dark/light", "appearance"),
     ("App launcher", "apps"), ("Power menu", "power"),
     ("Screenshot screen", "screenshot screen"), ("Screenshot window", "screenshot window"),
     ("Focus next window", "focus next"), ("Maximize window", "maximize"), ("Close window", "close"),
@@ -78,6 +79,7 @@ struct Bind { mods: i32, key: i32, chord: str, action: Action }
 struct Config {
     main: i32 = ALT
     theme: Theme = Theme {}
+    appearance: str = ""
     font: str = "sans-serif"
     font_size: i32 = 14
     app_scale: i32 = 0
@@ -86,14 +88,15 @@ struct Config {
     split: i32 = 50
     bar: bool = true
     clock_24h: bool = true
-    hints: bool = true
+    hints: bool = false
+    reduce_motion: bool = false
     wallpaper: str = "night"
     layout: str = ""
     variant: str = ""
     options: str = ""
     repeat_rate: i32 = 25
     repeat_delay: i32 = 600
-    launcher: str = "switchblade"
+    launcher: str = "builtin"
     terminal: str = ""
     shots: str = ""
     lock_after: i32 = 0
@@ -111,7 +114,7 @@ fn Config.default(main: i32) -> Config {
         ("Mod+N", "network"), ("Mod+B", "bluetooth"), ("Mod+A", "notifications"),
         ("PlayPause", "media play"), ("NextTrack", "media next"), ("PreviousTrack", "media previous"),
         ("Print", "screenshot"), ("Shift+Print", "screenshot screen"), ("Mod+Print", "screenshot window"),
-        ("Mod+J", "focus next"), ("Mod+F", "maximize"), ("Mod+Q", "close"), ("Mod+L", "lock"),
+        ("Mod+J", "focus next"), ("Mod+Tab", "focus next"), ("Mod+F", "maximize"), ("Mod+Q", "close"), ("Mod+L", "lock"),
         ("VolumeUp", "volume up"), ("VolumeDown", "volume down"), ("Mute", "volume mute"),
         ("MicMute", "volume mic"), ("BrightnessUp", "brightness up"), ("BrightnessDown", "brightness down"),
     ]
@@ -206,6 +209,16 @@ fn parse_action(command: str) -> Option<Action> {
             _ => .None,
         }
     }
+    if words[0] == "appearance" {
+        return match rest {
+            "" | "toggle" => .Some(.Appearance { mode: .Toggle }),
+            "dark" => .Some(.Appearance { mode: .Dark }),
+            "light" => .Some(.Appearance { mode: .Light }),
+            _ => .None,
+        }
+    }
+    if words[0] == "dark" && rest == "mode" { return .Some(.Appearance { mode: .Dark }) }
+    if words[0] == "light" && rest == "mode" { return .Some(.Appearance { mode: .Light }) }
     if !rest.is_empty() { return .None }
     let action: Action = match words[0] {
         "none" => .Ignore,
@@ -293,6 +306,14 @@ struct Loaded {
     explicit_size: bool = false
     config: Config
     problems: Vec<str> = []
+}
+
+fn Config.prefer_dark(c: Config) -> bool {
+    match c.appearance {
+        "dark" => true,
+        "light" => false,
+        _ => !is_light_rgb(c.theme.background),
+    }
 }
 
 fn Config.scale(cfg: Config) -> i32 {
@@ -390,6 +411,14 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
                 "theme.text" => l.config.theme.text = color(mut l, v, name, d.theme.text),
                 "theme.muted" => l.config.theme.muted = color(mut l, v, name, d.theme.muted),
                 "theme.accent" => l.config.theme.accent = color(mut l, v, name, d.theme.accent),
+                "theme.appearance" => {
+                    let chosen = std.text.lower(quoted(mut l, v, name, d.appearance))
+                    if chosen == "" || chosen == "dark" || chosen == "light" {
+                        l.config.appearance = chosen
+                    } else {
+                        l.problems.push("theme.appearance must be \"dark\" or \"light\"")
+                    }
+                },
                 "theme.font" => l.config.font = quoted(mut l, v, name, d.font),
                 "theme.font_size" => {
                     l.config.font_size = whole(mut l, v, name, 8, 32, d.font_size)
@@ -402,6 +431,7 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
                 "layout.split_percent" => l.config.split = whole(mut l, v, name, 20, 80, d.split),
                 "panel.show" => l.config.bar = flag(mut l, v, name, d.bar),
                 "panel.clock_24h" => l.config.clock_24h = flag(mut l, v, name, d.clock_24h),
+                "panel.reduce_motion" => l.config.reduce_motion = flag(mut l, v, name, d.reduce_motion),
                 "panel.hints" => l.config.hints = flag(mut l, v, name, d.hints),
                 "keyboard.mod" => {
                     let chosen = std.text.lower(quoted(mut l, v, name, "alt"))

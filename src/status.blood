@@ -622,6 +622,29 @@ fn slider_percent(bar: Rect, x: i32) -> i32 {
     (rel * 100 + bar.w / 2) / bar.w
 }
 
+// Uses only Canvas.fill so standalone smoke tests (tests/sound.sh) keep compiling with their minimal Canvas stub.
+priv fn fill_pill(c: Canvas, x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32) needs { Host } {
+    if w <= 0 || h <= 0 { return }
+    let rad = std.num.min(r, std.num.min(w, h) / 2)
+    if rad <= 0 { c.fill(x, y, w, h, rgb); return }
+    if h > 2 * rad { c.fill(x, y + rad, w, h - 2 * rad, rgb) }
+    let r2 = 4 * rad * rad
+    for i in 0..rad {
+        let dy2 = 2 * (rad - i) - 1
+        let cut = 0i32
+        while cut < rad {
+            let dx2 = 2 * (rad - cut) - 1
+            if dx2 * dx2 + dy2 * dy2 <= r2 { break }
+            cut += 1
+        }
+        let row_w = w - 2 * cut
+        if row_w > 0 {
+            c.fill(x + cut, y + i, row_w, 1, rgb)
+            c.fill(x + cut, y + h - 1 - i, row_w, 1, rgb)
+        }
+    }
+}
+
 fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
     let t = c.t
     let pw = std.num.min(c.px(280), w - c.px(40))
@@ -632,11 +655,16 @@ fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
     let edge = c.px(1)
     let pad = c.px(18)
     let ink = if osd.muted { t.muted } else { t.accent }
-    c.fill(px - edge, py - edge, pw + 2 * edge, ph + 2 * edge, t.tint(92))
-    c.fill(px, py, pw, ph, t.surface)
+    let r = c.px(12)
+    fill_pill(c, px - edge, py - edge, pw + 2 * edge, ph + 2 * edge, r + edge, t.line)
+    fill_pill(c, px, py, pw, ph, r, t.raised)
     c.label_in(px + pad, py + c.px(12), pw - c.px(90), t.text, osd.label)
     c.label_right(px + pw - pad, py + c.px(12), ink, "${osd.percent}%")
     let bar = Rect { x: px + pad, y: py + c.px(42), w: pw - 2 * pad, h: c.px(6) }
-    c.fill(bar.x, bar.y, bar.w, bar.h, t.line)
-    c.fill(bar.x, bar.y, bar.w * osd.percent / 100, bar.h, ink)
+    let pct = std.num.clamp(osd.percent, 0, 100)
+    fill_pill(c, bar.x, bar.y, bar.w, bar.h, c.px(3), t.line)
+    let fill_w = bar.w * pct / 100
+    if fill_w > 0 {
+        fill_pill(c, bar.x, bar.y, std.num.min(bar.w, std.num.max(fill_w, c.px(6))), bar.h, c.px(3), ink)
+    }
 }

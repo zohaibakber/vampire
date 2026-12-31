@@ -243,7 +243,7 @@ print('PASS: Escape reverts a mode change immediately.')
 
 time.sleep(0.6)
 
-click(861, 433)
+click(849, 448)
 until('HDMI-A-1 off in toml', lambda: 'off = true' in cfg_text())
 until('HDMI-A-1 off live', lambda: 'display\tHDMI-A-1\toff\t' in ctl_displays())
 press_key(0xFF09)
@@ -253,7 +253,7 @@ time.sleep(0.6)
 click(570, 150)
 time.sleep(0.2)
 before_guard = cfg_text()
-click(861, 439)
+click(849, 450)
 time.sleep(0.3)
 assert cfg_text() == before_guard, f"last active display was turned off!\n{cfg_text()}"
 assert 'display\teDP-1\ton\tprimary\t' in ctl_displays()
@@ -261,7 +261,7 @@ print('PASS: the last active display cannot be turned off.')
 
 click(380, 310)
 time.sleep(0.2)
-click(861, 439)
+click(849, 450)
 until('HDMI-A-1 back on live', lambda: 'display\tHDMI-A-1\ton\t' in ctl_displays())
 print('PASS: a turned-off display can be selected and turned back on.')
 

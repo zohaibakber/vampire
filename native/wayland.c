@@ -74,6 +74,7 @@ typedef struct {
     uint64_t version, since;
     SDL_Rect changed;
     uint64_t id;
+    char *title;
     uint64_t xserial;
     uint32_t xid;
     bool xrole, menu, full;
@@ -95,7 +96,7 @@ static SDL_Rect usable[SCREENS];
 static int focused_screen;
 static uint64_t on_demand, window_focus;
 static bool layer_keys, gpu_buffers;
-static struct wl_list surfaces;
+static struct wl_list surfaces = {&surfaces, &surfaces};
 static SDL_Renderer *renderer;
 static uint64_t serial;
 static unsigned dirty;
@@ -188,6 +189,7 @@ static void unmap(Surface *s) {
 }
 
 static Surface *by_id(uint64_t id) {
+    if (!surfaces.next) return NULL;
     Surface *s;
     wl_list_for_each(s, &surfaces, link)
         if (s->id == id) return s;
@@ -272,7 +274,7 @@ bool vp_fullscreen(uint64_t id) {
     return s && s->full;
 }
 
-void vp_x_window(uint64_t id, uint32_t xid, uint64_t parent,
+void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
                  int x, int y, bool menu, bool full, bool icon) {
     Surface *s = by_id(id);
     if (!s || !s->surface) return;
@@ -285,6 +287,12 @@ void vp_x_window(uint64_t id, uint32_t xid, uint64_t parent,
     s->parent = menu ? parent : 0;
     s->offset_x = x;
     s->offset_y = y;
+    const char *next_title = title && *title ? title : NULL;
+    if (strcmp(s->title ? s->title : "", next_title ? next_title : "")) {
+        free(s->title);
+        s->title = next_title ? strdup(next_title) : NULL;
+        damage(s);
+    }
     if (!xid) unmap(s);
     else s->visible = !menu && s->texture;
 }
@@ -310,7 +318,11 @@ static void destroyed(Resource *r) {
             ime_popup_surface_gone(s->ime_popup);
             s->ime_popup = NULL;
         }
-        if (s->xrole) x_forget(s->id);
+        if (s->xrole) {
+            x_forget(s->id);
+            free(s->title);
+            s->title = NULL;
+        }
         s->surface = NULL;
         drop_buffer(&s->pending);
         discard(&s->ready);
@@ -343,6 +355,8 @@ static void destroyed(Resource *r) {
     if (r == s->top) {
         s->top = NULL;
         s->full = false;
+        free(s->title);
+        s->title = NULL;
     }
     unmap(s);
 }
@@ -933,6 +947,13 @@ static int request(const void *type, void *target, uint32_t op,
     } else if (type == &xdg_popup_interface && op == 1) {
         if (s->texture) wl_resource_post_error(r, XDG_POPUP_ERROR_INVALID_GRAB, "already mapped");
         else s->grab = true;
+    } else if (type == &xdg_toplevel_interface && op == 2) {
+        const char *next_title = a[0].s && *a[0].s ? a[0].s : NULL;
+        if (strcmp(s->title ? s->title : "", next_title ? next_title : "")) {
+            free(s->title);
+            s->title = next_title ? strdup(next_title) : NULL;
+            damage(s);
+        }
     } else if (type == &xdg_toplevel_interface && op >= 9 && op <= 12) {
         if (op >= 11) s->full = op == 11;
         s->answer = true;
@@ -1212,6 +1233,7 @@ void vp_stop(void) {
     Surface *s, *next;
     wl_list_for_each_safe(s, next, &surfaces, link) {
         wl_list_remove(&s->link);
+        free(s->title);
         free(s);
     }
 }
@@ -1267,6 +1289,7 @@ uint64_t vp_change(bool *opened) {
         if (!s->surface && !s->xdg && !s->top && !s->popup && !s->sub && !s->viewport && !s->fractional && !s->layer &&
             !s->ime_popup) {
             wl_list_remove(&s->link);
+            free(s->title);
             free(s);
         }
     }
@@ -1318,6 +1341,12 @@ static void draw_subsurfaces(const Surface *parent, int x, int y, bool below, in
         s->drawn = s->shown = true;
         draw_subsurfaces(s, s->host_x, s->host_y, false, depth + 1);
     }
+}
+
+const char *vp_title(uint64_t id) {
+    if (!display || !surfaces.next) return "";
+    Surface *s = by_id(id);
+    return s && s->title ? s->title : "";
 }
 
 void vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
@@ -1779,6 +1808,8 @@ void vp_hide(void) {
     seat_focus(NULL);
     flush_clients();
 }
+
+void vp_appearance(bool dark) { x_appearance(dark); }
 
 void vp_scale(int scale) {
     if (output_scale == scale) return;

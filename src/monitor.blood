@@ -47,28 +47,68 @@ fn Monitor.refresh(mut m: Monitor) needs { std.sys.Fs } {
     m.uptime = number(uptime.splitn(".", 2)[0])
 }
 
-priv fn meter(c: Canvas, x: i32, y: i32, w: i32, label: str, percent: u64, tint: u32) needs { Host } {
-    c.label_in(x, y, w - c.px(50), c.t.text, label)
-    c.label(x + w - c.px(46), y, tint, "$percent%")
-    c.fill(x, y + c.px(30), w, c.px(6), c.t.line)
-    c.fill(x, y + c.px(30), w * percent.to_i32() / 100, c.px(6), tint)
+priv fn meter(c: Canvas, x: i32, y: i32, w: i32, label: str, detail: str, percent: u64, tint: u32) needs { Host } {
+    let pct = std.num.clamp(percent.to_i32(), 0, 100)
+    let pct_text = "$pct%"
+    let pct_w = c.width(pct_text)
+    c.label_in(x, y, w - pct_w - c.px(12), c.t.text, label)
+    if !detail.is_empty() && w > c.px(260) {
+        let lw = c.width(label)
+        c.caption().label_in(x + lw + c.px(10), y + c.px(2), w - lw - pct_w - c.px(24), c.t.muted, detail)
+    }
+    c.label_right(x + w, y, tint, pct_text)
+    let track = Rect { x, y: y + c.px(28), w, h: c.px(8) }
+    c.round(track, 4, blend(c.t.surface, c.t.line, 200))
+    let fill_w = w * pct / 100
+    if fill_w > 0 {
+        c.round(Rect { w: std.num.min(w, std.num.max(fill_w, c.px(6))), ..track }, 4, tint)
+    }
 }
 
 fn Monitor.paint(m: Monitor, c: Canvas, area: Rect) needs { Host } {
-    c.box(area, c.t.surface)
-    let w = std.num.min(area.w - c.px(48), c.px(460))
-    let x = area.x + (area.w - w) / 2
-    let y = area.y + std.num.max(c.px(8), (area.h - c.px(210)) / 2)
-    if w < c.px(120) || area.h < c.px(52) { return }
-    meter(c, x, y, w, "CPU", m.cpu, c.t.accent)
-    if area.h < c.px(120) { return }
+    let roomy = area.w >= c.px(260) && area.h >= c.px(160)
+    c.box(area, if roomy { c.t.background } else { c.t.surface })
+    let card = if roomy { inset(area, c.px(12)) } else { area }
+    if roomy {
+        c.round(card, 14, blend(c.t.surface, c.t.line, 180))
+        c.round(inset(card, 1), 13, c.t.surface)
+    }
+    let w = std.num.min(card.w - c.px(48), c.px(460))
+    if w < c.px(120) || card.h < c.px(52) { return }
+    let show_title = card.h >= c.px(240) && w >= c.px(180)
+    let content_h = if show_title { c.px(252) } else { c.px(204) }
+    let x = card.x + (card.w - w) / 2
+    let y = card.y + std.num.max(c.px(12), (card.h - content_h) / 2)
+    if show_title {
+        c.icon(Rect { x, y: y + c.px(2), w: c.px(18), h: c.px(18) }, 17, c.t.accent, .Monitor)
+        c.title().label_in(x + c.px(26), y, w - c.px(26), c.t.text, "System Monitor")
+        y += c.px(40)
+    }
+    meter(c, x, y, w, "CPU", "", m.cpu, c.t.accent)
+    if card.h < c.px(120) { return }
     let pct = m.used * 100 / std.num.max(1u64, m.total)
-    let memory = if w > c.px(260) { "Memory     ${m.used / 1024} / ${m.total / 1024} MiB" } else { "Memory" }
-    meter(c, x, y + c.px(66), w, memory, pct, 0xB6A1FF)
-    if area.h < c.px(218) || w < c.px(200) { return }
-    c.fill(x, y + c.px(132), w, 1, c.t.line)
-    c.label(x, y + c.px(154), c.t.muted, "Load, 1 min")
-    c.label(x + c.px(120), y + c.px(154), c.t.text, m.load)
-    c.label(x, y + c.px(182), c.t.muted, "Uptime")
-    c.label(x + c.px(120), y + c.px(182), c.t.text, "${m.uptime / 3600}h  ${m.uptime / 60 % 60}m")
+    let mem_detail = "${m.used / 1024} / ${m.total / 1024} MiB"
+    meter(c, x, y + c.px(62), w, "Memory", mem_detail, pct, 0xB6A1FF)
+    if y + c.px(196) > card.y + card.h || w < c.px(180) { return }
+    let stats_y = y + c.px(126)
+    let uptime = "${m.uptime / 3600}h ${m.uptime / 60 % 60}m"
+    if w >= c.px(260) {
+        let gap = c.px(10)
+        let tile_w = (w - gap) / 2
+        let tile_h = c.px(64)
+        let left = Rect { x, y: stats_y, w: tile_w, h: tile_h }
+        let right = Rect { x: x + tile_w + gap, y: stats_y, w: w - tile_w - gap, h: tile_h }
+        c.round(left, 10, c.t.raised)
+        c.round(right, 10, c.t.raised)
+        c.caption().label_in(left.x + c.px(14), left.y + c.px(12), left.w - c.px(28), c.t.muted, "Load, 1 min")
+        c.title().label_in(left.x + c.px(14), left.y + c.px(32), left.w - c.px(28), c.t.text, m.load)
+        c.caption().label_in(right.x + c.px(14), right.y + c.px(12), right.w - c.px(28), c.t.muted, "Uptime")
+        c.title().label_in(right.x + c.px(14), right.y + c.px(32), right.w - c.px(28), c.t.text, uptime)
+    } else {
+        c.fill(x, stats_y, w, 1, c.t.line)
+        c.caption().label(x, stats_y + c.px(14), c.t.muted, "Load, 1 min")
+        c.label_right(x + w, stats_y + c.px(12), c.t.text, m.load)
+        c.caption().label(x, stats_y + c.px(42), c.t.muted, "Uptime")
+        c.label_right(x + w, stats_y + c.px(40), c.t.text, uptime)
+    }
 }

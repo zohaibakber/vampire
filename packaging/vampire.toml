@@ -2,6 +2,7 @@
 autostart = []
 
 [theme]
+appearance = "dark"
 background = "#110f15"
 surface = "#18151f"
 raised = "#231f29"
@@ -21,7 +22,8 @@ split_percent = 50
 [panel]
 show = true
 clock_24h = true
-hints = true
+hints = false
+reduce_motion = false
 
 [keyboard]
 layout = ""
@@ -31,7 +33,7 @@ repeat_rate = 25
 repeat_delay = 600
 
 [apps]
-launcher = "switchblade"
+launcher = "builtin"
 terminal = ""
 
 [screenshot]
@@ -56,6 +58,7 @@ after_minutes = 0
 "Shift+Print" = "screenshot screen"
 "Mod+Print" = "screenshot window"
 "Mod+J" = "focus next"
+"Mod+Tab" = "focus next"
 "Mod+F" = "maximize"
 "Mod+Q" = "close"
 "Mod+L" = "lock"

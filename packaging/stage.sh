@@ -22,6 +22,8 @@ install -Dm644 "$pkg/vampire-settings.desktop" "$dest/usr/share/applications/vam
 install -Dm644 "$pkg/vampire-files.desktop" "$dest/usr/share/applications/vampire-files.desktop"
 install -Dm644 "$pkg/vampire-greeter.service" "$dest/usr/lib/systemd/system/vampire-greeter.service"
 install -Dm644 "$pkg/vampire.tmpfiles" "$dest/usr/lib/tmpfiles.d/vampire.conf"
+install -Dm644 "$pkg/vampire.portal" "$dest/usr/share/xdg-desktop-portal/portals/vampire.portal"
+install -Dm644 "$pkg/vampire-portals.conf" "$dest/usr/share/xdg-desktop-portal/vampire-portals.conf"
 install -Dm644 "$pkg/switchblade.toml" "$dest/usr/share/switchblade/providers.d/vampire.toml"
 config "$pkg/greetd.toml" /etc/xdg/vampire/greetd.toml
 config "$pkg/vampire.pam" /etc/pam.d/vampire

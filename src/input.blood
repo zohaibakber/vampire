@@ -4,6 +4,9 @@ namespace vampire
 enum Own { Files, Settings }
 
 @derive(Copy, Eq, Show)
+enum AppearanceMode { Toggle, Dark, Light }
+
+@derive(Copy, Eq, Show)
 enum Action {
     Ignore, Redraw, Exit, Open, Close, Cycle, Terminal, Calculate, Monitor, Zoom,
     Select { desk: u64, send: bool },
@@ -15,6 +18,7 @@ enum Action {
     Show { overlay: Overlay },
     Run { slot: u64 },
     Reload,
+    Appearance { mode: AppearanceMode },
     Quiet,
     Media { cmd: Media },
     Shoot { shot: Shot },
@@ -220,6 +224,37 @@ fn Pointer.route(p: Pointer, d: Desktop) needs { Wayland } {
     }
 }
 
+fn Desktop.cancel_press(mut d: Desktop) {
+    d.hover = .Ignore
+    d.pressed = .Ignore
+    d.pressed_window = 0
+}
+
+fn Desktop.point(mut d: Desktop, action: Action) {
+    if d.hover == action { return }
+    d.hover = action
+    d.redraw_focused()
+}
+
+fn Desktop.arm(mut d: Desktop, action: Action) -> Action {
+    d.point(action)
+    d.pressed = action
+    d.pressed_window = d.focused()
+    .Redraw
+}
+
+fn Desktop.commit_press(mut d: Desktop, action: Action) -> Action {
+    let same = d.pressed == action && d.pressed_window == d.focused()
+    d.cancel_press()
+    if same && action != .Ignore { action } else { .Redraw }
+}
+
+fn Desktop.shell_hit(d: Desktop, x: i32, y: i32) -> Action {
+    if d.overlay != .None { return overlay_click(d, d.work(), x, y, 272) }
+    if !d.cfg.bar || d.screens[d.on].fullscreen || y < 0 || y >= d.px(BAR_HEIGHT) { return .Ignore }
+    d.bar_click(x, y)
+}
+
 fn Pointer.event(mut p: Pointer, mut d: Desktop, kind: i32, e: Event, serve: bool) -> Action needs { Wayland } {
     p.x = e.x
     p.y = e.y
@@ -232,6 +267,11 @@ fn Pointer.event(mut p: Pointer, mut d: Desktop, kind: i32, e: Event, serve: boo
     let area = d.work()
     let code = e.code.to_u32()
     if kind == BUTTON_DOWN { return p.press(mut d, area, code, serve) }
+    if serve && p.grab is .None && !p.sliding {
+        let hit = if p.screen == d.on { d.shell_hit(p.x, p.y) } else { Action.Ignore }
+        if kind == BUTTON_UP && code == 272 && d.pressed != .Ignore { return d.commit_press(hit) }
+        if kind == MOTION { d.point(hit) }
+    }
     if p.sliding && d.overlay == .Sound {
         p.sliding = kind == MOTION
         return .SetVolume { percent: slider_percent(d.sound_slider(panel(d, area)), e.x) }
@@ -251,6 +291,7 @@ fn Pointer.release(mut p: Pointer) needs { Wayland } {
         if p.buttons & (1u32 << i) != 0 { Wayland.button(272 + i, false) }
     }
     p.buttons = 0
+    p.sliding = false
     p.grab = .None
     Wayland.pointer(0, 0, 0)
 }
@@ -275,6 +316,13 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
                 return if panel(d, area).contains(x, y) { .Ignore } else { .Respond { accept: false } }
             }
             let p = panel(d, area)
+            if popover(d.overlay) && !p.contains(x, y) && p.h <= area.h && d.cfg.bar && !d.screens[d.on].fullscreen {
+                for item in d.screens[d.on].items {
+                    if item.panel != .None && item.at.contains(x, y) {
+                        return .Show { overlay: if item.panel == d.overlay { d.resting() } else { item.panel } }
+                    }
+                }
+            }
             if d.overlay == .Sound {
                 let bar = d.sound_slider(p)
                 if inset(bar, -d.px(12)).contains(x, y) { return .SetVolume { percent: slider_percent(bar, x) } }
@@ -290,7 +338,14 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
 }
 
 fn Desktop.bar_click(d: Desktop, x: i32, y: i32) -> Action {
-    if x >= 0 && x < d.apps_button().x + d.apps_button().w + d.px(4) { return .Show { overlay: .Apps } }
+    if d.apps_button().contains(x, y) { return .Show { overlay: .Apps } }
+    for i in 0..d.desks.len() {
+        if d.desk_button(i, d.width()).contains(x, y) { return .Select { desk: i, send: false } }
+    }
+    if d.window_buttons(d.on) is .Some(zoom) {
+        if zoom.contains(x, y) { return .Zoom }
+        if beside(zoom).contains(x, y) { return .Close }
+    }
     if d.power_button(d.width()).contains(x, y) { return .Show { overlay: .Power } }
     for item in d.screens[d.on].items {
         if item.panel != .None && item.at.contains(x, y) { return .Show { overlay: item.panel } }
@@ -302,7 +357,8 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
     if serve && d.overlay != .None {
         let action = overlay_click(d, area, p.x, p.y, code)
         p.sliding = action is .SetVolume { .. }
-        return action
+        if action == .Ignore || p.sliding || d.overlay.secure() { return action }
+        return d.arm(action)
     }
     if serve && p.grab is .None {
         let slot = d.screens[p.screen].slot
@@ -317,9 +373,9 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
         if Wayland.dismiss_popups() { return .Redraw }
     }
     let fullscreen = d.screens[d.on].fullscreen
-    if serve && !fullscreen && d.cfg.bar && p.y >= 0 && p.y < d.px(44) {
+    if serve && p.grab is .None && !fullscreen && d.cfg.bar && p.y >= 0 && p.y < d.px(BAR_HEIGHT) {
         let action = d.bar_click(p.x, p.y)
-        if action != .Ignore { return action }
+        if action != .Ignore { return if code == 272 { d.arm(action) } else { .Ignore } }
     }
     let action = if fullscreen { Action.Ignore } else { click(d, area, p.x, p.y) }
     if !serve { return action }

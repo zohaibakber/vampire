@@ -107,12 +107,16 @@ extern service Host {
     fn font_families() -> std.ffi.CStr = "font_families"
     fn free_font_families() = "font_families_free"
     fn measure(f: Font, s: [u8], max: i32, mut w: i32, mut len: u64) -> bool = "TTF_MeasureString"
+    fn heading(family: [u8], size: f32) -> Option<Font> = "font_heading"
+    fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
+    fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"
+    fn opacity(alpha: u32) = "scene_opacity"
     fn close_font(f: Font) = "font_close"
     fn engine(r: Renderer) -> Option<Engine> = "TTF_CreateRendererTextEngine"
     fn destroy_engine(e: Engine) = "scene_destroy_engine"
 }
 
-struct Canvas { size: i32 = 14, r: Renderer, font: Font, big: Option<Font> = .None, engine: Engine, t: Theme, wallpaper: Option<Texture> = .None }
+struct Canvas { size: i32 = 14, r: Renderer, font: Font, big: Option<Font> = .None, heading: Option<Font> = .None, small: Option<Font> = .None, engine: Engine, t: Theme, wallpaper: Option<Texture> = .None }
 
 fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } {
     Host.fill(c.r, x, y, w, h, 0xFF000000 | rgb)
@@ -185,6 +189,7 @@ extern service Outputs {
 
 extern service Wayland {
     fn scale(factor: i32) = "vp_scale"
+    fn appearance(dark: bool) = "vp_appearance"
     fn start(r: Renderer, greeter: bool) -> Option<std.ffi.CStr> = "vp_start"
     fn stop() = "vp_stop"
     fn fd() -> i32 = "vp_fd"
@@ -195,6 +200,7 @@ extern service Wayland {
     fn activation() -> u64 = "vp_activation"
     fn fullscreen(id: u64) -> bool = "vp_fullscreen"
     fn close(id: u64) = "vp_close"
+    fn title(id: u64) -> std.ffi.CStr = "vp_title"
     fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, active: bool) = "vp_draw"
     fn draw_popups() = "vp_draw_popups"
     fn popup_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_popup_pointer"

@@ -12,6 +12,22 @@ struct Look {
     sheets: Vec<(i32, i32, Texture)> = []
 }
 
+fn Canvas.close_styles(mut c: Canvas) needs { Host } {
+    if c.heading is .Some(f) { Host.close_font(f) }
+    if c.small is .Some(f) { Host.close_font(f) }
+    c.heading = .None
+    c.small = .None
+}
+
+fn Canvas.styles(mut c: Canvas, family: str) needs { Host } {
+    c.close_styles()
+    c.heading = Host.heading("$family\0", c.px(17).to_f32())
+    c.small = Host.font("$family\0", c.px(12).to_f32(), true)
+}
+
+fn Canvas.title(c: Canvas) -> Canvas { Canvas { font: c.heading ?? c.font, ..c } }
+fn Canvas.caption(c: Canvas) -> Canvas { Canvas { font: c.small ?? c.font, ..c } }
+
 fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
@@ -19,6 +35,7 @@ fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
         Host.close_font(s.canvas.font)
         s.canvas.font = font
         s.canvas.size = cfg.font_size
+        s.canvas.styles(cfg.font)
         if s.canvas.big is .Some(old) {
             Host.close_font(old)
             s.canvas.big = Host.font("${cfg.font}\0", pixels(cfg.font_size, BIG).to_f32(), false)

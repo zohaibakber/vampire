@@ -87,7 +87,7 @@ start() {
     DISPLAY=$nested "$tmp/probe" >"$tmp/$1.log" 2>&1 &
     app=$!
     pids+=("$app")
-    await "$1 tile" has "$1" 'tile 12 54 1016 560'
+    await "$1 tile" has "$1" 'tile 12 54 1016 594'
 }
 start one
 xp=$(pgrep -P "$server" -x Xwayland)
@@ -145,11 +145,11 @@ start four
 [[ $(pgrep -P "$server" -x Xwayland) != "$xp" ]]
 DISPLAY=$nested "$tmp/probe" >"$tmp/five.log" 2>&1 &
 pids+=("$!")
-await 'left tile' has four 'tile 12 54 502 560'
-await 'right tile' has five 'tile 526 54 502 560'
+await 'left tile' has four 'tile 12 54 502 594'
+await 'right tile' has five 'tile 526 54 502 594'
 await 'focus on the new window' has five focus
 "$tmp/xtest" key b
 await fullscreen has five 'tile 0 0 1040 660'
 "$tmp/xtest" key b
-await 'restore tile' seen five 'tile 526 54 502 560' 3
+await 'restore tile' seen five 'tile 526 54 502 594' 3
 echo 'Xwayland OK'

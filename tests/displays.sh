@@ -201,7 +201,7 @@ await 'no client focused' last b kbd 'kbd out'
 plug "$laptop" "$monitor" "$third"
 await 'a window for the new display' xwininfo -name DP-1
 await 'the new display covered' is_pixel 3840 360 "$covered"
-! uncovered 3416 10 || { echo 'FAIL: the new display shows its bar while locked' >&2; exit 1; }
+! uncovered 3306 18 || { echo 'FAIL: the new display shows its bar while locked' >&2; exit 1; }
 for at in '640 400' '2240 540' '3840 360' '640 790' '2240 1070'; do
     read -r x y <<<"$at"
     is_pixel "$x" "$y" "$covered" || { echo "FAIL: something shows through the lock at $at" >&2; exit 1; }
@@ -209,7 +209,7 @@ done
 ! has b 'enter DP-1' || { echo 'FAIL: a window moved while locked' >&2; exit 1; }
 "$tmp/xtest" key Return
 await 'the desktop back' is_pixel 640 400 "$red"
-await 'the new display showing a workspace' uncovered 3416 10
+await 'the new display showing a workspace' uncovered 3306 18
 echo 'PASS: every display is covered while locked, one plugged in then too.'
 
 plug ''

@@ -69,7 +69,38 @@ static void sweep(void) {
 
 void scene_font_closing(TTF_Font *font) { drop_words(font, UINT64_MAX); }
 
+typedef struct Symbol {
+    struct Symbol *next;
+    SDL_Renderer *renderer;
+    uint64_t key;
+    int side;
+    size_t len;
+    SDL_Texture *texture;
+    uint8_t path[];
+} Symbol;
+static Symbol *symbols;
+
+typedef struct RoundMask {
+    struct RoundMask *next;
+    SDL_Renderer *renderer;
+    int radius;
+    SDL_Texture *texture;
+} RoundMask;
+static RoundMask *round_masks;
+
 void scene_destroy_engine(TTF_TextEngine *engine) {
+    while (symbols) {
+        Symbol *s = symbols;
+        symbols = s->next;
+        SDL_DestroyTexture(s->texture);
+        free(s);
+    }
+    while (round_masks) {
+        RoundMask *m = round_masks;
+        round_masks = m->next;
+        SDL_DestroyTexture(m->texture);
+        free(m);
+    }
     drop_words(NULL, UINT64_MAX);
     TTF_DestroyRendererTextEngine(engine);
 }
@@ -94,7 +125,9 @@ static Word *word(TTF_TextEngine *engine, TTF_Font *font, const char *text, size
 }
 
 typedef struct {
-    enum { FILL, TEXT, IMAGE } kind;
+    enum { FILL, TEXT, IMAGE, ROUND, SYMBOL } kind;
+    SDL_Rect shape;
+    int radius;
     uint64_t key, version;
     SDL_Rect box;
     SDL_Rect solid;
@@ -136,14 +169,103 @@ static Op *add(int kind, SDL_Rect box) {
     return op;
 }
 
+static uint32_t opacity = 255;
+
+void scene_opacity(uint32_t alpha) { opacity = SDL_min(alpha, 255); }
+
+static uint32_t faded(uint32_t color) {
+    return (color & 0xffffff) | ((((color >> 24) * opacity + 127) / 255) << 24);
+}
+
+static SDL_Texture *round_mask(SDL_Renderer *r, int radius) {
+    if (radius < 1 || radius > 128) return NULL;
+    for (RoundMask *m = round_masks; m; m = m->next)
+        if (m->renderer == r && m->radius == radius) return m->texture;
+    int dim = radius * 2;
+    SDL_Surface *mask = SDL_CreateSurface(dim, dim, SDL_PIXELFORMAT_ARGB8888);
+    if (!mask) return NULL;
+    for (int y = 0; y < dim; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)mask->pixels + y * mask->pitch);
+        float dy = (y + 0.5f) - radius;
+        for (int x = 0; x < dim; x++) {
+            float dx = (x + 0.5f) - radius;
+            float cov = SDL_clamp(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0.f, 1.f);
+            uint32_t a = (uint32_t)(255.f * cov + 0.5f);
+            row[x] = (a << 24) | 0xffffff;
+        }
+    }
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(r, mask);
+    SDL_DestroySurface(mask);
+    if (!texture) return NULL;
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    RoundMask *m = malloc(sizeof *m);
+    if (!m) { SDL_DestroyTexture(texture); return NULL; }
+    *m = (RoundMask){round_masks, r, radius, texture};
+    round_masks = m;
+    return texture;
+}
+
+static void draw_round(SDL_Renderer *r, SDL_Rect b, int radius, uint32_t color) {
+    uint8_t alpha = color >> 24;
+    if (!alpha) return;
+    SDL_SetRenderDrawBlendMode(r, alpha == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r, color >> 16, color >> 8, color, alpha);
+    int mid_h = b.h - 2 * radius, mid_w = b.w - 2 * radius;
+    SDL_Texture *mask = round_mask(r, radius);
+    if (mask) {
+        if (mid_h > 0) SDL_RenderFillRect(r, &(SDL_FRect){b.x, b.y + radius, b.w, mid_h});
+        if (mid_w > 0) {
+            SDL_FRect bands[2] = {{b.x + radius, b.y, mid_w, radius},
+                                  {b.x + radius, b.y + b.h - radius, mid_w, radius}};
+            SDL_RenderFillRects(r, bands, 2);
+        }
+        SDL_SetTextureColorMod(mask, color >> 16, color >> 8, color);
+        SDL_SetTextureAlphaMod(mask, alpha);
+        float rad = (float)radius;
+        SDL_RenderTexture(r, mask, &(SDL_FRect){0, 0, rad, rad}, &(SDL_FRect){b.x, b.y, rad, rad});
+        SDL_RenderTexture(r, mask, &(SDL_FRect){rad, 0, rad, rad}, &(SDL_FRect){b.x + b.w - rad, b.y, rad, rad});
+        SDL_RenderTexture(r, mask, &(SDL_FRect){0, rad, rad, rad}, &(SDL_FRect){b.x, b.y + b.h - rad, rad, rad});
+        SDL_RenderTexture(r, mask, &(SDL_FRect){rad, rad, rad, rad}, &(SDL_FRect){b.x + b.w - rad, b.y + b.h - rad, rad, rad});
+        return;
+    }
+    if (mid_h > 0) SDL_RenderFillRect(r, &(SDL_FRect){b.x, b.y + radius, b.w, mid_h});
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    for (int i = 0; i < radius; i++) {
+        float dy = radius - i - 0.5f;
+        float pad = radius - sqrtf(radius * radius - dy * dy);
+        int n = (int)ceilf(pad);
+        SDL_FRect rows[2] = {{b.x + n, b.y + i, b.w - 2 * n, 1},
+                             {b.x + n, b.y + b.h - 1 - i, b.w - 2 * n, 1}};
+        SDL_SetRenderDrawColor(r, color >> 16, color >> 8, color, alpha);
+        if (b.w > 2 * n) SDL_RenderFillRects(r, rows, 2);
+        if (n == 0) continue;
+        SDL_SetRenderDrawColor(r, color >> 16, color >> 8, color, (uint8_t)(alpha * (n - pad) + 0.5f));
+        int lx = b.x + n - 1, rx = b.x + b.w - n;
+        if (lx < rx) {
+            SDL_FPoint ends[4] = {{lx, rows[0].y}, {rx, rows[0].y}, {lx, rows[1].y}, {rx, rows[1].y}};
+            SDL_RenderPoints(r, ends, 4);
+        } else {
+            SDL_FPoint ends[2] = {{lx, rows[0].y}, {lx, rows[1].y}};
+            SDL_RenderPoints(r, ends, 2);
+        }
+    }
+}
+
 static void draw(const Op *op) {
     SDL_Renderer *r = scene.renderer;
     if (op->kind == FILL) {
         SDL_SetRenderDrawBlendMode(r, op->color >> 24 == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(r, op->color >> 16, op->color >> 8, op->color, op->color >> 24);
         SDL_RenderFillRect(r, &(SDL_FRect){op->box.x, op->box.y, op->box.w, op->box.h});
+    } else if (op->kind == ROUND) {
+        draw_round(r, op->shape, op->radius, op->color);
+    } else if (op->kind == SYMBOL) {
+        SDL_Texture *t = op->image.texture;
+        SDL_SetTextureColorMod(t, op->color >> 16, op->color >> 8, op->color);
+        SDL_SetTextureAlphaMod(t, op->color >> 24);
+        SDL_RenderTexture(r, t, NULL, &op->image.to);
     } else if (op->kind == TEXT) {
-        TTF_SetTextColor(op->word->text, op->color >> 16, op->color >> 8, op->color, 255);
+        TTF_SetTextColor(op->word->text, op->color >> 16, op->color >> 8, op->color, op->color >> 24);
         TTF_DrawRendererText(op->word->text, op->x, op->y);
     } else SDL_RenderTexture(r, op->image.texture, &op->image.from, &op->image.to);
 }
@@ -155,11 +277,96 @@ void scene_fill(SDL_Renderer *renderer, int x, int y, int w, int h, uint32_t arg
         draw(&(Op){.kind = FILL, .color = argb, .box = {x, y, w, h}});
         return;
     }
+    argb = faded(argb);
+    if (!(argb >> 24)) return;
     Op *op = add(FILL, (SDL_Rect){x, y, w, h});
     if (!op) return;
     op->color = argb;
     if (argb >> 24 == 255) op->solid = op->box;
     op->key = mix(mix(FILL + 1, &op->box, sizeof op->box), &argb, sizeof argb);
+}
+
+void scene_round(SDL_Renderer *r, int x, int y, int w, int h, int radius, uint32_t argb) {
+    if (w <= 0 || h <= 0) return;
+    radius = SDL_min(radius, SDL_min(w, h) / 2);
+    if (radius <= 0) { scene_fill(r, x, y, w, h, argb); return; }
+    SDL_Rect box = {x, y, w, h};
+    if (!scene.recording) { draw_round(r, box, radius, argb); return; }
+    uint32_t color = faded(argb);
+    if (!(color >> 24)) return;
+    Op *op = add(ROUND, box);
+    if (!op) return;
+    op->shape = box;
+    op->radius = radius;
+    op->color = color;
+    op->key = mix(mix(mix(ROUND + 1, &box, sizeof box), &radius, sizeof radius), &op->color, sizeof op->color);
+}
+
+// Shell paths use a 24-unit grid. A 255 between point pairs starts a new stroke.
+// Cache the antialiased mask independently of tint and position.
+static SDL_Texture *stroke(SDL_Renderer *r, int side, const uint8_t *path, size_t len, uint64_t key) {
+    for (Symbol *s = symbols; s; s = s->next)
+        if (s->renderer == r && s->key == key && s->side == side && s->len == len && !memcmp(s->path, path, len))
+            return s->texture;
+    SDL_Surface *mask = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_ARGB8888);
+    if (!mask) return NULL;
+    float scale = side / 24.f;
+    for (int y = 0; y < side; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)mask->pixels + y * mask->pitch);
+        for (int x = 0; x < side; x++) {
+            float best = 1e6f, ax = 0, ay = 0;
+            bool pen = false;
+            for (size_t k = 0; k + 1 < len;) {
+                if (path[k] == 255) { pen = false; k++; continue; }
+                float bx = scale * path[k++], by = scale * path[k++];
+                if (pen) {
+                    float dx = bx - ax, dy = by - ay, px = x + 0.5f - ax, py = y + 0.5f - ay;
+                    float t = SDL_clamp((px * dx + py * dy) / SDL_max(0.01f, dx * dx + dy * dy), 0.f, 1.f);
+                    px -= dx * t;
+                    py -= dy * t;
+                    best = SDL_min(best, px * px + py * py);
+                }
+                ax = bx;
+                ay = by;
+                pen = true;
+            }
+            uint32_t a = (uint32_t)(255.f * SDL_clamp(0.5f + SDL_max(0.6f, scale) - sqrtf(best), 0.f, 1.f) + 0.5f);
+            row[x] = (a << 24) | 0xffffff;
+        }
+    }
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(r, mask);
+    SDL_DestroySurface(mask);
+    if (!texture) return NULL;
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    Symbol *s = malloc(sizeof *s + len);
+    if (!s) { SDL_DestroyTexture(texture); return NULL; }
+    s->next = symbols;
+    s->renderer = r;
+    s->key = key;
+    s->side = side;
+    s->len = len;
+    s->texture = texture;
+    memcpy(s->path, path, len);
+    symbols = s;
+    return texture;
+}
+
+void scene_symbol(SDL_Renderer *r, int x, int y, int side, const uint8_t *path, size_t len, uint32_t rgb) {
+    if (side < 1 || side > 128 || !path || len < 2) return;
+    uint32_t color = scene.recording ? faded(rgb | 0xff000000) : (rgb | 0xff000000);
+    if (!(color >> 24)) return;
+    uint64_t key = mix(mix(0xcbf29ce484222325ull, &side, sizeof side), path, len);
+    SDL_Texture *texture = stroke(r, side, path, len, key);
+    if (!texture) return;
+    SDL_Rect box = {x, y, side, side};
+    Op local = {.kind = SYMBOL};
+    Op *op = scene.recording ? add(SYMBOL, box) : &local;
+    if (!op) return;
+    op->image.texture = texture;
+    SDL_RectToFRect(&box, &op->image.to);
+    op->color = color;
+    op->key = mix(mix(key, &box, sizeof box), &op->color, sizeof op->color);
+    if (!scene.recording) { scene.renderer = r; draw(op); }
 }
 
 void scene_text(TTF_TextEngine *engine, TTF_Font *font, const char *text, size_t len, int x, int y, uint32_t rgb) {
@@ -171,6 +378,8 @@ void scene_text(TTF_TextEngine *engine, TTF_Font *font, const char *text, size_t
         sweep();
         return;
     }
+    rgb = faded(rgb | 0xff000000);
+    if (!(rgb >> 24)) return;
     int over = w->h / 2;
     Op *op = add(TEXT, (SDL_Rect){x - over, y - over, w->w + 2 * over, w->h + 2 * over});
     if (!op) return;
@@ -221,6 +430,7 @@ void scene_begin(SDL_Renderer *renderer, int slot, int w, int h) {
     scene.all = (SDL_Rect){0, 0, w, h};
     scene.now.count = 0;
     scene.drawn.count = 0;
+    opacity = 255;
 }
 
 void scene_forget(int slot) {
@@ -338,12 +548,14 @@ void scene_skip(void) {
     scene.recording = false;
     scene.drawn.count = 0;
     scene.lost[scene.slot] = true;
+    opacity = 255;
     sweep();
 }
 
 const Area *scene_end(void) {
     if (!scene.recording) return &scene.drawn;
     scene.recording = false;
+    opacity = 255;
     List *before = &scene.before[scene.slot];
     if (scene.lost[scene.slot]) scene.drawn = (Area){1, {scene.all}};
     else scene.drawn = difference(before, &scene.now);

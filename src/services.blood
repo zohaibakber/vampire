@@ -21,18 +21,27 @@ struct Services {
     notices: Notices = Notices {}
 }
 
-fn Services.start(mut v: Services) needs { Host, Wayland, Bus, Sound, Notify, std.sys.Fs } {
+fn Services.start(mut v: Services) needs { Host, Wayland, Bus, Sound, Notify, Portal, std.sys.Fs } {
     v.live = true
     v.net.start()
     v.blue.start()
     v.status.start(Host.ticks())
     v.notices.start(Wayland.event_loop())
+    let _ = Portal.start(Wayland.event_loop())
 }
 
-fn Services.stop(mut v: Services) needs { Sound, Notify } {
+fn Services.stop(mut v: Services) needs { Sound, Notify, Portal } {
     if !v.live { return }
     v.status.stop()
     v.notices.stop()
+    Portal.stop()
+}
+
+fn Services.appearance(v: Services, cfg: Config) needs { Wayland, Portal } {
+    if !v.live { return }
+    let dark = cfg.prefer_dark()
+    Portal.publish(dark, cfg.theme.accent, cfg.reduce_motion)
+    Wayland.appearance(dark)
 }
 
 fn Services.event(mut v: Services, mut d: Desktop, id: u32, ok: bool, text: str) -> bool needs { Bus, std.sys.Fs } {
@@ -95,6 +104,7 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
         .Notices => rows = v.notices.rows(),
         _ => return changed,
     }
+    if asked != d.prompt || rows != d.rows { d.cancel_press() }
     if asked != d.prompt {
         d.prompt = asked
         std.text.zeroize(mut d.entry)

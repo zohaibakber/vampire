@@ -108,7 +108,7 @@ start_ptr_drag() {
 start_client src
 start_client dst
 for n in src dst; do
-    await "$n tiled" has "$n" 'ready 502 560'
+    await "$n tiled" has "$n" 'ready 502 594'
 done
 
 await 'seat caps without touch' has src 'caps 3'
@@ -285,7 +285,7 @@ await 'target death cancelled source' seen src 'src_cancelled' 6
 kill -0 "$server"
 
 start_client dst2
-await 'dst2 tiled' has dst2 'ready 502 560'
+await 'dst2 tiled' has dst2 'ready 502 594'
 send_cmd dst2 'target_mode accept 3 1 text/plain'
 send_cmd src 'arm_drag 3 text/plain kill-src 1 -16 -16 normal'
 start_ptr_drag src 100 200
@@ -298,7 +298,7 @@ await 'source death sent leave to target' has dst2 'dnd_leave'
 kill -0 "$server"
 
 start_client src2
-await 'src2 tiled' has src2 'ready 502 560'
+await 'src2 tiled' has src2 'ready 502 594'
 send_cmd src2 'arm_drag 3 text/plain destroy-orig 0 0 0 normal'
 start_ptr_drag src2 620 220
 "$tmp/probe" move 100 220
@@ -357,7 +357,7 @@ await 'after_finish error' has p7 'proto_error wl_data_offer 3'
 echo 'PASS: protocol misuse posts spec error codes.'
 
 start_client t2
-await 't2 tiled' has t2 'ready 502 560'
+await 't2 tiled' has t2 'ready 502 594'
 touch_cmd attach
 await 'dst2 sees touch cap' has dst2 'caps 7'
 await 't2 sees touch cap' has t2 'caps 7'
@@ -395,12 +395,13 @@ touch_cmd 'up 40 0.70 0.35'
 await 'touch drag received intact' has t2 'dnd_received text/plain touch-drag-ok'
 await 'touch drag finished' has dst2 'src_finished'
 
-touch_cmd 'down 50 0.05 0.03'
-touch_cmd 'up 50 0.05 0.03'
-await 'touch on Apps button stole focus' has dst2 'kbd leave'
+leaves=$(count dst2 'kbd leave') enters=$(count dst2 'kbd enter')
+touch_cmd 'down 50 0.021 0.027'
+touch_cmd 'up 50 0.021 0.027'
+await 'touch on Apps button stole focus' seen dst2 'kbd leave' $((leaves + 1))
 touch_cmd 'down 51 0.01 0.15'
 touch_cmd 'up 51 0.01 0.15'
-await 'touch outside dismissed overlay' seen dst2 'kbd enter' 2
+await 'touch outside dismissed overlay' seen dst2 'kbd enter' $((enters + 1))
 
 touch_cmd 'down 52 0.971 0.105'
 touch_cmd 'up 52 0.971 0.105'
@@ -411,10 +412,12 @@ await 'close focused tile' has t2 'closed'
 WAYLAND_DISPLAY=$socket SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings=$!
 pids+=("$settings")
-await 'Settings on its first page' is_pixel 535 122 '#FF617B'
+await 'Settings on its first page' is_pixel 538 125 '#572733'
+! is_pixel 538 159 '#572733' || { echo 'FAIL: two pages marked' >&2; exit 1; }
 touch_cmd 'down 60 0.563 0.236'
 touch_cmd 'up 60 0.563 0.236'
-await 'a tap turning the page' is_pixel 535 156 '#FF617B'
+await 'a tap turning the page' is_pixel 538 159 '#572733'
+! is_pixel 538 125 '#572733' || { echo 'FAIL: the old page stayed marked' >&2; exit 1; }
 kill "$settings"
 
 touch_cmd detach

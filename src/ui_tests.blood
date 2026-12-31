@@ -80,10 +80,36 @@ test "a menu takes the click that would have hit the button under it" {
         u.end()
         u.push(50, 60)
         assert !u.button(1, Rect { x: 0, y: 0, w: 640, h: 480 }, "Under", false)
+        assert u.chosen(7) is .None && u.menu is .Some(_)
+        u.end()
+        u.release(50, 60)
+        assert !u.button(1, Rect { x: 0, y: 0, w: 640, h: 480 }, "Under", false)
         assert u.chosen(7) == .Some(1)
         assert u.chosen(8) is .None
         u.end()
         assert u.menu is .None && u.chosen(7) is .None
+        u.close()
+    }
+}
+
+test "a menu cancels when released on another row or outside without picking" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        assert u.next()
+        u.show_menu(7, SPOT, ["One", "Two", "Three"], 0)
+        u.end()
+        u.push(50, 60)
+        u.end()
+        u.release(50, 92)
+        assert u.chosen(7) is .None && u.menu is .Some(_)
+        u.end()
+        u.push(50, 92)
+        u.end()
+        u.release(300, 300)
+        assert u.chosen(7) is .None && u.menu is .Some(_)
+        u.end()
+        u.push(300, 300)
+        assert u.chosen(7) is .None && u.menu is .None
         u.close()
     }
 }
@@ -138,7 +164,83 @@ test "what lies behind a dialog cannot be pressed" {
         u.blocked = true
         assert !u.button(1, SPOT, "Behind", false)
         let _ = u.dialog(300, 200, "Sure?")
+        assert !u.button(2, SPOT, "In front", false)
+        u.end()
+        u.release(50, 20)
         assert u.button(2, SPOT, "In front", false)
+        u.close()
+    }
+}
+
+test "a button activates only on release inside itself" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        let other = Rect { y: 60, ..SPOT }
+        u.push(50, 20)
+        assert !u.button(1, SPOT, "Save", true)
+        assert !u.button(2, other, "Other", false)
+        u.end()
+        u.release(50, 20)
+        assert u.button(1, SPOT, "Save", true)
+        assert !u.button(2, other, "Other", false)
+        u.end()
+        u.press(KEY_RETURN, 0)
+        assert u.button(1, SPOT, "Save", true)
+        u.close()
+    }
+}
+
+test "a button cancels when released outside or on blur" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        let other = Rect { y: 60, ..SPOT }
+        u.push(50, 20)
+        assert !u.button(1, SPOT, "One", false)
+        assert !u.button(2, other, "Two", false)
+        u.end()
+        u.release(50, 75)
+        assert !u.button(1, SPOT, "One", false)
+        assert !u.button(2, other, "Two", false)
+        u.end()
+        u.push(50, 20)
+        assert !u.button(1, SPOT, "One", false)
+        u.end()
+        u.feed(BLURRED, Event {})
+        let _ = u.button(1, SPOT, "One", false)
+        u.end()
+        u.release(50, 20)
+        assert !u.button(1, SPOT, "One", false)
+        u.close()
+    }
+}
+
+test "files keeps focus on an armed button until release, then returns focus to the list" {
+    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
+        let u = offscreen()?
+        u.focus = LIST
+        // Pressing a button keeps focus on it while armed.
+        u.push(50, 20)
+        assert !u.button(8, SPOT, "Name", false)
+        assert !files_resets_focus(u, false)
+        assert u.focus == 8
+        u.end()
+        // Releasing activates the button and then resets focus back to LIST.
+        u.release(50, 20)
+        assert u.button(8, SPOT, "Name", false)
+        assert files_resets_focus(u, false)
+        u.focus = LIST
+        u.end()
+        // Pressing non-button space resets focus immediately; blocked/typing/Tab preserve focus.
+        u.focus = 8
+        u.push(400, 400)
+        let _ = u.button(8, SPOT, "Name", false)
+        assert u.armed == 0 && files_resets_focus(u, false)
+        assert !files_resets_focus(u, true)
+        u.blocked = true
+        assert !files_resets_focus(u, false)
+        u.blocked = false
+        u.press(KEY_TAB, 0)
+        assert !files_resets_focus(u, false)
         u.close()
     }
 }

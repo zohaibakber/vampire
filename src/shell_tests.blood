@@ -1,0 +1,167 @@
+namespace vampire
+
+priv fn busy_desk() -> Desktop {
+    let d = Desktop { screens: [Screen { w: 1040, h: 660 }], gauges: Gauges { network: "Wi-Fi", sound: "50%", volume: 50, bluetooth: "BT" } }
+    d.bar.widths = [52, 64, 36, 20, 44]
+    d.screens[0].items = d.bar_items(1040)
+    d
+}
+
+test "status popovers hang under their bar item and stay on screen" {
+    let d = busy_desk()
+    let area = d.work()
+    for overlay in [Overlay.Network, Overlay.Sound, Overlay.Bluetooth, Overlay.Notices] {
+        d.show(overlay)
+        let .Some(item) = d.anchor() else { assert false; return }
+        let p = panel(d, area)
+        assert p.y == 42 && p.x >= area.x && p.x + p.w <= area.x + area.w
+        assert p.x + p.w == item.x + item.w
+    }
+    d.screens[0].items = [BarItem { at: Rect { x: 60, y: 3, w: 30, h: 30 }, text: "Wi-Fi", panel: .Network }]
+    d.show(.Network)
+    assert panel(d, area).x == area.x
+}
+
+test "popovers without a bar item or a bar fall back to the right edge" {
+    let d = busy_desk()
+    d.screens[0].items = []
+    d.show(.Sound)
+    let area = d.work()
+    assert panel(d, area).x + panel(d, area).w == area.x + area.w
+    d = busy_desk()
+    d.configure(Config { bar: false })
+    d.show(.Sound)
+    let hidden = d.work()
+    assert d.anchor() is .None
+    assert panel(d, hidden).y == hidden.y && panel(d, hidden).x + panel(d, hidden).w == hidden.x + hidden.w
+    assert d.shell_hit(1020, 10) == overlay_click(d, hidden, 1020, 10, 272)
+}
+
+test "a popover grows with its rows and the launcher and power menu stay centred" {
+    let d = busy_desk()
+    let area = d.work()
+    d.show(.Notices)
+    let empty = panel(d, area)
+    assert d.visible_rows(empty) == 1
+    for i in 0..12u64 { d.rows.push(Row { title: "Note $i" }) }
+    let full = panel(d, area)
+    assert d.visible_rows(full) == 8 && full.y == empty.y && full.h == empty.h + 7 * 40
+    for overlay in [Overlay.Apps, Overlay.Power, Overlay.Ask { act: .Restart }] {
+        d.show(overlay)
+        let p = panel(d, area)
+        assert p.x - area.x == area.x + area.w - p.x - p.w
+    }
+}
+
+test "another status icon switches popovers in one click and the same icon dismisses" {
+    let d = busy_desk()
+    let area = d.work()
+    d.show(.Sound)
+    for item in d.screens[0].items {
+        if item.panel == .None { continue }
+        let next = if item.panel == .Sound { Overlay.None } else { item.panel }
+        assert overlay_click(d, area, item.at.x + 5, item.at.y + 5, 272) == .Show { overlay: next }
+    }
+    let network = d.screens[0].items[0].at
+    d.show(.Network)
+    d.show(.Sound)
+    d.prompt = .Some(Prompt { title: "Password", detail: "", entry: true, secret: true })
+    assert overlay_click(d, area, network.x + 5, network.y + 5, 272) == .Respond { accept: false }
+    for overlay in [Overlay.Apps, Overlay.Power] {
+        d.show(overlay)
+        assert overlay_click(d, area, network.x + 5, network.y + 5, 272) == .Show { overlay: .None }
+    }
+}
+
+test "a press only acts when released on the same control" {
+    let d = busy_desk()
+    let open = Action.Show { overlay: .Apps }
+    assert d.arm(open) == .Redraw && d.commit_press(.Show { overlay: .Power }) == .Redraw
+    assert d.arm(open) == .Redraw
+    d.cancel_press()
+    assert d.commit_press(open) == .Redraw
+    assert d.arm(open) == .Redraw && d.commit_press(open) == open
+}
+
+test "a second click or tap cannot confirm, cancel or close again straight away" {
+    let d = busy_desk()
+    d.show(.Ask { act: .Restart })
+    d.confirm_after = 1000
+    let p = panel(d, d.work())
+    for i in 0..2u64 {
+        let b = d.ask_button(p, i)
+        assert d.settling(b.x + 5, b.y + 5, 999) && !d.settling(b.x + 5, b.y + 5, 1000)
+    }
+    assert !d.accepts(.Confirm { act: .Restart }, 999) && d.accepts(.Confirm { act: .Restart }, 1000)
+    assert !d.accepts(.Confirm { act: .Shutdown }, 2000)
+
+    d.show(.None)
+    d.open(1)
+    d.open(2)
+    let .Some(zoom) = d.window_buttons(0) else { assert false; return }
+    let close = beside(zoom)
+    d.close_after = 1000
+    assert d.settling(close.x + 5, close.y + 5, 999) && !d.settling(close.x + 5, close.y + 5, 1000)
+    assert !d.settling(zoom.x + 5, zoom.y + 5, 999)
+}
+
+test "panels fade in and out from whatever is on screen" {
+    let d = busy_desk()
+    let closed = d.moment()
+    d.show(.Apps)
+    d.transition(closed, 1000)
+    assert d.fade.running && d.fade.alpha(1000) == 0 && d.fade.alpha(1000 + OPEN_MS) == 255
+    let midway = d.fade.alpha(1040)
+    assert midway > 0 && midway < 255
+
+    let open = d.moment()
+    d.choice = 9
+    let chosen = d.moment()
+    d.show(.None)
+    d.transition(chosen, 1040)
+    assert d.face() == .Apps && d.fade.choice == 9 && d.fade.alpha(1040) == midway
+    assert d.fade.alpha(1040 + CLOSE_MS) == 0
+    assert open.overlay == .Apps
+
+    let closing = d.moment()
+    let seen = d.fade.alpha(1070)
+    d.show(.Apps)
+    d.transition(closing, 1070)
+    assert d.face() == .Apps && d.fade.closing == .None && d.fade.alpha(1070) == seen
+
+    d.step_fade(1070 + OPEN_MS)
+    assert !d.fade.running && d.fade.level == 255
+}
+
+test "locking and reduced motion leave nothing fading behind" {
+    let d = busy_desk()
+    d.show(.Notices)
+    let shown = d.moment()
+    d.show(.None)
+    d.transition(shown, 10)
+    assert d.face() == .Notices
+    d.show(.Locked)
+    assert d.face() == .Locked && !d.fade.running
+
+    d.show(.None)
+    d.configure(Config { reduce_motion: true })
+    let closed = d.moment()
+    d.show(.Sound)
+    d.transition(closed, 20)
+    assert !d.fade.running && d.fade.level == 255
+    let open = d.moment()
+    d.show(.None)
+    d.transition(open, 30)
+    assert d.face() == .None
+}
+
+test "apps get a recognisable badge or their initials" {
+    let plain = App { name: "Gnu Image Editor", exec: "gimp", terminal: false }
+    assert app_icon(BUILTINS_COUNT, plain) is .None && monogram(plain.name) == "GI"
+    assert monogram("élan") == "É" && monogram("") == ""
+    assert app_icon(BUILTINS_COUNT, App { name: "Football", exec: "f", terminal: false }) is .None
+    assert app_icon(BUILTINS_COUNT, App { name: "Vim", exec: "vim", terminal: true }) is .Some(.Terminal)
+    for i in 0..BUILTINS_COUNT {
+        assert app_icon(i, command_apps()[i]) is .Some(icon) && icon != .Apps
+    }
+}

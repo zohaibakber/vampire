@@ -338,9 +338,8 @@ fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { H
     let i = f.shown[f.cursor]
     let body = Rect { x: panel.x + 12, y: panel.y + 44, w: panel.w - 24, h: panel.h - 84 }
     u.fill(over, t.background)
-    u.fill(inset(panel, -1), t.tint(92))
-    u.fill(panel, t.surface)
-    u.text(Rect { x: panel.x + 16, y: panel.y + 10, w: panel.w - 32, h: 24 }, t.text, f.entries[i].label)
+    u.s.canvas.floating(u.screen(panel))
+    u.title(Rect { x: panel.x + 16, y: panel.y + 10, w: panel.w - 32, h: 26 }, t.text, f.entries[i].label)
     let room = u.screen(body)
     let path = f.path_of(i)
     let want = Want {
@@ -353,6 +352,6 @@ fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { H
     }
     f.peek.looking = .Some(move want)
     f.peek.draw_body(mut u, body, path, f.entries[i].kind, f.entries[i].link)
-    u.text(Rect { x: panel.x + 16, y: panel.y + panel.h - 32, w: panel.w - 32, h: 24 }, t.muted, f.details(i))
+    u.caption(Rect { x: panel.x + 16, y: panel.y + panel.h - 32, w: panel.w - 32, h: 24 }, t.muted, f.details(i))
     true
 }

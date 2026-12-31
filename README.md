@@ -12,7 +12,11 @@ make check
 ./vampire
 ```
 
-In a window, power actions are simulated and the lock has no password. File operations and device controls are real. Press F2 for apps or Alt+I for settings.
+In a window, power actions are simulated and the lock has no password. File operations and device controls are real.
+
+The top bar keeps minimal icon controls for search, workspaces, the focused window (maximize, close and title), network, sound, notifications, Bluetooth and power. The built-in app launcher is the default. Press `Alt+Space` or `F2` (`Super+Space` standalone) for apps, `Alt+Tab` or `Alt+J` to cycle focus and `Alt+I` for settings. Set `[apps] launcher = "switchblade"` to use Switchblade instead, or `[panel] reduce_motion = true` to disable overlay transitions.
+
+Dark or light mode, the accent colour and reduced motion apply to other apps as they change. Vampire publishes them through `xdg-desktop-portal`, and dark or light mode also through XSETTINGS for X11 apps. Switch with Settings, `vampire.toml`, the launcher's "Toggle dark/light" or `vampire ctl appearance dark|light|toggle`. Each app decides what it follows.
 
 Edit `~/.config/vampire/vampire.toml` and validate with `./vampire check`. See [defaults](packaging/vampire.toml).
 

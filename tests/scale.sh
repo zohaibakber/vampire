@@ -92,9 +92,9 @@ def check(x,y,expected):
     if got != expected: sys.exit(f"{x},{y}: {got:06x} != {expected:06x}")
 def px(x): return (x*s+60)//120
 for x in range(1016):
-    for y in (0,559):
+    for y in (0,593):
         check(x+12,y+54,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
-for y in range(560):
+for y in range(594):
     for x in (0,1015):
         check(x+12,y+54,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
 for x,y,w,h,color in [(40,32,32,16,0x00ff00),(120,80,40,24,0xff0000)]:
@@ -138,7 +138,7 @@ for pair in '1 120' '1.25 150' '2 240' '1.5 180'; do
     read -r factor scale <<<"$pair"
     if ((scale != 120)); then settings "$factor"; fi
     n=$(((scale+119)/120))
-    await has app "tile $scale $n $n $(logical 1016) $(logical 560)"
+    await has app "tile $scale $n $n $(logical 1016) $(logical 594)"
     await has app "output $(logical 1040) $(logical 660)"
     await has app "panel $(logical 1040) 12"
     await pixels "$scale"
@@ -161,7 +161,7 @@ wait "$app" || true
 "$tmp/probe" legacy >"$tmp/legacy.log" 2>&1 &
 legacy=$!
 pids+=("$legacy")
-await has legacy "tile 0 0 2 $(logical 1016) $(logical 560)"
+await has legacy "tile 0 0 2 $(logical 1016) $(logical 594)"
 await pixels 180 legacy
 kill "$legacy"
 wait "$legacy" || true
@@ -172,7 +172,7 @@ exec {client}<>"$tmp/client"
 "$tmp/dnd" client scaled <"$tmp/client" >"$tmp/drag.log" 2>&1 &
 drag=$!
 pids+=("$drag")
-await has drag 'ready 677 373'
+await has drag 'ready 677 396'
 echo attach >&"$touch"
 await has drag 'caps 7'
 echo 'down 1 0.15 0.35' >&"$touch"
@@ -202,7 +202,7 @@ w.set_child(Gtk.Label(label="Scaled"))
 loop = GLib.MainLoop()
 def painted(clock):
     surface = w.get_surface()
-    if surface and surface.get_width() == 677 and surface.get_height() == 373:
+    if surface and surface.get_width() == 677 and surface.get_height() == 396:
         assert surface.get_scale() == 1.5
         loop.quit()
 w.present()
@@ -212,17 +212,18 @@ print("PASS: GTK4 at 150%")
 PY
 fi
 
-accent() { color "$1" "$2" FF617B; }
+selected() { color "$1" "$2" 572733; }
 SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings_pid=$!
 pids+=("$settings_pid")
-await accent 25 142
+await selected 30 150
 settings 2
-await accent 29 171
-if accent 29 162; then exit 1; fi
+await selected 36 195
+if selected 36 162 || selected 36 226; then exit 1; fi
 "$tmp/dnd" down 132 226
 "$tmp/dnd" up
-await accent 29 226
+await selected 36 226
+if selected 36 195; then exit 1; fi
 kill "$settings_pid"
 wait "$settings_pid" || true
 echo 'PASS: Settings repainted at native density.'

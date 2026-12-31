@@ -47,12 +47,13 @@ struct Loop {
 }
 
 fn Loop.run(mut l: Loop) -> u8
-    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
     if l.serve { Wayland.touch_present(Host.has_touch()) }
     if l.serve && !l.d.greeter { l.services.start() }
+    l.services.appearance(l.d.cfg)
     defer l.services.stop()
     l.plug()
     l.move_to(l.d.width() / 2, l.d.height() / 2)
@@ -116,6 +117,7 @@ fn Loop.run(mut l: Loop) -> u8
 }
 
 priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
+    l.d.cancel_press()
     Outputs.scan()
     l.light()
 }
@@ -288,7 +290,7 @@ priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
 }
 
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, Bus, Ctl, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Ctl, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if Outputs.changed() { l.plug() }
     let minutes = Host.minutes()
@@ -321,6 +323,7 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     let framing = l.d.overlay == .Shoot
     if !framing { Shots.thaw() }
     l.d.screens[at].dirty = false
+    if l.d.fade.screen == at { l.d.step_fade(Host.ticks()) }
     if !(l.d.screens[at].usable() || l.d.overlay.secure() || l.d.greeter) { return true }
     l.look.fit(w, h)
     if !Outputs.begin(slot) { return true }
@@ -340,12 +343,13 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     if here && l.d.shoot is .Some(shot) { l.d.take_shot(r, shot) }
     if l.serve { Wayland.presented(slot) }
     if !Outputs.end(slot) { return false }
+    if l.d.fade.running && l.d.fade.screen == at { l.d.screens[at].dirty = true }
     if framing != (l.d.overlay == .Shoot) { l.d.redraw_focused() }
     true
 }
 
 priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
-    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs }
+    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs }
 {
     let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
     if ((kind > EXPOSED && kind < JOB_DONE) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
@@ -365,7 +369,10 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             | TOUCH_DOWN | TOUCH_UP | TOUCH_MOTION | TOUCH_CANCEL if dragging && !x_drag => {
             return l.drag_input(kind, event)
         },
-        KEY_DOWN => return key_down(mut l.d, event, typed, l.serve),
+        KEY_DOWN => {
+            l.d.cancel_press()
+            return key_down(mut l.d, event, typed, l.serve)
+        },
         KEY_UP if l.serve && event.code > 0 => {
             Wayland.key(event.code.to_u32(), false)
             if l.d.overlay.secure() { l.d.redraw_focused() }
@@ -373,6 +380,9 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
         BUTTON_DOWN | BUTTON_UP | MOTION => {
             let e = event
             l.locate(mut e)
+            if kind == BUTTON_DOWN && e.code == 272 && l.pointer.screen == l.d.on && l.d.settling(e.x, e.y, Host.ticks()) {
+                return .Ignore
+            }
             if kind == BUTTON_DOWN && l.d.overlay == .None && l.pointer.grab is .None && l.pointer.screen == l.d.on
                 && l.services.notices.click(l.d.work(), e.x, e.y, e.code.to_u32()) {
                 let _ = l.services.sync(mut l.d)
@@ -387,6 +397,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             let py = touch_coord(event.y, l.d.screens[at].h)
             match kind {
                 TOUCH_DOWN => {
+                    if at == l.d.on && l.d.settling(px, py, Host.ticks()) { return .Ignore }
                     if l.serve && l.d.overlay == .None && at == l.d.on && l.services.notices.click(l.d.work(), px, py, 272) {
                         if touch_valid(event.code) {
                             l.touch.slots[event.code.to_u64()] = TouchSlot { role: .Shell, screen: at, x: px, y: py }
@@ -398,13 +409,14 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
                 },
                 TOUCH_MOTION => return l.touch.motion(mut l.d, at, event.code, px, py, l.serve),
                 TOUCH_UP => return l.touch.up(mut l.d, event.code, px, py, l.serve),
-                _ => l.touch.cancel(l.serve),
+                _ => { l.d.cancel_press(); l.d.redraw_focused(); l.touch.cancel(l.serve) },
             }
         },
         TOUCH_CHANGED if l.serve => Wayland.touch_present(Host.has_touch()),
         BLURRED | FOCUSED if l.serve => {
             l.focused = kind == FOCUSED
             if !l.focused {
+                l.d.cancel_press()
                 l.mods = 0
                 if Wayland.dragging() { l.cancel_drag() }
                 l.touch.cancel(true)
@@ -415,6 +427,8 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             return .Redraw
         },
         LEFT if l.serve => {
+            l.d.cancel_press()
+            l.d.redraw_focused()
             l.pointer.x = -1
             l.pointer.y = -1
             l.pointer.route(l.d)
@@ -590,14 +604,17 @@ priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
 }
 
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
-    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if action is .Ignore { return true }
+    if !l.d.accepts(action, Host.ticks()) { return true }
+    let was = l.d.moment()
     if l.services.run(mut l.d, action) {
         if l.services.sync(mut l.d) || l.d.overlay == .None { l.d.redraw() }
         return true
     }
     if l.serve && !(action is .Redraw) {
+        l.d.cancel_press()
         if Wayland.dragging() { l.cancel_drag() }
         l.touch.cancel(true)
         l.pointer.release()
@@ -626,6 +643,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         .Keep { area } => l.d.keep(area),
         .Power { act } => {
             let shown = request(act, l.d.sleep)
+            if shown is .Ask { .. } { l.d.confirm_after = Host.ticks() + SETTLE_MS }
             if shown == .Asleep && l.d.standalone { power(l.d, .Sleep) } else { l.d.show(shown) }
         },
         .Confirm { act } => {
@@ -656,6 +674,10 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.reload()
             if l.d.notice.is_empty() { l.d.notice = "Settings reloaded." }
         },
+        .Appearance { mode } => {
+            let want_dark = match mode { .Dark => true, .Light => false, .Toggle => !l.d.cfg.prefer_dark() }
+            l.set_appearance(want_dark)
+        },
         .Calculate => l.d.summon(CALC),
         .Monitor => {
             l.d.summon(SYSTEM)
@@ -678,10 +700,14 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             let desk = l.d.active()
             l.d.desks[desk].focus = index
         },
-        .Close => l.close_focused(),
+        .Close => {
+            l.d.close_after = Host.ticks() + SETTLE_MS
+            l.close_focused()
+        },
         .Ignore | .Redraw | .Submit | .Shoot { .. } | .Choose { .. } | .Forget { .. } | .Respond { .. }
             | .Volume { .. } | .SetVolume { .. } | .Mute | .MicMute | .Brightness { .. } | .Media { .. } | .Quiet => {},
     }
+    l.d.transition(was, Host.ticks())
     true
 }
 
@@ -715,7 +741,29 @@ priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
     if l.serve && id < SYSTEM { Wayland.close(id) } else { l.d.close(id) }
 }
 
-priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
+    needs { Host, Outputs, Wayland, Ctl, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let path = user_config_path()
+    let (text, stamp, issue) = read_user_config(path)
+    if issue is .Some(_) {
+        l.d.notice = "Fix the syntax error in vampire.toml to switch appearance."
+        return
+    }
+    let edits = plan_appearance(l.d.cfg, want_dark)
+    match save_changes(path, text, stamp, edits) {
+        .Saved { .. } => {
+            l.reload()
+            if l.d.notice.is_empty() {
+                l.d.notice = if want_dark { "Switched to Dark mode." } else { "Switched to Light mode." }
+            }
+        },
+        .ParseFailed { .. } => l.d.notice = "Fix the syntax error in vampire.toml to switch appearance.",
+        .Refused { reason } => l.d.notice = reason,
+    }
+}
+
+priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let paths = config_paths()
     l.look.stamp = config_stamp(paths)
     let (loaded, failed) = load_config(paths, if l.d.standalone { SUPER } else { ALT })
@@ -735,6 +783,7 @@ priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, std.sys.Fs
             problems.push("a new keyboard layout, variant or options apply after you log in again")
         }
         l.d.configure(cfg.clone())
+        l.services.appearance(l.d.cfg)
         choose_launcher(mut l.d)
         l.light()
     }

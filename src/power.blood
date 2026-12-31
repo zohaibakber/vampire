@@ -33,6 +33,19 @@ fn Sleep.reason(s: Sleep) -> str {
     }
 }
 
+const SETTLE_MS: u64 = 450
+
+// A second click or tap from the gesture that changed what is under the pointer is dropped.
+fn Desktop.settling(d: Desktop, x: i32, y: i32, now: u64) -> bool {
+    if d.overlay is .Ask { .. } { return now < d.confirm_after }
+    d.overlay == .None && now < d.close_after && d.shell_hit(x, y) == .Close
+}
+
+fn Desktop.accepts(d: Desktop, action: Action, now: u64) -> bool {
+    if action is .Confirm { act } { return d.overlay == (.Ask { act }) && now >= d.confirm_after }
+    true
+}
+
 fn request(act: Act, sleep: Sleep) -> Overlay {
     match act {
         .Lock => .Locked,

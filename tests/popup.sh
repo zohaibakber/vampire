@@ -30,6 +30,8 @@ cc "${cflags[@]}" "$root/tests/input_probe.c" "$tmp/xdg-shell.c" -o "$tmp/xtest"
 
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp
+export HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME=$tmp/state XDG_CONFIG_DIRS=$tmp
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 
 await() {
     local what=$1
@@ -65,14 +67,14 @@ start_client() {
     WAYLAND_DISPLAY=$socket "$tmp/popup" >"$tmp/$1.log" 2>&1 &
     client=$!
     pids+=("$client")
-    await "$1 to render" has "$1" 'ready top 1016 560'
+    await "$1 to render" has "$1" 'ready top 1016 594'
 }
 
 start_client app
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
 await 'cropped window at the body origin' is_pixel 12 54 '#00A000'
-is_pixel 1027 613 '#00A000' || { echo 'FAIL: window geometry not cropped' >&2; exit 1; }
+is_pixel 1027 647 '#00A000' || { echo 'FAIL: window geometry not cropped' >&2; exit 1; }
 
 "$tmp/xtest" click 112 104
 await 'click on the window, geometry offset applied' has app 'button top 1 110 60'
@@ -119,7 +121,7 @@ await 'second submenu' seen app 'ready sub 120 60' 2
 await 'out-of-order popup destruction' has app 'destroyed'
 "$tmp/xtest" key a
 await 'window usable afterwards' has app 'key top 30 0'
-has app 'ready top 502 560' && { echo 'FAIL: a popup became a window' >&2; exit 1; }
+has app 'ready top 502 594' && { echo 'FAIL: a popup became a window' >&2; exit 1; }
 
 "$tmp/xtest" click 112 104
 await 'popup before the crash' seen app 'ready menu 200 100' 3

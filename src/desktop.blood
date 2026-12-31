@@ -50,6 +50,12 @@ fn Workspace.hit(ws: Workspace, area: Rect, x: i32, y: i32) -> Option<u64> {
 
 struct Desktop {
     bar: Bar = Bar {}
+    hover: Action = .Ignore
+    pressed: Action = .Ignore
+    pressed_window: u64 = 0
+    confirm_after: u64 = 0
+    close_after: u64 = 0
+    fade: Fade = Fade {}
     desks: Vec<Workspace> = [Workspace {}, Workspace {}, Workspace {}, Workspace {}]
     screens: Vec<Screen> = [Screen {}]
     on: u64 = 0
@@ -188,12 +194,15 @@ fn Desktop.summon(mut d: Desktop, id: u64) {
 }
 
 fn Desktop.filter(mut d: Desktop) {
+    d.cancel_press()
     d.hits = search(d.apps, d.query)
     d.choice = 0
 }
 
 fn Desktop.show(mut d: Desktop, overlay: Overlay) {
     if overlay.secure() || d.overlay.secure() { d.redraw() }
+    d.cancel_press()
+    d.fade = Fade {}
     d.overlay = overlay
     d.choice = 0
     d.prompt = .None

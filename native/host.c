@@ -191,7 +191,8 @@ int vp_wait(int timeout, Event *out) {
         dense = window && SDL_GetWindowPixelDensity(window) != 1.f;
         return was || dense ? EVENT_DISPLAYS : 0;
     }
-    case SDL_EVENT_WINDOW_RESIZED: return EVENT_DISPLAYS;
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_SYSTEM_THEME_CHANGED: return EVENT_DISPLAYS;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
         if (e.key.repeat && !repeats) return 0;

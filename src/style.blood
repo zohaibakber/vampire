@@ -1,0 +1,146 @@
+namespace vampire
+
+fn Canvas.round(c: Canvas, b: Rect, radius: i32, rgb: u32) needs { Host } {
+    Host.round_box(c.r, b.x, b.y, b.w, b.h, c.px(radius), 0xFF000000 | rgb)
+}
+
+fn Canvas.floating(c: Canvas, p: Rect) needs { Host } {
+    let radius = c.px(16)
+    let drop = c.px(4)
+    for i in 1..=8i32 {
+        let spread = c.px(i * 2)
+        let b = inset(p, -spread)
+        let alpha = ((9 - i) * (9 - i) / 5 + 2).to_u32()
+        Host.round_box(c.r, b.x, b.y + drop, b.w, b.h, radius + spread, alpha << 24)
+    }
+    let edge = inset(p, -1)
+    Host.round_box(c.r, edge.x, edge.y, edge.w, edge.h, radius + 1, 0x2E000000 | c.t.text)
+    Host.round_box(c.r, p.x, p.y, p.w, p.h, radius, 0xF2000000 | blend(c.t.surface, c.t.raised, 130))
+}
+
+fn Ui.round(u: Ui, b: Rect, radius: i32, rgb: u32) needs { Host } {
+    u.s.canvas.round(u.screen(b), radius, rgb)
+}
+
+@derive(Copy, Eq)
+enum Icon { Search, Network, Sound, Mute, Bluetooth, Bell, Power, Close, Zoom, Restore, Files, Settings, Terminal,
+    Camera, Calculator, Monitor, Lock, Moon, Exit, Restart, Check, Apps }
+
+// Each path is a sequence of (x, y) pairs on a 24x24 grid; 255 starts a new stroke.
+fn Canvas.icon(c: Canvas, b: Rect, size: i32, ink: u32, icon: Icon) needs { Host } {
+    let side = c.px(size)
+    let x = b.x + (b.w - side) / 2
+    let y = b.y + (b.h - side) / 2
+    let r = c.r
+    match icon {
+        .Search => Host.symbol(r, x, y, side, [
+            17,10, 16,14, 14,16, 10,17, 6,16, 3,13, 3,8, 5,5, 8,3, 12,3, 15,5, 17,8, 17,10,
+            255, 15,15, 21,21,
+        ], ink),
+        .Network => Host.symbol(r, x, y, side, [
+            2,8, 6,6, 10,5, 14,5, 18,6, 22,8,
+            255, 5,12, 9,10, 15,10, 19,12,
+            255, 8,16, 11,15, 13,15, 16,16,
+            255, 12,19, 12,20,
+        ], ink),
+        .Sound => Host.symbol(r, x, y, side, [
+            2,9, 6,9, 11,5, 11,19, 6,15, 2,15, 2,9,
+            255, 15,9, 16,12, 15,15,
+            255, 18,5, 20,8, 21,12, 20,16, 18,19,
+        ], ink),
+        .Mute => Host.symbol(r, x, y, side, [
+            2,9, 6,9, 11,5, 11,19, 6,15, 2,15, 2,9,
+            255, 16,9, 22,15,
+            255, 16,15, 22,9,
+        ], ink),
+        .Bluetooth => Host.symbol(r, x, y, side, [
+            5,6, 17,17, 11,22, 11,2, 17,7, 5,18,
+        ], ink),
+        .Bell => Host.symbol(r, x, y, side, [
+            3,17, 5,14, 6,8, 8,5, 12,4, 16,5, 18,8, 19,14, 21,17, 3,17,
+            255, 10,20, 12,21, 14,20,
+            255, 12,3, 12,4,
+        ], ink),
+        .Power => Host.symbol(r, x, y, side, [
+            12,2, 12,11,
+            255, 6,6, 4,9, 3,13, 4,16, 6,19, 9,21, 15,21, 18,19, 20,16, 21,13, 20,9, 18,6,
+        ], ink),
+        .Close => Host.symbol(r, x, y, side, [
+            5,5, 19,19,
+            255, 5,19, 19,5,
+        ], ink),
+        .Zoom => Host.symbol(r, x, y, side, [
+            4,10, 4,4, 10,4,
+            255, 14,4, 20,4, 20,10,
+            255, 20,14, 20,20, 14,20,
+            255, 10,20, 4,20, 4,14,
+        ], ink),
+        .Restore => Host.symbol(r, x, y, side, [
+            4,9, 9,9, 9,4,
+            255, 15,4, 15,9, 20,9,
+            255, 20,15, 15,15, 15,20,
+            255, 9,20, 9,15, 4,15,
+        ], ink),
+        .Files => Host.symbol(r, x, y, side, [
+            2,6, 3,5, 9,5, 12,8, 21,8, 22,9, 22,19, 21,20, 3,20, 2,19, 2,6,
+            255, 2,11, 22,11,
+        ], ink),
+        .Settings => Host.symbol(r, x, y, side, [
+            12,4, 16,5, 19,8, 20,12, 19,16, 16,19, 12,20, 8,19, 5,16, 4,12, 5,8, 8,5, 12,4,
+            255, 12,2, 12,4,
+            255, 12,20, 12,22,
+            255, 2,12, 4,12,
+            255, 20,12, 22,12,
+            255, 5,5, 7,7,
+            255, 17,17, 19,19,
+            255, 5,19, 7,17,
+            255, 17,7, 19,5,
+            255, 12,9, 15,11, 15,13, 12,15, 9,13, 9,11, 12,9,
+        ], ink),
+        .Terminal => Host.symbol(r, x, y, side, [
+            4,6, 10,12, 4,18,
+            255, 12,18, 20,18,
+        ], ink),
+        .Camera => Host.symbol(r, x, y, side, [
+            3,7, 7,7, 9,4, 15,4, 17,7, 21,7, 21,20, 3,20, 3,7,
+            255, 12,10, 15,11, 16,14, 14,17, 10,17, 8,14, 9,11, 12,10,
+        ], ink),
+        .Calculator => Host.symbol(r, x, y, side, [
+            5,3, 19,3, 19,21, 5,21, 5,3,
+            255, 8,7, 16,7,
+            255, 9,12, 10,12,
+            255, 14,12, 15,12,
+            255, 9,16, 10,16,
+            255, 14,16, 15,16,
+        ], ink),
+        .Monitor => Host.symbol(r, x, y, side, [
+            2,13, 7,13, 10,5, 14,20, 17,12, 22,12,
+        ], ink),
+        .Lock => Host.symbol(r, x, y, side, [
+            5,10, 19,10, 19,21, 5,21, 5,10,
+            255, 8,10, 8,6, 10,3, 14,3, 16,6, 16,10,
+            255, 12,14, 12,17,
+        ], ink),
+        .Moon => Host.symbol(r, x, y, side, [
+            10,3, 6,5, 3,10, 4,16, 8,20, 14,21, 19,18, 21,14, 16,15, 12,13, 9,8, 10,3,
+        ], ink),
+        .Exit => Host.symbol(r, x, y, side, [
+            11,4, 4,4, 4,20, 11,20,
+            255, 10,12, 22,12, 17,7,
+            255, 22,12, 17,17,
+        ], ink),
+        .Restart => Host.symbol(r, x, y, side, [
+            4,10, 7,5, 12,3, 17,5, 20,9, 20,15, 17,19, 12,21, 7,19,
+            255, 4,4, 4,10, 10,10,
+        ], ink),
+        .Check => Host.symbol(r, x, y, side, [
+            4,12, 10,18, 20,6,
+        ], ink),
+        .Apps => Host.symbol(r, x, y, side, [
+            4,4, 10,4, 10,10, 4,10, 4,4,
+            255, 14,4, 20,4, 20,10, 14,10, 14,4,
+            255, 4,14, 10,14, 10,20, 4,20, 4,14,
+            255, 14,14, 20,14, 20,20, 14,20, 14,14,
+        ], ink),
+    }
+}

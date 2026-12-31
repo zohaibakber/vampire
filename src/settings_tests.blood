@@ -335,3 +335,44 @@ test "display settings resolutions, refresh rates, layout scaling, reordering, o
     assert revert_seconds_left(rev, 24_100) == 1 && !revert_expired(rev, 24_100)
     assert revert_seconds_left(rev, 25_000) == 0 && revert_expired(rev, 25_000)
 }
+
+test "plan_appearance switches dark and light bases while preserving accent" {
+    let dark_cfg = Config { theme: Theme { accent: 0x38BDF8 } }
+    let to_light = plan_appearance(dark_cfg, false)
+    let .Some(light_toml) = apply_changes("[theme]\naccent = \"#38bdf8\"\n", to_light) else { assert false; return }
+    let light_loaded = merge([Layer { path: "u", doc: toml.parse(light_toml)? }], SUPER)
+    assert light_loaded.problems.is_empty()
+    assert light_loaded.config.appearance == "light"
+    assert !light_loaded.config.prefer_dark()
+    assert light_loaded.config.theme.accent == 0x38BDF8
+    let paper = base_theme_for(false)
+    assert light_loaded.config.theme.background == paper.background
+    assert light_loaded.config.theme.surface == paper.surface
+    assert light_loaded.config.theme.raised == paper.raised
+    assert light_loaded.config.theme.line == paper.line
+    assert light_loaded.config.theme.text == paper.text
+    assert light_loaded.config.theme.muted == paper.muted
+
+    let to_dark = plan_appearance(light_loaded.config, true)
+    let .Some(dark_toml) = apply_changes(light_toml, to_dark) else { assert false; return }
+    let dark_loaded = merge([Layer { path: "u", doc: toml.parse(dark_toml)? }], SUPER)
+    assert dark_loaded.problems.is_empty()
+    assert dark_loaded.config.appearance == "dark"
+    assert dark_loaded.config.prefer_dark()
+    assert dark_loaded.config.theme.accent == 0x38BDF8
+    let vamp = base_theme_for(true)
+    assert dark_loaded.config.theme.background == vamp.background
+    assert dark_loaded.config.theme.text == vamp.text
+
+    // Matching background luminance only sets theme.appearance.
+    let same_dark = Config { theme: Theme { background: 0x0F141B, accent: 0x4ADE80 } }
+    let only_flag = plan_appearance(same_dark, true)
+    assert only_flag.len() == 1
+    let .Some(flag_toml) = apply_changes("", only_flag) else { assert false; return }
+    let flag_doc = toml.parse(flag_toml)?
+    assert doc_get(flag_doc, k("theme", "appearance")) is .Some(.Str { v: "dark" })
+    assert doc_get(flag_doc, k("theme", "background")) is .None
+
+    let hits = search_settings(setting_catalog(), "system")
+    assert hits.find_index({ idx => setting_catalog()[idx].title == "Appearance" }) is .Some(_)
+}

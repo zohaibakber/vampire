@@ -5,10 +5,12 @@ pkgdesc='A Wayland desktop with its own compositor, shell and greeter'
 arch=(x86_64)
 license=(custom)
 depends=(libxcb sdl3 sdl3_ttf wayland libxkbcommon libinput systemd systemd-libs pam
-         fontconfig glib2 libdrm mesa libjpeg-turbo libwebp libpulse dbus noto-fonts greetd)
+         fontconfig glib2 libdrm mesa libjpeg-turbo libwebp libpulse dbus noto-fonts greetd
+         xdg-desktop-portal)
 makedepends=(wayland wayland-protocols)
 optdepends=('xorg-xwayland: X11 applications' 'foot: terminal'
-            'xdg-utils: open the settings file in your editor')
+            'xdg-utils: open the settings file in your editor'
+            'xdg-desktop-portal-gtk: file chooser and other portals')
 backup=(etc/pam.d/vampire etc/xdg/vampire/greetd.toml)
 
 build() {

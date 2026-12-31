@@ -30,6 +30,8 @@ cc -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -I"$tmp" \
 
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp
+export HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME=$tmp/state XDG_CONFIG_DIRS=$tmp
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 
 await() {
     local what=$1
@@ -61,7 +63,7 @@ for name in left right; do
     await "$name to render" has "$name" 'ready [0-9]+ [0-9]+'
 done
 for name in left right; do
-    await "$name to be tiled" has "$name" 'ready 502 560'
+    await "$name to be tiled" has "$name" 'ready 502 594'
     await "$name keymap" has "$name" 'keymap 1 1'
 done
 
@@ -107,3 +109,82 @@ expect left key $'key 30 1\nkey 30 0'
 expect right key $'key 48 1\nkey 48 0\nkey 48 1\nkey 48 0'
 echo 'PASS: a locked desktop passes no input to clients and restores focus.'
 
+
+read -r left top <<<"$(xwininfo -name Vampire |
+    awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
+pointer() {
+    python3 -I - "$1" "$((left + ${2:-0}))" "$((top + ${3:-0}))" <<'PY'
+import ctypes as c, sys, time
+x, t = c.CDLL("libX11.so.6"), c.CDLL("libXtst.so.6")
+x.XOpenDisplay.restype = c.c_void_p
+d = c.c_void_p(x.XOpenDisplay(None))
+assert d
+if sys.argv[1] == "move":
+    t.XTestFakeMotionEvent(d, -1, int(sys.argv[2]), int(sys.argv[3]), 0)
+else:
+    t.XTestFakeButtonEvent(d, 1, sys.argv[1] == "down", 0)
+x.XSync(d, 0)
+time.sleep(0.05)
+PY
+}
+tap() { pointer move "$1" "$2"; pointer down; pointer up; }
+pixel() {
+    import -window root -crop "1x1+$((left + $1))+$((top + $2))" -depth 8 txt:- |
+        grep -o '#[0-9A-F]\{6\}'
+}
+is_pixel() { [[ $(pixel "$1" "$2") == "$3" ]]; }
+differs() { ! is_pixel "$1" "$2" "$3"; }
+count() { grep -Ecx -- "$2" "$tmp/$1.log" || true; }
+seen() { (($(count "$1" "$2") >= $3)); }
+accent='#FF617B'
+right_pid=${pids[-1]}
+
+await 'workspace 1 underlined' is_pixel 57 28 "$accent"
+pointer move 500 300
+sleep 0.2
+idle=$(pixel 76 18)
+pointer move 76 18
+await 'hover to light the workspace button' differs 76 18 "$idle"
+hover=$(pixel 76 18)
+pointer down
+await 'a press to darken it further' differs 76 18 "$hover"
+is_pixel 57 28 "$accent" && focused right || { echo 'FAIL: the bar acted before release' >&2; exit 1; }
+pointer move 76 300
+pointer up
+sleep 0.3
+is_pixel 57 28 "$accent" && focused right ||
+    { echo 'FAIL: releasing away from a button still activated it' >&2; exit 1; }
+
+tap 86 18
+await 'workspace 2 underlined' is_pixel 86 28 "$accent"
+await 'its empty desktop to hold no focus' eval '! focused right'
+tap 57 18
+await 'focus back on workspace 1' focused right
+
+tap 214 36
+tap 100 18
+tap 22 34
+sleep 0.3
+kill -0 "$right_pid" && focused right ||
+    { echo 'FAIL: a click beside or below the bar buttons acted' >&2; exit 1; }
+
+tap 22 18
+await 'the launcher to take the keyboard' eval '! focused right'
+"$tmp/probe" key Escape
+await 'focus back from the launcher' focused right
+
+tap 1018 18
+await 'the power menu from the bar' eval '! focused right'
+"$tmp/probe" key Escape
+await 'focus back from the power menu' focused right
+
+tap 186 18
+await 'the zoom button to maximize' has right 'ready 1016 594'
+tiled=$(count right 'ready 502 594')
+tap 186 18
+await 'the restore button to tile again' seen right 'ready 502 594' $((tiled + 1))
+
+tap 214 18
+await 'the close button to close the focused window' eval '! kill -0 "$right_pid" 2>/dev/null'
+await 'the other window to take the space' has left 'ready 1016 594'
+echo 'PASS: bar buttons hit, highlight and act only on release.'

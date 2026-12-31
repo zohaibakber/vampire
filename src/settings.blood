@@ -42,6 +42,7 @@ struct SettingsApp {
     edit_id: u64 = 0
     edit_text: str = ""
     color_picker: Option<u64> = .None
+    palette_open: bool = false
     hsv: Hsv = Hsv {}
     hsv_dirty: bool = false
     picker: ListPicker = ListPicker {}
@@ -249,24 +250,69 @@ fn load_about(mut app: SettingsApp) needs { std.sys.Fs } {
     app.about.graphics = if gpu.is_empty() { "Unknown" } else { gpu }
 }
 
+priv fn draw_page_icon(u: Ui, p: Page, r: Rect, ink: u32) needs { Host } {
+    let cx = r.x + r.w / 2
+    let cy = r.y + r.h / 2
+    match p {
+        .Appearance => u.icon(r, 15, ink, .Moon),
+        .Displays => {
+            u.card(Rect { x: cx - 7, y: cy - 6, w: 14, h: 10 }, 2, 0, ink)
+            u.round(Rect { x: cx - 6, y: cy - 5, w: 12, h: 8 }, 1, u.theme().surface)
+            u.round(Rect { x: cx - 3, y: cy + 5, w: 6, h: 2 }, 1, ink)
+        },
+        .Windows => {
+            u.card(Rect { x: cx - 7, y: cy - 6, w: 14, h: 12 }, 2, u.theme().surface, ink)
+            u.fill(Rect { x: cx - 1, y: cy - 5, w: 1, h: 10 }, ink)
+        },
+        .Panel => {
+            u.card(Rect { x: cx - 7, y: cy - 6, w: 14, h: 12 }, 2, u.theme().surface, ink)
+            u.round(Rect { x: cx - 5, y: cy - 4, w: 10, h: 3 }, 1, ink)
+        },
+        .Keyboard => {
+            u.card(Rect { x: cx - 7, y: cy - 5, w: 14, h: 10 }, 2, u.theme().surface, ink)
+            u.round(Rect { x: cx - 4, y: cy + 1, w: 8, h: 2 }, 1, ink)
+            u.round(Rect { x: cx - 4, y: cy - 2, w: 2, h: 2 }, 1, ink)
+            u.round(Rect { x: cx - 1, y: cy - 2, w: 2, h: 2 }, 1, ink)
+            u.round(Rect { x: cx + 2, y: cy - 2, w: 2, h: 2 }, 1, ink)
+        },
+        .Shortcuts => u.icon(r, 15, ink, .Terminal),
+        .Apps => u.icon(r, 15, ink, .Apps),
+        .LockPower => u.icon(r, 15, ink, .Lock),
+        .Panels => u.icon(r, 15, ink, .Network),
+        .About => u.icon(r, 15, ink, .Settings),
+    }
+}
+
 priv fn SettingsApp.draw_sidebar(mut app: SettingsApp, mut u: Ui, side_w: i32) needs { Host, std.sys.Fs, std.sys.Env } {
     let t = u.theme()
     u.fill(Rect { x: 0, y: 0, w: side_w, h: u.h }, t.surface)
     u.fill(Rect { x: side_w, y: 0, w: 1, h: u.h }, t.line)
     let q = app.search.clone()
-    let _ = u.field(10, Rect { x: 10, y: 12, w: side_w - 20, h: 34 }, mut q, "Search settings")
+    let hint = if side_w < 175 { "Search" } else { "Search settings" }
+    let _ = u.search_field(10, Rect { x: 10, y: 12, w: side_w - 20, h: 34 }, mut q, hint)
     app.search = q
-    let reserve = if !app.undo.is_empty() { 44 } else { 8 }
-    let nav_h = std.num.clamp((u.h - 52 - reserve) / PAGES.len.to_i32(), 24, 34)
+    let reserve = if !app.undo.is_empty() { 48 } else { 10 }
+    let nav_h = std.num.clamp((u.h - 56 - reserve) / PAGES.len.to_i32(), 24, 34)
     for i in 0..PAGES.len {
         let p = PAGES[i]
-        let r = Rect { x: 8, y: 52 + i.to_i32() * nav_h, w: side_w - 16, h: nav_h - 2 }
+        let r = Rect { x: 8, y: 56 + i.to_i32() * nav_h, w: side_w - 16, h: nav_h - 3 }
         let sel = app.search.is_empty() && app.page == p
-        let clicked = u.button(20 + i, r, "", false)
-        u.fill(r, if sel { t.tint(70) } else if u.over(r) { t.raised } else { t.surface })
-        if sel { u.fill(Rect { x: r.x, y: r.y + 5, w: 3, h: r.h - 10 }, t.accent) }
-        if u.focus == 20 + i { u.outline(r, t.accent) }
-        u.text(Rect { x: r.x + 12, w: r.w - 18, ..r }, if sel { t.text } else { t.muted }, page_title(p))
+        let focused = u.reach(20 + i, r)
+        let over = u.over(r)
+        let down = u.pressed_on(focused, r)
+        let clicked = u.activated(focused, r)
+        if focused {
+            u.focus_ring(r, 8)
+            if !sel { u.round(r, 8, t.surface) }
+        }
+        if sel { u.round(r, 8, if down { blend(t.accent, t.surface, 130) } else { t.tint(76) }) }
+        else if down { u.round_alpha(r, 8, 0x28000000 | t.text) }
+        else if over { u.round_alpha(r, 8, 0x14000000 | t.text) }
+        let icon_ink = if sel { t.accent } else if over { t.text } else { t.muted }
+        let text_ink = if sel || over { t.text } else { t.muted }
+        let ic_r = Rect { x: r.x + 8, y: r.y, w: 18, h: r.h }
+        draw_page_icon(u, p, ic_r, icon_ink)
+        u.text(Rect { x: r.x + 32, w: r.w - 38, ..r }, text_ink, page_title(p))
         if clicked {
             app.page = p
             app.search = ""
@@ -335,22 +381,21 @@ priv fn SettingsApp.draw_capture(mut app: SettingsApp, mut u: Ui) needs { Host }
 priv fn SettingsApp.draw_banner(mut app: SettingsApp, mut u: Ui, x: i32, top: i32, w: i32) -> i32 needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let t = u.theme()
     if app.parse_issue is .Some(err) {
-        let br = Rect { x, y: top, w: std.num.max(120, w), h: 90 }
-        u.fill(inset(br, -1), t.accent)
-        u.fill(br, t.surface)
-        u.text(Rect { x: br.x + 12, y: br.y + 8, w: br.w - 24, h: 24 }, t.accent, "Cannot save: syntax error at line ${err.line}, column ${err.col}")
-        u.text(Rect { x: br.x + 12, y: br.y + 32, w: br.w - 24, h: 22 }, t.muted, "${err.path}: ${err.msg}")
-        if u.button(60, Rect { x: br.x + 12, y: br.y + 56, w: 136, h: 26 }, "Open in editor", true) {
+        let br = Rect { x, y: top, w: std.num.max(120, w), h: 92 }
+        u.card(br, 10, t.surface, t.accent)
+        u.text(Rect { x: br.x + 14, y: br.y + 8, w: br.w - 28, h: 24 }, t.accent, "Cannot save: syntax error at line ${err.line}, column ${err.col}")
+        u.caption(Rect { x: br.x + 14, y: br.y + 32, w: br.w - 28, h: 20 }, t.muted, "${err.path}: ${err.msg}")
+        if u.button(60, Rect { x: br.x + 14, y: br.y + 56, w: 136, h: 28 }, "Open in editor", true) {
             app.status = open_in_editor(app.user_path); app.status_error = false
         }
-        if u.button(61, Rect { x: br.x + 156, y: br.y + 56, w: 88, h: 26 }, "Reload", false) { app.reload(); u.restyle() }
-        return 102
+        if u.button(61, Rect { x: br.x + 158, y: br.y + 56, w: 88, h: 28 }, "Reload", false) { app.reload(); u.restyle() }
+        return 104
     }
     if !app.status.is_empty() {
-        let sr = Rect { x, y: top, w: std.num.max(120, w), h: 30 }
-        u.fill(sr, t.surface)
-        u.text(Rect { x: sr.x + 10, w: sr.w - 20, ..sr }, if app.status_error { t.accent } else { t.muted }, app.status)
-        return 38
+        let sr = Rect { x, y: top, w: std.num.max(120, w), h: 34 }
+        u.card(sr, 8, t.surface, if app.status_error { t.accent } else { t.line })
+        u.caption(Rect { x: sr.x + 12, w: sr.w - 24, ..sr }, if app.status_error { t.accent } else { t.muted }, app.status)
+        return 42
     }
     0
 }
@@ -417,7 +462,7 @@ priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Chann
         u.wake = -1
         app.collect(u, seen)
         if app.revert.active && revert_expired(app.revert, Host.ticks()) { app.revert_displays(mut u) }
-        if u.kind == FOCUSED && file_stamp_of(app.user_path) != app.user_stamp { app.reload(); u.restyle() }
+        if (u.kind == FOCUSED || u.kind == DISPLAYS) && file_stamp_of(app.user_path) != app.user_stamp { app.reload(); u.restyle() }
         if app.page == .Displays { app.poll_displays(mut u) }
         let modal = app.capture.active || app.revert.active
         if !modal {
@@ -432,9 +477,9 @@ priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Chann
         let pad = if u.w < 600 { 14 } else { 24 }
         let main_x = side_w + 1
         let main_w = u.w - main_x
-        u.text(Rect { x: main_x + pad, y: 14, w: main_w - pad * 2, h: 30 }, u.theme().text,
+        u.title(Rect { x: main_x + pad, y: 12, w: main_w - pad * 2, h: 32 }, u.theme().text,
             if !app.search.is_empty() { "Search: ${app.search}" } else { page_title(app.page) })
-        let content_top = 50 + app.draw_banner(mut u, main_x + pad, 50, main_w - pad * 2)
+        let content_top = 52 + app.draw_banner(mut u, main_x + pad, 52, main_w - pad * 2)
         let view = Rect { x: main_x, y: content_top, w: main_w, h: std.num.max(40, u.h - content_top) }
         let col = Column { view, x: view.x + pad, y: view.y - app.scroll, w: std.num.min(720, std.num.max(160, view.w - pad * 2 - 12)), top: view.y - app.scroll }
 

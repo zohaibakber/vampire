@@ -100,14 +100,14 @@ start_proc() {
 send() { printf '%s\n' "$2" >&"$1"; }
 
 start_proc app1_pid app1_fd app1 app app1 ff00a000
-await 'app1 to render' has app1 'ready app1 1016 560'
+await 'app1 to render' has app1 'ready app1 1016 594'
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
 await 'app1 on screen' is_pixel 20 100 '#00A000'
 
 start_proc app2_pid app2_fd app2 app app2 ff0060a0
-await 'app1 tiled' has app1 'ready app1 502 560'
-await 'app2 tiled' has app2 'ready app2 502 560'
+await 'app1 tiled' has app1 'ready app1 502 594'
+await 'app2 tiled' has app2 'ready app2 502 594'
 
 start_proc im1_pid im1_fd im1 im im1
 await 'im1 ready' has im1 'im ready im1'
@@ -343,7 +343,7 @@ wait "$app1_pid" 2>/dev/null || true
 await 'im3 deactivated when focused app killed' has im3 'im deactivate'
 kill -0 "$server" || { echo 'FAIL: server died when app was killed' >&2; exit 1; }
 
-await 'app2 expanded to full tile' has app2 'ready app2 1016 560'
+await 'app2 expanded to full tile' has app2 'ready app2 1016 594'
 app2_enters=$(count app2 'ti enter')
 if ! seen app2 'ti enter' $((app2_enters)); then :; fi
 xtest click $((left + 200)) $((top + 200))
@@ -364,7 +364,7 @@ send "$im3_fd" "popup 120 80 ffff00ff"
 await 'the search field' is_pixel 27 97 '#39333F'
 xtest click $((left + 137)) $((top + 97))
 await 'im3 activated for Settings' seen im3 'im activate' 3
-await 'the popup under the search field' is_pixel 60 137 '#FF00FF'
+await 'the popup under the search field' is_pixel 90 137 '#FF00FF'
 
 kill -0 "$server"
 echo 'PASS: text-input-v3, input-method-v2, virtual-keyboard-v1, popup, lock, crashes and misuse.'

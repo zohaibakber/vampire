@@ -228,8 +228,8 @@ test "top bar hides unavailable items and drops items when narrow" {
     let d = Desktop { gauges: Gauges { network: "Wi-Fi", bluetooth: "BT", sound: "50%", volume: 50, battery: "80%" } }
     d.bar.widths = [114, 72, 72, 104, 40]
     assert shown(d, 1040) == "Wi-Fi Vol 50% 80% bell BT "
-    assert shown(d, 620) == "Wi-Fi bell "
-    assert shown(d, 480) == "bell "
+    assert shown(d, 360) == "Wi-Fi Vol 50% bell "
+    assert shown(d, 300) == "Wi-Fi "
     assert shown(Desktop {}, 1040) == "bell "
     let items = d.bar_items(1040)
     for i in 1..items.len() { assert items[i].at.x + items[i].at.w <= items[i - 1].at.x }

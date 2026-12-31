@@ -1028,6 +1028,10 @@ priv fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bo
 
 fn side_width(w: i32) -> i32 { if w < 640 { 130 } else { 176 } }
 
+fn files_resets_focus(u: Ui, typing: bool) -> bool {
+    ((u.pressed && u.armed == 0) || u.released) && !u.blocked && !typing
+}
+
 priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally, fresh: bool)
     needs { Host, Dnd, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
 {
@@ -1047,7 +1051,7 @@ priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<
     f.draw_list(mut u, jobs, tally, list)
     f.draw_toolbar(mut u)
     f.draw_status(mut u, wire)
-    if u.pressed && !u.blocked && !f.typing { u.focus = LIST }
+    if files_resets_focus(u, f.typing) { u.focus = LIST }
     f.draw_drag(u)
     f.drag_act(mut u, jobs)
 
@@ -1208,15 +1212,16 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
         }
         return
     }
-    u.fill(bar, t.raised)
+    u.card(bar, 8, blend(t.background, t.surface, 60), t.line)
     let room = bar
     if !f.filter.is_empty() {
         let label = "Filter: ${f.filter}"
-        let wide = std.num.min(u.width(label) + 24, bar.w / 2)
+        let wide = std.num.min(u.width(label) + 28, bar.w / 2)
         room.w = bar.w - wide
         let chip = Rect { x: bar.x + room.w, y: bar.y + 4, w: wide - 4, h: bar.h - 8 }
-        u.fill(chip, t.tint(60))
-        u.text(Rect { x: chip.x + 10, w: chip.w - 14, ..chip }, t.text, label)
+        u.round(chip, 6, t.tint(68))
+        u.caption(Rect { x: chip.x + 10, w: chip.w - 22, ..chip }, t.text, label)
+        u.icon(Rect { x: chip.x + chip.w - 18, y: chip.y, w: 14, h: chip.h }, 10, t.muted, .Close)
         if u.pressed && u.over(chip) { f.set_filter("") }
     }
     let arrow = u.width("›") + 16
@@ -1238,13 +1243,15 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
     for i in first..widths.len() {
         let last = i + 1 == widths.len()
         let part = Rect { x, y: room.y + 4, w: std.num.min(widths[i], room.x + room.w - x), h: room.h - 8 }
-        if u.over(part) { u.fill(part, t.line) }
-        if !f.spot.trash && f.aim(u, part, .Folder { path: f.crumbs[i].1.clone() }) { u.outline(part, t.accent) }
+        if u.over(part) { u.round_alpha(part, 6, 0x18000000 | t.text) }
+        if !f.spot.trash && f.aim(u, part, .Folder { path: f.crumbs[i].1.clone() }) {
+            u.card(part, 6, t.tint(50), t.accent)
+        }
         u.text(Rect { x: part.x + 8, w: part.w - 12, ..part }, if last { t.text } else { t.muted }, f.crumbs[i].0)
         if u.pressed && u.over(part) { pressed = .Some(i) }
         x += widths[i]
         if !last {
-            u.text(Rect { x: x + 6, y: room.y, w: arrow, h: room.h }, t.muted, "›")
+            u.caption(Rect { x: x + 6, y: room.y, w: arrow, h: room.h }, t.muted, "›")
             x += arrow
         }
     }
@@ -1255,6 +1262,30 @@ priv fn Files.draw_toolbar(mut f: Files, mut u: Ui)
     } else if u.pressed && u.over(room) && u.x > x {
         f.type_path(mut u)
         u.refresh()
+    }
+}
+
+priv fn Files.draw_place_icon(f: Files, u: Ui, i: u64, r: Rect, ink: u32) needs { Host } {
+    let p = f.places[i]
+    let cx = r.x + r.w / 2
+    let cy = r.y + r.h / 2
+    if p.trash {
+        u.round(Rect { x: cx - 5, y: cy - 4, w: 10, h: 10 }, 2, ink)
+        u.round(Rect { x: cx - 4, y: cy - 3, w: 8, h: 8 }, 1, u.theme().surface)
+        u.round(Rect { x: cx - 6, y: cy - 6, w: 12, h: 2 }, 1, ink)
+        u.fill(Rect { x: cx - 2, y: cy - 1, w: 1, h: 5 }, ink)
+        u.fill(Rect { x: cx + 1, y: cy - 1, w: 1, h: 5 }, ink)
+    } else if same_bytes(p.path, f.home) {
+        u.round(Rect { x: cx - 5, y: cy - 2, w: 10, h: 8 }, 2, ink)
+        u.round(Rect { x: cx - 4, y: cy - 1, w: 8, h: 6 }, 1, u.theme().surface)
+        u.round(Rect { x: cx - 7, y: cy - 4, w: 14, h: 3 }, 1, ink)
+        u.round(Rect { x: cx - 2, y: cy + 1, w: 4, h: 5 }, 1, ink)
+    } else if same_bytes(p.path, bytes_of("/")) {
+        u.card(Rect { x: cx - 6, y: cy - 4, w: 12, h: 8 }, 2, u.theme().surface, ink)
+        u.round(Rect { x: cx - 4, y: cy + 1, w: 3, h: 1 }, 1, ink)
+        u.round(Rect { x: cx + 2, y: cy + 1, w: 2, h: 1 }, 1, ink)
+    } else {
+        u.icon(r, 14, ink, .Files)
     }
 }
 
@@ -1289,11 +1320,17 @@ priv fn Files.draw_side(mut f: Files, mut u: Ui, area: Rect)
         }
         let r = Rect { x: 6, y, w: area.w - 14, h: ROW - 2 }
         let here = f.places[i].trash == f.spot.trash && (f.spot.trash || same_bytes(f.places[i].path, f.spot.path))
-        if u.item(r, here) == .Click { go = .Some(i) }
         let onto: Dest = if f.places[i].trash { .Trash } else { .Folder { path: f.places[i].path.clone() } }
-        if f.aim(u, r, onto) { u.fill(r, t.tint(110)) }
-        if focused && f.side == i { u.outline(r, t.accent) }
-        u.text(Rect { x: r.x + 10, w: r.w - 16, ..r }, if here { t.text } else { t.muted }, f.places[i].label)
+        let aimed = f.aim(u, r, onto)
+        if focused && f.side == i {
+            u.focus_ring(r, 7)
+            if !here { u.round(r, 7, t.surface) }
+        }
+        if u.item(r, here) == .Click { go = .Some(i) }
+        if aimed { u.card(r, 7, t.tint(110), t.accent) }
+        let ic_ink = if here || aimed { t.accent } else if u.over(r) { t.text } else { t.muted }
+        f.draw_place_icon(u, i, Rect { x: r.x + 8, y: r.y, w: 16, h: r.h }, ic_ink)
+        u.text(Rect { x: r.x + 28, w: r.w - 34, ..r }, if here || u.over(r) { t.text } else { t.muted }, f.places[i].label)
         y += ROW
     }
     u.unclip()
@@ -1312,12 +1349,15 @@ priv fn Files.heading(mut f: Files, mut u: Ui, id: u64, r: Rect, label: str, col
     if r.w <= 0 { return }
     let t = u.theme()
     let focused = u.reach(id, r)
-    if u.over(r) { u.fill(r, t.raised) }
-    if focused { u.outline(r, t.accent) }
+    if focused {
+        let bg = if u.over(r) { blend(t.background, t.text, 22) } else { t.background }
+        u.focus_ring(inset(r, 2), 6)
+        u.round(inset(r, 2), 6, bg)
+    } else if u.over(r) { u.round_alpha(inset(r, 2), 6, 0x16000000 | t.text) }
     let text = if f.sort.column != column { label.clone() } else if f.sort.down { "$label ▾" } else { "$label ▴" }
     let inner = Rect { x: r.x + 8, w: r.w - 16, ..r }
     let ink = if f.sort.column == column { t.text } else { t.muted }
-    if right { u.text_right(inner, ink, text) } else { u.text(inner, ink, text) }
+    if right { u.caption_right(inner, ink, text) } else { u.caption(inner, ink, text) }
     if u.activated(focused, r) {
         f.sort = Sorting { column, down: f.sort.column == column && !f.sort.down }
         f.rearrange()
@@ -1331,6 +1371,10 @@ priv fn Pen.dot(p: Pen, u: Ui, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs {
     u.dot(p.x + x * p.times, p.y + y * p.times, w * p.times, h * p.times, rgb)
 }
 
+priv fn Pen.round(p: Pen, u: Ui, x: i32, y: i32, w: i32, h: i32, radius: i32, rgb: u32) needs { Host } {
+    u.round(Rect { x: p.x + x * p.times, y: p.y + y * p.times, w: w * p.times, h: h * p.times }, radius * p.times, rgb)
+}
+
 fn kind_icon(u: Ui, x: i32, y: i32, kind: Kind, link: bool, times: i32) needs { Host } { kind_mark(u, x, y, kind, link, false, times) }
 
 priv fn kind_mark(u: Ui, x: i32, y: i32, kind: Kind, link: bool, faded: bool, times: i32) needs { Host } {
@@ -1339,33 +1383,33 @@ priv fn kind_mark(u: Ui, x: i32, y: i32, kind: Kind, link: bool, faded: bool, ti
     let ink = if faded { t.line } else { t.muted }
     let strong = if faded { t.line } else { t.accent }
     if kind == .Folder {
-        p.dot(u, 0, 2, 8, 3, strong)
-        p.dot(u, 0, 4, 18, 12, strong)
-        p.dot(u, 1, 7, 16, 1, t.background)
+        p.round(u, 0, 2, 9, 5, 2, strong)
+        p.round(u, 0, 4, 18, 12, 2, strong)
+        p.round(u, 1, 7, 16, 1, 0, blend(strong, t.background, 90))
     } else if kind == .Program {
-        p.dot(u, 0, 2, 18, 14, ink)
-        p.dot(u, 1, 5, 16, 10, t.background)
+        p.round(u, 0, 2, 18, 14, 2, ink)
+        p.round(u, 1, 5, 16, 10, 1, t.background)
         for i in 0..3i32 {
             p.dot(u, 3 + i * 2, 7 + i * 2, 2, 2, strong)
             p.dot(u, 5 - i * 2 + 2, 9 + i * 2, 2, 2, strong)
         }
-        p.dot(u, 10, 12, 5, 2, strong)
+        p.round(u, 10, 12, 5, 2, 1, strong)
     } else {
-        p.dot(u, 2, 0, 14, 18, ink)
-        p.dot(u, 3, 1, 12, 16, t.background)
+        p.round(u, 2, 0, 14, 18, 2, ink)
+        p.round(u, 3, 1, 12, 16, 1, t.background)
         match kind {
             .Image => {
-                p.dot(u, 5, 4, 3, 3, strong)
+                p.round(u, 5, 4, 3, 3, 1, strong)
                 for i in 0..5i32 { p.dot(u, 8 - i, 10 + i, 2 * i + 1, 1, strong) }
                 for i in 0..3i32 { p.dot(u, 12 - i, 12 + i, 2 * i + 1, 1, strong) }
             },
             .Video => for i in 0..5i32 { p.dot(u, 6 + i, 5 + i, 1, 9 - 2 * i, strong) },
             .Audio => {
-                p.dot(u, 10, 4, 2, 9, strong)
-                p.dot(u, 6, 11, 6, 4, strong)
-                p.dot(u, 12, 4, 2, 3, strong)
+                p.round(u, 10, 4, 2, 9, 1, strong)
+                p.round(u, 6, 11, 6, 4, 2, strong)
+                p.round(u, 12, 4, 2, 3, 1, strong)
             },
-            .Text => for i in 0..4i32 { p.dot(u, 5, 4 + i * 3, if i == 3 { 5 } else { 8 }, 1, ink) },
+            .Text => for i in 0..4i32 { p.round(u, 5, 4 + i * 3, if i == 3 { 5 } else { 8 }, 1, 0, ink) },
             .Archive => for i in 0..6i32 { p.dot(u, 7 + 2 * (i % 2), 2 + i * 2, 2, 2, strong) },
             _ => {
                 p.dot(u, 11, 0, 5, 5, t.background)
@@ -1381,9 +1425,9 @@ priv fn kind_mark(u: Ui, x: i32, y: i32, kind: Kind, link: bool, faded: bool, ti
 priv fn link_mark(u: Ui, x: i32, y: i32, times: i32) needs { Host } {
     let t = u.theme()
     let p = Pen { x, y, times }
-    p.dot(u, -1, 10, 9, 9, t.background)
-    p.dot(u, 0, 11, 7, 7, t.text)
-    p.dot(u, 1, 12, 5, 5, t.background)
+    p.round(u, -1, 10, 9, 9, 2, t.background)
+    p.round(u, 0, 11, 7, 7, 2, t.text)
+    p.round(u, 1, 12, 5, 5, 1, t.background)
     p.dot(u, 3, 13, 3, 1, t.text)
     p.dot(u, 5, 13, 1, 3, t.text)
     for i in 0..3i32 { p.dot(u, 2 + i, 16 - i, 1, 1, t.text) }
@@ -1428,25 +1472,31 @@ priv fn Files.draw_list(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, ta
     for k in first..last {
         let i = f.shown[k]
         let r = Rect { x: list.x + 2, y: list.y + k.to_i32() * ROW - f.at, w: wide - 2, h: ROW }
+        let is_aimed = !f.spot.trash && f.entries[i].kind == .Folder && f.dragging() && u.over(r)
+        let aim_hit = if is_aimed {
+            into_here = false
+            f.aim(u, r, .Folder { path: f.path_of(i) })
+        } else { false }
+        if focused && k == f.cursor {
+            let row_r = inset(r, 1)
+            u.focus_ring(row_r, 6)
+            if !f.entries[i].chosen { u.round(row_r, 6, t.background) }
+        }
         let press = u.item(r, f.entries[i].chosen)
         if press != .None { pressed = .Some((k, press)) }
-        if !f.spot.trash && f.entries[i].kind == .Folder && f.dragging() && u.over(r) {
-            into_here = false
-            if f.aim(u, r, .Folder { path: f.path_of(i) }) { u.fill(r, t.tint(110)) }
-        }
-        if focused && k == f.cursor { u.outline(inset(r, 1), if f.entries[i].chosen { t.accent } else { t.line }) }
+        if aim_hit { u.card(r, 6, t.tint(110), t.accent) }
         let faded = f.entries[i].cut
         let dim = faded || f.entries[i].name.view_of()[0] == '.'
         if !f.row_picture(u, r, i) { kind_mark(u, r.x + 8, r.y + 7, f.entries[i].kind, f.entries[i].link, faded, 1) }
         else if f.entries[i].link { link_mark(u, r.x + 8, r.y + 7, 1) }
         u.text(Rect { x: r.x + 34, w: name_w - 42, ..r }, if dim { t.muted } else { t.text }, f.entries[i].label)
         if f.entries[i].kind != .Folder {
-            u.text_right(Rect { x: list.x + name_w + 8, w: size_w - 16, ..r }, t.muted, size_text(f.entries[i].size))
+            u.caption_right(Rect { x: list.x + name_w + 8, w: size_w - 16, ..r }, t.muted, size_text(f.entries[i].size))
         }
         if date_w > 0 {
             let when = if f.spot.trash { f.trashed[i].deleted.replace("T", " ") } else { date_text(local_time(f.entries[i].time)) }
             let brief = if date_w < 140 && when.len() > 10 { when[0..when.floor_char_boundary(10)].clone() } else { when }
-            u.text(Rect { x: list.x + name_w + size_w + 8, w: date_w - 12, ..r }, t.muted, brief)
+            u.caption(Rect { x: list.x + name_w + size_w + 8, w: date_w - 12, ..r }, t.muted, brief)
         }
     }
     if f.shown.is_empty() {
@@ -1503,7 +1553,7 @@ priv fn Files.draw_status(mut f: Files, mut u: Ui, wire: Wire) needs { Host } {
         u.text(Rect { w: text.w - 92, ..text }, t.text, line)
         if total > 0 {
             let full = (u.w - 92).to_u64() * std.num.min(done, total) / total
-            u.fill(Rect { x: 0, y: bar.y, w: full.to_i32(), h: 3 }, t.accent)
+            u.round(Rect { x: 0, y: bar.y, w: full.to_i32(), h: 3 }, 1, t.accent)
         }
         if u.button(CANCEL, Rect { x: u.w - 88, y: bar.y + 4, w: 80, h: STATUS - 8 }, "Cancel", false) {
             wire.stop.store(f.finished + 1, .Relaxed)
@@ -1513,12 +1563,12 @@ priv fn Files.draw_status(mut f: Files, mut u: Ui, wire: Wire) needs { Host } {
     }
     if f.pending is .Some(p) && p.said { return }
     if !f.message.is_empty() {
-        u.text(text, t.accent, f.message)
+        u.caption(text, t.accent, f.message)
     } else if f.picked > 0 {
         let size = if f.picked_bytes > 0 { " (${size_text(f.picked_bytes)})" } else { "" }
-        u.text(text, t.text, "${f.picked} selected$size")
+        u.caption(text, t.text, "${f.picked} selected$size")
     } else {
-        u.text(text, t.muted, if f.shown.len() == 1 { "1 item" } else { "${f.shown.len()} items" })
+        u.caption(text, t.muted, if f.shown.len() == 1 { "1 item" } else { "${f.shown.len()} items" })
     }
 }
 
@@ -1580,7 +1630,7 @@ priv fn Files.confirm_dialog(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job
     let t = u.theme()
     let b = u.dialog(440, 160, "Delete for good")
     u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, question)
-    u.text(Rect { x: b.x, y: b.y + 24, w: b.w, h: 24 }, t.muted, "This cannot be undone.")
+    u.caption(Rect { x: b.x, y: b.y + 24, w: b.w, h: 24 }, t.muted, "This cannot be undone.")
     if u.button(NO, Rect { x: b.x + b.w - 236, y: b.y + 56, w: 110, h: 34 }, "Cancel", false) || escape { return false }
     if !u.button(YES, Rect { x: b.x + b.w - 116, y: b.y + 56, w: 116, h: 34 }, "Delete", true) { return true }
     match doomed {
@@ -1603,7 +1653,7 @@ priv fn Files.conflict_dialog(mut f: Files, mut u: Ui, wire: Wire, name: str, me
     let explain = if merge { "Merge adds the new files to the folder that is there." }
         else if replace { "Replace puts the new file in its place." }
         else { "A file and a folder cannot replace each other." }
-    u.text(Rect { x: b.x, y: b.y + 26, w: b.w, h: 24 }, t.muted, explain)
+    u.caption(Rect { x: b.x, y: b.y + 26, w: b.w, h: 24 }, t.muted, explain)
     let _ = u.toggle(ALL, Rect { x: b.x, y: b.y + 58, w: 46, h: 30 }, mut f.for_all)
     u.text(Rect { x: b.x + 54, y: b.y + 58, w: b.w - 54, h: 30 }, t.text, "Do this for all conflicts")
     let first = merge || replace
@@ -1641,7 +1691,7 @@ priv fn Files.failures_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool nee
         let (folder, name) = split_shown(f.failures[i].0)
         let inside = if folder.is_empty() { "" } else { " In $folder" }
         u.text(Rect { x: b.x, y, w: b.w - 16, h: 22 }, t.text, name)
-        u.text(Rect { x: b.x, y: y + 20, w: b.w - 16, h: 22 }, t.muted, "Because ${f.failures[i].1}.$inside")
+        u.caption(Rect { x: b.x, y: y + 20, w: b.w - 16, h: 22 }, t.muted, "Because ${f.failures[i].1}.$inside")
     }
     u.unclip()
     if u.button(YES, Rect { x: b.x + b.w - 110, y: b.y + b.h - 32, w: 110, h: 34 }, "Close", true) || escape {

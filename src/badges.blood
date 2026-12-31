@@ -1,0 +1,61 @@
+namespace vampire
+
+fn command_icon(action: str) -> Icon {
+    match action {
+        "files" => .Files,
+        "settings" => .Settings,
+        "terminal" => .Terminal,
+        "screenshot" | "screenshot screen" | "screenshot window" => .Camera,
+        "calculator" => .Calculator,
+        "monitor" | "brightness up" | "brightness down" => .Monitor,
+        "lock" => .Lock,
+        "sleep" | "quiet" | "appearance" | "appearance toggle" | "appearance dark" | "appearance light" | "dark mode" | "light mode" => .Moon,
+        "logout" => .Exit,
+        "restart" | "reload" => .Restart,
+        "shutdown" | "power" => .Power,
+        "network" => .Network,
+        "bluetooth" => .Bluetooth,
+        "sound" | "volume up" | "volume down" | "media play" | "media next" | "media previous" => .Sound,
+        "volume mute" | "volume mic" => .Mute,
+        "notifications" => .Bell,
+        "maximize" | "focus next" => .Zoom,
+        "close" => .Close,
+        _ => .Apps,
+    }
+}
+
+fn app_icon(i: u64, app: App) -> Option<Icon> {
+    if i < BUILTINS_COUNT { return .Some(command_icon(COMMANDS[i].1)) }
+    if app.terminal { return .Some(.Terminal) }
+    for word in std.text.lower(app.name).split_whitespace() {
+        match word {
+            "terminal" | "konsole" | "kitty" | "alacritty" | "foot" | "ghostty" | "wezterm" => return .Some(.Terminal),
+            "files" | "nautilus" | "dolphin" | "thunar" | "nemo" => return .Some(.Files),
+            "settings" | "preferences" => return .Some(.Settings),
+            "calculator" => return .Some(.Calculator),
+            "camera" | "screenshot" => return .Some(.Camera),
+            "monitor" | "htop" | "btop" => return .Some(.Monitor),
+            _ => {},
+        }
+    }
+    .None
+}
+
+fn monogram(name: str) -> str {
+    let out = ""
+    let letters = 0u64
+    for word in name.split_whitespace() {
+        if letters == 2 { break }
+        out.push(word[0..following(word, 0)].upper())
+        letters += 1
+    }
+    out
+}
+
+fn badge_ink(t: Theme, name: str) -> u32 {
+    let inks: [u32; 4] = [t.accent, 0xBEA4FF, 0x78D6BB, 0xF3B27A]
+    let bytes: [u8] = name
+    let sum = 0u64
+    for b in bytes { sum += b.to_u64() }
+    inks[sum % 4]
+}

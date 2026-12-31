@@ -1,17 +1,19 @@
 namespace vampire
 
+const BAR_HEIGHT: i32 = 36
+
 fn Desktop.apps_button(d: Desktop) -> Rect {
-    Rect { x: d.px(8), y: d.px(6), w: d.px(110), h: d.px(32) }
+    Rect { x: d.px(6), y: d.px(3), w: d.px(32), h: d.px(30) }
 }
 
 fn Desktop.power_button(d: Desktop, w: i32) -> Rect {
-    Rect { x: w - d.px(42), y: d.px(6), w: d.px(34), h: d.px(32) }
+    Rect { x: w - d.px(38), y: d.px(3), w: d.px(32), h: d.px(30) }
 }
 
 fn Desktop.desk_button(d: Desktop, i: u64, w: i32) -> Rect {
-    let x = d.px(132) + i.to_i32() * d.px(40)
-    let visible = x + d.px(40) <= d.bar_end(w)
-    Rect { x, y: d.px(7), w: if visible { d.px(36) } else { 0 }, h: d.px(30) }
+    let x = d.px(44) + i.to_i32() * d.px(29)
+    let visible = x + d.px(29) <= d.bar_end(w)
+    Rect { x, y: d.px(5), w: if visible { d.px(27) } else { 0 }, h: d.px(26) }
 }
 
 struct Bar {
@@ -23,7 +25,7 @@ struct Bar {
 }
 
 fn Desktop.bar_end(d: Desktop, w: i32) -> i32 {
-    w - std.num.max(d.px(122), d.px(62) + d.bar.widths[4])
+    w - std.num.max(d.px(98), d.px(56) + d.bar.widths[4])
 }
 
 fn Desktop.measure_bar(mut d: Desktop, c: Canvas, at: u64) needs { Host } {
@@ -74,10 +76,10 @@ fn Desktop.bar_items(d: Desktop, w: i32) -> Vec<BarItem> {
         (.Notices, "", 0), (.Bluetooth, g.bluetooth.clone(), 3),
     ]
     for (panel, text, slot) in offered {
-        let wide = if panel == .Notices { d.px(34) } else { d.bar.widths[slot] + d.px(16) }
+        let wide = if panel == .None { d.bar.widths[slot] + d.px(12) } else { d.px(30) }
         if (text.is_empty() && panel != .Notices) || right - wide < left { continue }
-        items.push(BarItem { at: Rect { x: right - wide, y: d.px(6), w: wide, h: d.px(32) }, text: text.clone(), panel })
-        right -= wide + d.px(6)
+        items.push(BarItem { at: Rect { x: right - wide, y: d.px(3), w: wide, h: d.px(30) }, text: text.clone(), panel })
+        right -= wide + d.px(2)
     }
     items
 }
@@ -96,46 +98,98 @@ fn Desktop.hint(d: Desktop) -> str {
     hint
 }
 
-priv fn top_bar(c: Canvas, d: Desktop, at: u64, here: bool) needs { Host } {
-    let t = c.t
-    let w = d.screens[at].w
-    c.fill(0, 0, w, c.px(44), t.background)
-    if here && d.overlay == .Apps { c.box(d.apps_button(), t.tint(46)) }
-    c.label(c.px(18), c.px(12), t.accent, "V A M P I R E")
-    for i in 0..d.desks.len() {
-        let button = d.desk_button(i, w)
-        if button.w == 0 { break }
-        let x = button.x
-        let showing = d.screens[at].desk == i
-        if showing {
-            c.fill(x, button.y, button.w, button.h, t.tint(60))
-            c.fill(x, button.y + button.h - c.px(2), button.w, c.px(2), t.accent)
-        } else if d.shown(i) is .Some(_) {
-            c.fill(x, button.y + button.h - c.px(2), button.w, c.px(2), t.line)
-        }
-        c.label(x + c.px(14), c.px(12), if showing { t.text } else { t.muted }, "${i + 1}")
-        if !d.desks[i].windows.is_empty() { c.fill(x + c.px(27), c.px(14), c.px(3), c.px(3), t.accent) }
-    }
-    let power = d.power_button(w)
-    if here && d.overlay == .Power { c.box(power, t.tint(46)) }
-    c.label(power.x + c.px(8), c.px(12), t.accent, "⏻")
-    c.label(power.x - c.px(10) - d.bar.widths[4], c.px(12), t.text, d.bar.labels[4])
-    for item in d.screens[at].items {
-        let b = item.at
-        let open = here && item.panel != .None && d.overlay == item.panel
-        if open { c.box(b, t.tint(46)) }
-        let ink = if open { t.text } else { t.muted }
-        if item.text.is_empty() { bell(c, b, if d.gauges.quiet { t.line } else { ink }, d.gauges.unread) }
-        else { c.label(b.x + c.px(8), c.px(12), ink, item.text) }
+fn Desktop.window_buttons(d: Desktop, at: u64) -> Option<Rect> {
+    let screen = d.screens[at]
+    if d.desks[screen.desk].windows.is_empty() { return .None }
+    let start = d.desk_button(d.desks.len(), screen.w).x + d.px(12)
+    let end = if screen.items.is_empty() { d.bar_end(screen.w) } else { screen.items[screen.items.len() - 1].at.x }
+    if end - start < d.px(60) { return .None }
+    .Some(Rect { x: start, y: d.px(3), w: d.px(28), h: d.px(30) })
+}
+
+fn beside(b: Rect) -> Rect { Rect { x: b.x + b.w, ..b } }
+
+fn Canvas.feedback(c: Canvas, d: Desktop, b: Rect, action: Action, active: bool) needs { Host } {
+    let reachable = d.overlay == .None || (popover(d.overlay) && action is .Show { overlay } && popover(overlay))
+    let over = reachable && d.hover == action && action != .Ignore
+    if over || active {
+        let amount = if over && d.pressed == action { 68u32 } else if active { 42u32 } else { 26u32 }
+        c.round(b, 7, blend(c.t.surface, c.t.text, amount))
     }
 }
 
-priv fn bell(c: Canvas, b: Rect, ink: u32, unread: bool) needs { Host } {
-    c.fill(b.x + c.px(16), b.y + c.px(8), c.px(2), c.px(2), ink)
-    c.fill(b.x + c.px(13), b.y + c.px(10), c.px(8), c.px(7), ink)
-    c.fill(b.x + c.px(11), b.y + c.px(17), c.px(12), c.px(3), ink)
-    c.fill(b.x + c.px(15), b.y + c.px(21), c.px(4), c.px(2), ink)
-    if unread { c.fill(b.x + b.w - c.px(9), b.y + c.px(6), c.px(5), c.px(5), c.t.accent) }
+priv fn first_line(s: str) -> str {
+    let lines = s.lines()
+    for line in lines { return line.clone() }
+    ""
+}
+
+priv fn Desktop.title(d: Desktop, id: u64, serve: bool) -> str needs { Wayland } {
+    if id == CALC { return "Calculator" }
+    if id == SYSTEM { return "System Monitor" }
+    let title = if serve { first_line(Wayland.title(id).to_str() ?? "") } else { "" }
+    if title.is_empty() { "Window" } else { title }
+}
+
+priv fn top_bar(c: Canvas, d: Desktop, at: u64, here: bool, serve: bool) needs { Host, Wayland } {
+    let t = c.t
+    let screen = d.screens[at]
+    let w = screen.w
+    let ws = d.desks[screen.desk]
+    Host.fill(c.r, 0, 0, w, c.px(BAR_HEIGHT), 0xDF000000 | t.background)
+    let search = d.apps_button()
+    if here { c.feedback(d, search, .Show { overlay: .Apps }, d.overlay == .Apps) }
+    c.icon(search, 18, t.text, .Search)
+    for i in 0..d.desks.len() {
+        let b = d.desk_button(i, w)
+        if b.w == 0 { break }
+        let showing = screen.desk == i
+        if here { c.feedback(d, b, .Select { desk: i, send: false }, showing) }
+        else if showing { c.round(b, 7, t.raised) }
+        let x = b.x + b.w / 2
+        c.caption().label_mid(x, c.px(9), if showing { t.text } else { t.muted }, "${i + 1}")
+        if showing || !d.desks[i].windows.is_empty() {
+            let size = if showing { c.px(10) } else { c.px(3) }
+            c.round(Rect { x: x - size / 2, y: c.px(27), w: size, h: c.px(2) }, 1, if showing { t.accent } else { t.muted })
+        }
+    }
+    let power = d.power_button(w)
+    if here { c.feedback(d, power, .Show { overlay: .Power }, d.overlay == .Power) }
+    c.icon(power, 16, t.text, .Power)
+    c.label_right(power.x - c.px(8), c.px(8), t.text, d.bar.labels[4])
+    let right = d.bar_end(w)
+    for item in screen.items {
+        let b = item.at
+        right = b.x
+        if item.panel == .None {
+            c.caption().label_mid(b.x + b.w / 2, c.px(9), t.text, item.text)
+            continue
+        }
+        if here { c.feedback(d, b, .Show { overlay: item.panel }, d.overlay == item.panel) }
+        let icon = match item.panel {
+            .Network => Icon.Network,
+            .Sound => if d.gauges.muted || d.gauges.volume == 0 { Icon.Mute } else { Icon.Sound },
+            .Bluetooth => Icon.Bluetooth,
+            _ => Icon.Bell,
+        }
+        let quiet = item.text == "Offline" || item.text == "Bluetooth off" || item.text == "Bluetooth blocked"
+            || (item.panel == .Notices && d.gauges.quiet)
+        c.icon(b, 18, if quiet { t.muted } else { t.text }, icon)
+        if item.panel == .Notices && d.gauges.unread {
+            c.round(Rect { x: b.x + c.px(20), y: b.y + c.px(4), w: c.px(6), h: c.px(6) }, 3, t.accent)
+        }
+    }
+    if d.window_buttons(at) is .Some(zoom) {
+        let close = beside(zoom)
+        if here {
+            c.feedback(d, zoom, .Zoom, ws.zoom)
+            c.feedback(d, close, .Close, false)
+        }
+        c.icon(zoom, 15, t.muted, if ws.zoom { .Restore } else { .Zoom })
+        c.icon(close, 15, if here && d.overlay == .None && d.hover == .Close { t.accent } else { t.muted }, .Close)
+        let x = close.x + close.w + c.px(6)
+        c.caption().label_in(x, c.px(9), right - x - c.px(10), t.text, d.title(ws.focused() ?? 0, serve))
+    }
 }
 
 fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Shots } {
@@ -169,17 +223,17 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
     }
     let area = d.area(d.screens[at])
     c.fill(0, 0, w, h, t.background)
-    if serve && ws.windows.is_empty() { c.backdrop(w, h) }
+    if serve { c.backdrop(w, h) }
     if serve { Wayland.draw_layers(false) }
-    let expanded = here && d.overlay != .None && panel(d, area).h > area.h
-    if d.cfg.bar && !expanded { top_bar(c, d, at, here) }
+    let expanded = here && d.face() != .None && panel(d, area).h > area.h
+    if d.cfg.bar && !expanded { top_bar(c, d, at, here, serve) }
     for i in 0..ws.windows.len() {
         let .Some(r) = ws.bounds(area, i) else { continue }
         let id = ws.windows[i]
         let active = here && ws.focus == i
         let edge = inset(r, d.cfg.gap)
         let body = d.content(r)
-        c.box(edge, if active { t.accent } else { t.line })
+        c.box(edge, if active && ws.windows.len() > 1 { blend(t.line, t.accent, 150) } else { t.line })
         c.box(body, t.surface)
         if id == CALC {
             d.calc.paint(c, body)
@@ -208,12 +262,16 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
         if serve { Wayland.draw_drag_icon() }
         return
     }
-    match d.overlay {
-        .Apps => launcher(c, d, area),
-        .Power => power_menu(c, d, area),
-        .Network | .Bluetooth | .Sound | .Notices => settings(c, d, area),
-        .Ask { act } => confirm(c, d, area, act),
-        _ => {},
+    if d.overlay != .None || d.fade.screen == at {
+        Host.opacity(d.fade.level)
+        match d.face() {
+            .Apps => launcher(c, d, area),
+            .Power => power_menu(c, d, area),
+            .Network | .Bluetooth | .Sound | .Notices => settings(c, d, area),
+            .Ask { act } => confirm(c, d, area, act),
+            _ => {},
+        }
+        Host.opacity(255)
     }
     if d.gauges.osd.kind != .None && d.overlay != .Sound { paint_osd(c, d.gauges.osd, w, h) }
     if serve { Wayland.draw_drag_icon() }
@@ -236,7 +294,11 @@ priv fn preview(c: Canvas, b: Rect, id: u64) needs { Host } {
 }
 
 fn Desktop.header(d: Desktop) -> i32 {
-    d.px(52) + if d.overlay == .Sound { d.px(48) } else { 0 }
+    match d.face() {
+        .Apps => d.px(64),
+        .Sound => d.px(100),
+        _ => d.px(52),
+    }
 }
 
 fn Desktop.visible_rows(d: Desktop, p: Rect) -> u64 {
@@ -244,19 +306,42 @@ fn Desktop.visible_rows(d: Desktop, p: Rect) -> u64 {
     std.num.min(8u64, (room / d.px(40)).to_u64())
 }
 
+fn popover(o: Overlay) -> bool { o == .Network || o == .Bluetooth || o == .Sound || o == .Notices }
+
+fn Desktop.anchor(d: Desktop) -> Option<Rect> {
+    if !d.cfg.bar { return .None }
+    let face = d.face()
+    for item in d.screens[d.on].items {
+        if item.panel == face { return .Some(item.at) }
+    }
+    .None
+}
+
 fn panel(d: Desktop, area: Rect) -> Rect {
-    let wide = d.overlay == .Network || d.overlay == .Bluetooth || d.overlay == .Sound || d.overlay == .Notices
-    let w = std.num.min(d.px(if wide { 520 } else { 420 }), area.w)
-    let rows = if d.overlay == .Power { d.acts().len() } else { 8u64 }
-    let wanted = if d.prompt is .Some(_) { d.px(190) } else if d.overlay is .Ask { .. } { d.px(150) }
-        else { d.header() + (rows.to_i32() + 1) * d.px(40) }
+    let face = d.face()
+    let drops = popover(face)
+    let w = std.num.min(d.px(if drops { 400 } else if face == .Apps { 520 } else { 420 }), area.w)
+    let lines = match face {
+        .Apps => 8u64,
+        .Power => d.acts().len(),
+        _ => std.num.max(1u64, std.num.min(8u64, d.rows.len())),
+    }
+    let asking = d.prompt is .Some(_) || face is .Ask { .. }
+    let wanted = if d.prompt is .Some(_) { d.px(190) } else if face is .Ask { .. } { d.px(150) }
+        else { d.header() + (lines.to_i32() + 1) * d.px(40) }
+    let top = if !drops || !d.cfg.bar { area.y } else { std.num.max(d.px(BAR_HEIGHT + 6), d.screens[d.on].edges.y + d.px(4)) }
+    let below = Rect { y: top, h: std.num.max(0, area.y + area.h - top), ..area }
     let tall = d.height()
-    let room = if wanted > area.h && tall > area.h { Rect { y: 0, h: tall, ..area } } else { area }
+    let room = if wanted > below.h && tall > below.h { Rect { y: 0, h: tall, ..area } } else { below }
     let h = std.num.min(wanted, room.h)
-    let p = Rect { x: area.x + (area.w - w) / 2, y: room.y + (room.h - h) / 2, w, h }
-    if wanted <= h || d.prompt is .Some(_) || d.overlay is .Ask { .. } { return p }
-    let fit = d.header() + (d.visible_rows(p).to_i32() + 1) * d.px(40)
-    Rect { y: room.y + std.num.max(0, (room.h - fit) / 2), h: std.num.min(fit, room.h), ..p }
+    let x = if drops {
+        let right = if d.anchor() is .Some(a) { a.x + a.w } else { area.x + area.w }
+        std.num.max(area.x, std.num.min(right, area.x + area.w) - w)
+    } else { area.x + (area.w - w) / 2 }
+    let p = Rect { x, y: if drops { room.y } else { room.y + (room.h - h) / 2 }, w, h }
+    if wanted <= h || asking { return p }
+    let fit = std.num.min(d.header() + (d.visible_rows(p).to_i32() + 1) * d.px(40), room.h)
+    Rect { y: if drops { room.y } else { room.y + std.num.max(0, (room.h - fit) / 2) }, h: fit, ..p }
 }
 
 fn Desktop.row_at(d: Desktop, p: Rect, i: u64) -> Rect {
@@ -277,56 +362,94 @@ fn Desktop.ask_button(d: Desktop, p: Rect, i: u64) -> Rect {
 
 fn Desktop.first_row(d: Desktop, p: Rect) -> u64 {
     let rows = d.visible_rows(p)
-    if d.choice < rows || rows == 0 { 0 } else { d.choice + 1 - rows }
+    let choice = if d.overlay == .None { d.fade.choice } else { d.choice }
+    if choice < rows || rows == 0 { 0 } else { choice + 1 - rows }
 }
+
+priv fn panel_ink(t: Theme) -> u32 { blend(t.surface, t.raised, 130) }
 
 priv fn frame(c: Canvas, p: Rect, title: str, ink: u32) needs { Host } {
-    c.fill(p.x - 1, p.y - 1, p.w + 2, p.h + 2, c.t.tint(92))
-    c.box(p, c.t.surface)
-    c.label_in(p.x + c.px(20), p.y + c.px(15), p.w - c.px(100), ink, title)
+    c.floating(p)
+    c.title().label_in(p.x + c.px(20), p.y + c.px(14), p.w - c.px(40), ink, title)
 }
 
-priv fn row(c: Canvas, b: Rect, chosen: bool, ink: u32) needs { Host } {
-    if !chosen { return }
-    c.box(b, c.t.tint(38))
-    c.fill(b.x, b.y + c.px(6), c.px(3), b.h - c.px(12), ink)
+priv fn divider(c: Canvas, p: Rect, y: i32) needs { Host } {
+    c.fill(p.x + c.px(16), y, p.w - c.px(32), 1, c.t.line)
+}
+
+priv fn row(c: Canvas, d: Desktop, b: Rect, action: Action, chosen: bool) needs { Host } {
+    let over = d.hover == action && action != .Ignore
+    let base = panel_ink(c.t)
+    let fill = if over && d.pressed == action { blend(base, c.t.accent, 120) }
+        else if chosen { blend(base, c.t.accent, 58) }
+        else if over { blend(base, c.t.text, 20) }
+        else { return }
+    c.round(b, 9, fill)
+}
+
+priv fn button(c: Canvas, d: Desktop, b: Rect, action: Action, fill: u32, ink: u32, label: str) needs { Host } {
+    let over = d.hover == action && action != .Ignore
+    let shade = if over && d.pressed == action { blend(fill, c.t.background, 70) } else if over { blend(fill, c.t.text, 28) } else { fill }
+    c.round(b, 9, shade)
+    let room = b.w - c.px(16)
+    c.label_in(b.x + (b.w - std.num.min(room, c.width(label))) / 2, b.y + (b.h - c.px(20)) / 2, room, ink, label)
 }
 
 priv fn footer(c: Canvas, p: Rect, s: str) needs { Host } {
-    c.label_in(p.x + c.px(20), p.y + p.h - c.px(30), p.w - c.px(40), c.t.muted, s)
+    c.caption().label_in(p.x + c.px(20), p.y + p.h - c.px(27), p.w - c.px(40), c.t.muted, s)
 }
 
 priv fn launcher(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     let t = c.t
     let p = panel(d, area)
-    if d.query.is_empty() { frame(c, p, "Type to search", t.muted) } else { frame(c, p, "${d.query}|", t.text) }
-    c.label_right(p.x + p.w - c.px(20), p.y + c.px(15), t.muted, "${d.hits.len()}")
-    c.fill(p.x + c.px(12), p.y + c.px(44), p.w - c.px(24), 1, t.line)
-    let colors: [u32; 4] = [t.accent, 0xBEA4FF, 0x78D6BB, 0xF3B27A]
+    c.floating(p)
+    let field = Rect { x: p.x + c.px(12), y: p.y + c.px(12), w: p.w - c.px(24), h: c.px(40) }
+    c.round(field, 11, blend(panel_ink(t), t.background, 160))
+    c.icon(Rect { w: c.px(40), ..field }, 17, t.muted, .Search)
+    let x = field.x + c.px(40)
+    let y = field.y + c.px(10)
+    let room = field.w - c.px(84)
+    if d.query.is_empty() { c.label_in(x + c.px(5), y, room, t.muted, "Search apps and actions") }
+    else { c.label_tail(x, y, room, t.text, d.query) }
+    if d.overlay == .Apps { c.fill(x + std.num.min(room, c.width(d.query)) + 1, y, std.num.max(1, c.px(2)), c.px(20), t.accent) }
+    c.caption().label_right(field.x + field.w - c.px(12), field.y + c.px(12), t.muted, "${d.hits.len()}")
     let first = d.first_row(p)
-    if d.hits.is_empty() { c.label(p.x + c.px(20), p.y + c.px(64), t.muted, "No matches") }
-    for i in 0..std.num.min(d.visible_rows(p), d.hits.len() - first) {
+    if d.hits.is_empty() { c.label(p.x + c.px(20), d.row_at(p, 0).y + c.px(10), t.muted, "No matches") }
+    for i in 0..std.num.min(d.visible_rows(p), d.hits.len() - std.num.min(first, d.hits.len())) {
         let app = d.hits[first + i]
         let b = d.row_at(p, i)
-        let ink = colors[app % 4]
-        row(c, b, d.choice == first + i, ink)
-        let left = b.x + c.px(13)
-        let top = b.y + c.px(7)
-        c.fill(left, top, c.px(24), c.px(24), ink)
+        row(c, d, b, d.pick(first + i), d.overlay == .Apps && d.choice == first + i)
         let name = d.apps[app].name
-        let terminal = app < BUILTINS_COUNT && COMMANDS[app].1 == "terminal"
-        let initial = if terminal { ">_" } else { first_letter(name) }
-        c.label(left + if terminal { c.px(3) } else { c.px(7) }, top + c.px(2), t.background, initial)
+        badge(c, Rect { x: b.x + c.px(10), y: b.y + (b.h - c.px(28)) / 2, w: c.px(28), h: c.px(28) }, app, d.apps[app])
         c.label_in(b.x + c.px(50), b.y + c.px(9), b.w - c.px(if b.w < c.px(300) { 60 } else { 160 }), t.text, name)
         if app < BUILTINS_COUNT && b.w >= c.px(300) {
-            c.label_right(b.x + b.w - c.px(14), b.y + c.px(9), t.muted, d.cfg.chord(parse_action(COMMANDS[app].1) ?? .Ignore))
+            c.caption().label_right(b.x + b.w - c.px(14), b.y + c.px(11), t.muted, d.cfg.chord(parse_action(COMMANDS[app].1) ?? .Ignore))
         }
     }
+    divider(c, p, p.y + p.h - c.px(36))
     footer(c, p, if p.w < c.px(390) { "Enter  Open     Esc  Close" } else { "Arrows  Select        Enter  Open        Esc  Close" })
 }
 
-priv fn first_letter(name: str) -> str {
-    name[0..following(name, 0)].upper()
+priv fn badge(c: Canvas, b: Rect, i: u64, app: App) needs { Host } {
+    let ink = badge_ink(c.t, app.name)
+    c.round(b, 8, ink)
+    if app_icon(i, app) is .Some(icon) {
+        c.icon(b, 18, ink_on(ink), icon)
+    } else {
+        let small = c.caption()
+        let letters = monogram(app.name)
+        small.label_mid(b.x + b.w / 2, b.y + (b.h - c.px(17)) / 2, ink_on(ink), letters)
+    }
+}
+
+priv fn act_icon(act: Act) -> Icon {
+    match act {
+        .Lock => .Lock,
+        .Sleep => .Moon,
+        .Logout => .Exit,
+        .Restart => .Restart,
+        .Shutdown => .Power,
+    }
 }
 
 priv fn power_menu(c: Canvas, d: Desktop, area: Rect) needs { Host } {
@@ -335,12 +458,15 @@ priv fn power_menu(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     frame(c, p, "Power", t.text)
     let acts = d.acts()
     let first = d.first_row(p)
-    for i in 0..std.num.min(d.visible_rows(p), acts.len() - first) {
+    for i in 0..std.num.min(d.visible_rows(p), acts.len() - std.num.min(first, acts.len())) {
+        let act = acts[first + i]
         let b = d.row_at(p, i)
-        let why = if acts[first + i] == .Sleep { d.sleep.reason() } else { "" }
-        row(c, b, d.choice == first + i, t.accent)
-        c.label(b.x + c.px(16), b.y + c.px(9), if why.is_empty() { t.text } else { t.muted }, act_label(acts[first + i]))
-        if !why.is_empty() { c.label_in(b.x + c.px(90), b.y + c.px(9), b.w - c.px(100), t.muted, why) }
+        let why = if act == .Sleep { d.sleep.reason() } else { "" }
+        row(c, d, b, d.pick(first + i), d.overlay == .Power && d.choice == first + i)
+        let ink = if why.is_empty() { t.text } else { t.muted }
+        c.icon(Rect { x: b.x + c.px(10), w: c.px(24), ..b }, 17, ink, act_icon(act))
+        c.label(b.x + c.px(44), b.y + c.px(9), ink, act_label(act))
+        if !why.is_empty() { c.label_in(b.x + c.px(130), b.y + c.px(9), b.w - c.px(140), t.muted, why) }
     }
     footer(c, p, if p.w < c.px(360) { if d.standalone { "Enter  Choose     Esc  Close" } else { "Simulated power actions" } }
         else if d.standalone { "Arrows  Select        Enter  Choose        Esc  Close" }
@@ -351,20 +477,19 @@ priv fn confirm(c: Canvas, d: Desktop, area: Rect, act: Act) needs { Host } {
     let t = c.t
     let p = panel(d, area)
     frame(c, p, "${act_label(act)}?", t.text)
-    c.label_in(p.x + c.px(20), p.y + c.px(48), p.w - c.px(40), t.muted, if act == .Logout { "Vampire closes, along with its apps." }
+    c.label_in(p.x + c.px(20), p.y + c.px(50), p.w - c.px(40), t.muted, if act == .Logout { "Vampire closes, along with its apps." }
         else if d.standalone { "Unsaved work in open apps will be lost." }
         else { "Simulated. Your computer stays on." })
-    let labels: [str; 2] = ["Cancel   Esc", "${act_label(act)}   Enter"]
-    for i in 0..2u64 {
-        let b = d.ask_button(p, i)
-        c.box(b, if i == 1 { t.tint(98) } else { t.raised })
-        let label = if b.w < c.px(160) { if i == 0 { "Cancel" } else { act_label(act) } } else { labels[i].clone() }
-        c.label_in(b.x + c.px(18), b.y + c.px(9), b.w - c.px(24), t.text, label)
-    }
+    let cancel = d.ask_button(p, 0)
+    let go = d.ask_button(p, 1)
+    let short = go.w < c.px(160)
+    button(c, d, cancel, .Show { overlay: d.resting() }, blend(panel_ink(t), t.text, 30), t.text, if short { "Cancel" } else { "Cancel   Esc" })
+    button(c, d, go, .Confirm { act }, t.accent, ink_on(t.accent), if short { act_label(act) } else { "${act_label(act)}   Enter" })
 }
 
 priv fn settings(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     let t = c.t
+    let face = d.face()
     let p = panel(d, area)
     if d.prompt is .Some(ask) {
         frame(c, p, ask.title, t.text)
@@ -373,22 +498,22 @@ priv fn settings(c: Canvas, d: Desktop, area: Rect) needs { Host } {
         footer(c, p, "Enter  ${if ask.entry { "Continue" } else { "Accept" }}        Esc  Cancel")
         return
     }
-    let (title, keys) = match d.overlay {
-        .Network => ("Network", "Enter  Connect or switch        Del  Forget        Esc  Close"),
-        .Bluetooth => ("Bluetooth", "Enter  Connect or switch        Del  Forget        Esc  Close"),
-        .Sound => ("Sound", "Left/Right  Volume      M  Mute      Enter  Choose      Esc  Close"),
-        _ => ("Notifications", "Enter  Switch or clear        Esc  Close"),
+    let (title, keys, empty) = match face {
+        .Network => ("Network", "Enter  Connect     Del  Forget     Esc  Close", "No networks found"),
+        .Bluetooth => ("Bluetooth", "Enter  Connect     Del  Forget     Esc  Close", "No devices found"),
+        .Sound => ("Sound", "Left/Right  Volume    M  Mute    Esc  Close", "No audio devices"),
+        _ => ("Notifications", "Enter  Switch or clear     Esc  Close", "No notifications"),
     }
     frame(c, p, title, t.text)
-    c.fill(p.x + c.px(12), p.y + c.px(44), p.w - c.px(24), 1, t.line)
-    if d.overlay == .Sound { volume_slider(c, d, p) }
-    if d.rows.is_empty() { c.label(p.x + c.px(20), d.row_at(p, 0).y + c.px(12), t.muted, "Nothing found yet") }
+    divider(c, p, p.y + c.px(44))
+    if face == .Sound { volume_slider(c, d, p) }
+    if d.rows.is_empty() { c.label(p.x + c.px(20), d.row_at(p, 0).y + c.px(9), t.muted, empty) }
     let first = d.first_row(p)
     for i in 0..std.num.min(d.visible_rows(p), d.rows.len() - std.num.min(first, d.rows.len())) {
         let line = d.rows[first + i]
         let b = d.row_at(p, i)
-        row(c, b, d.choice == first + i, t.accent)
-        if line.on { c.fill(b.x + c.px(13), b.y + c.px(16), c.px(6), c.px(6), t.accent) }
+        row(c, d, b, d.pick(first + i), d.overlay == face && d.choice == first + i)
+        if line.on { c.icon(Rect { x: b.x + c.px(6), w: c.px(18), ..b }, 13, t.accent, .Check) }
         let detail = if line.busy { "Working…" } else { line.detail.clone() }
         let narrow = b.w < c.px(340)
         let reserve = if narrow { if line.level >= 0 { 76 } else { 48 } } else { 190 }
@@ -397,7 +522,8 @@ priv fn settings(c: Canvas, d: Desktop, area: Rect) needs { Host } {
         if line.level >= 0 {
             for bar in 0..4i32 {
                 let tall = c.px(4) + bar * c.px(3)
-                c.fill(edge - c.px(21) + bar * c.px(6), b.y + c.px(26) - tall, c.px(4), tall, if line.level > bar * 25 { t.text } else { t.line })
+                c.round(Rect { x: edge - c.px(21) + bar * c.px(6), y: b.y + c.px(26) - tall, w: c.px(4), h: tall }, 2,
+                    if line.level > bar * 25 { t.text } else { t.line })
             }
             edge -= c.px(32)
         }
@@ -406,7 +532,7 @@ priv fn settings(c: Canvas, d: Desktop, area: Rect) needs { Host } {
             c.label_in(edge - std.num.min(room, c.width(detail)), b.y + c.px(9), room, t.muted, detail)
         }
     }
-    footer(c, p, if p.w < c.px(390) { "Enter  Choose     Esc  Close" } else { keys })
+    footer(c, p, if p.w < c.px(360) { "Enter  Choose     Esc  Close" } else { keys })
 }
 
 priv fn volume_slider(c: Canvas, d: Desktop, p: Rect) needs { Host } {
@@ -414,21 +540,24 @@ priv fn volume_slider(c: Canvas, d: Desktop, p: Rect) needs { Host } {
     let g = d.gauges
     let bar = d.sound_slider(p)
     let ink = if g.muted { t.muted } else { t.accent }
-    c.box(bar, t.line)
+    c.round(bar, 4, t.line)
     if g.volume >= 0 {
         let full = bar.w * g.volume / 100
-        c.fill(bar.x, bar.y, full, bar.h, ink)
-        c.fill(bar.x + full - c.px(4), bar.y - c.px(4), c.px(8), bar.h + c.px(8), t.text)
+        if full > 0 { c.round(Rect { w: full, ..bar }, 4, ink) }
+        let knob = c.px(18)
+        c.round(Rect { x: bar.x + full - knob / 2, y: bar.y + (bar.h - knob) / 2, w: knob, h: knob }, 9, t.text)
     }
     let mute = d.sound_mute(p)
+    let over = d.hover == .Mute && d.overlay == .Sound
+    if over { c.round(mute, 9, blend(panel_ink(t), t.text, if d.pressed == .Mute { 48 } else { 22 })) }
     c.label_right(mute.x + mute.w - c.px(6), p.y + c.px(58), ink, if g.volume < 0 { "—" } else { g.sound })
-    c.fill(p.x + c.px(12), p.y + c.px(92), p.w - c.px(24), 1, t.line)
+    divider(c, p, p.y + c.px(92))
 }
 
 priv fn text_box(c: Canvas, b: Rect, text: str, secret: bool, active: bool) needs { Host } {
     let t = c.t
-    c.fill(b.x - 1, b.y - 1, b.w + 2, b.h + 2, if active { t.accent } else { t.line })
-    c.box(b, t.background)
+    c.round(inset(b, -1), 10, if active { t.accent } else { t.line })
+    c.round(b, 9, t.background)
     let shown = ""
     if secret { for _ in text.chars() { shown.push("•") } } else { shown = text.clone() }
     if active { shown.push("|") }
@@ -465,7 +594,7 @@ priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } 
     let wide = std.num.min(c.px(360), w - c.px(40))
     let box = Rect { x: (w - wide) / 2, y: if compact { std.num.max(c.px(84), h / 2 - c.px(20)) } else { h / 2 - c.px(30) }, w: wide, h: c.px(44) }
     let above = if compact { c.px(54) } else { c.px(70) }
-    c.fill(box.x - c.px(24), box.y - above, box.w + c.px(48), above + c.px(150), t.surface)
+    c.round(Rect { x: box.x - c.px(24), y: box.y - above, w: box.w + c.px(48), h: above + c.px(150) }, 16, t.surface)
     if l.naming { text_box(c, Rect { y: box.y - c.px(52), ..box }, l.user, false, !l.busy()) }
     else { c.label_mid(w / 2, box.y - c.px(42), t.text, l.user) }
     text_box(c, box, l.secret, true, !l.naming && !l.busy())
@@ -477,8 +606,7 @@ priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } 
     if box.y + c.px(142) <= h {
         c.label_mid(w / 2, box.y + c.px(120), t.muted, if w < c.px(390) { "Tab  Name     F3  Power" } else { "Arrows  Person      Tab  Type a name      F3  Power" })
     }
-    let power = d.power_button(w)
-    c.label(power.x + c.px(8), c.px(12), t.text, "⏻")
+    c.icon(d.power_button(w), 16, t.text, .Power)
 }
 
 priv fn time_text(minutes: i32, full_day: bool) -> str {

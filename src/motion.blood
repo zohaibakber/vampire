@@ -1,0 +1,58 @@
+namespace vampire
+
+const OPEN_MS: u64 = 120
+const CLOSE_MS: u64 = 90
+
+@derive(Copy)
+struct Fade {
+    closing: Overlay = .None
+    choice: u64 = 0
+    screen: u64 = 0
+    from: u32 = 0
+    since: u64 = 0
+    running: bool = false
+    level: u32 = 255
+}
+
+@derive(Copy)
+struct Moment { overlay: Overlay, choice: u64, fade: Fade }
+
+fn fades(o: Overlay) -> bool {
+    o == .Apps || o == .Power || o == .Network || o == .Bluetooth || o == .Sound || o == .Notices || o is .Ask { .. }
+}
+
+fn Fade.span(f: Fade) -> u64 { if f.closing == .None { OPEN_MS } else { CLOSE_MS } }
+
+fn Fade.alpha(f: Fade, now: u64) -> u32 {
+    if !f.running { return 255 }
+    let span = f.span()
+    let left = span - std.num.min(span, now.saturating_sub(f.since))
+    let gone = (span * span - left * left).to_i64()
+    let goal = if f.closing == .None { 255i64 } else { 0i64 }
+    (f.from.to_i64() + (goal - f.from.to_i64()) * gone / (span * span).to_i64()).to_u32()
+}
+
+// The overlay to draw: the open one, or the one still fading away.
+fn Desktop.face(d: Desktop) -> Overlay { if d.overlay == .None { d.fade.closing } else { d.overlay } }
+
+fn Desktop.moment(d: Desktop) -> Moment { Moment { overlay: d.overlay, choice: d.choice, fade: d.fade } }
+
+fn Desktop.transition(mut d: Desktop, was: Moment, now: u64) {
+    if d.overlay == was.overlay { return }
+    d.fade = Fade {}
+    if d.cfg.reduce_motion || d.greeter { return }
+    let seen = was.fade.alpha(now)
+    let here = was.fade.screen == d.on
+    if fades(d.overlay) {
+        let from = if was.overlay == .None && was.fade.closing == d.overlay && here { seen } else { 0u32 }
+        d.fade = Fade { screen: d.on, from, since: now, running: true, level: from }
+    } else if d.overlay == .None && fades(was.overlay) {
+        d.fade = Fade { closing: was.overlay, choice: was.choice, screen: d.on, from: seen, since: now, running: true, level: seen }
+    }
+}
+
+fn Desktop.step_fade(mut d: Desktop, now: u64) {
+    if !d.fade.running { return }
+    if now.saturating_sub(d.fade.since) >= d.fade.span() { d.fade = Fade {} }
+    else { d.fade.level = d.fade.alpha(now) }
+}

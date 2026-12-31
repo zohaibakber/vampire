@@ -77,7 +77,9 @@ test "the shipped example is valid and matches the defaults" {
     let text = provide { std.sys.SystemFs } { std.sys.Fs.read_text("packaging/vampire.toml")? }
     let l = parse_config(text, SUPER)?
     assert l.problems.is_empty()
-    assert l.config == Config.default(SUPER)
+    let want = Config.default(SUPER)
+    want.appearance = "dark"
+    assert l.config == want
 }
 
 test "fewer workspaces never lose a window" {
@@ -114,4 +116,48 @@ test "a bad autostart entry or empty key command keeps what was there" {
     let l = merge([Layer { path: "system", doc: system }, Layer { path: "user", doc: user }], ALT)
     assert l.config.autostart == ["a"]
     assert l.problems.len() == 2
+}
+
+test "theme.appearance parses, validates, and infers prefer_dark from background" {
+    let d_cfg = parse_config("[theme]\nappearance = \"Dark\"", ALT)?
+    assert d_cfg.problems.is_empty()
+    assert d_cfg.config.appearance == "dark"
+    assert d_cfg.config.prefer_dark()
+
+    let l_cfg = parse_config("[theme]\nappearance = \"LIGHT\"", ALT)?
+    assert l_cfg.problems.is_empty()
+    assert l_cfg.config.appearance == "light"
+    assert !l_cfg.config.prefer_dark()
+
+    let bad = parse_config("[theme]\nappearance = \"sepia\"", ALT)?
+    assert bad.problems.len() == 1
+    assert bad.problems[0].contains("theme.appearance must be \"dark\" or \"light\"")
+    assert bad.config.appearance == ""
+
+    // Empty appearance falls back to background luminance.
+    let auto_dark = parse_config("[theme]\nbackground = \"#110f15\"", ALT)?
+    assert auto_dark.config.appearance == "" && auto_dark.config.prefer_dark()
+    let auto_light = parse_config("[theme]\nbackground = \"#f6f5f2\"", ALT)?
+    assert auto_light.config.appearance == "" && !auto_light.config.prefer_dark()
+
+    // Explicit appearance overrides background luminance.
+    let forced_dark = parse_config("[theme]\nappearance = \"dark\"\nbackground = \"#f6f5f2\"", ALT)?
+    assert forced_dark.config.prefer_dark()
+    let forced_light = parse_config("[theme]\nappearance = \"light\"\nbackground = \"#110f15\"", ALT)?
+    assert !forced_light.config.prefer_dark()
+}
+
+test "appearance actions parse and map to Moon icon" {
+    assert parse_action("appearance") == .Some(.Appearance { mode: .Toggle })
+    assert parse_action("appearance toggle") == .Some(.Appearance { mode: .Toggle })
+    assert parse_action("appearance dark") == .Some(.Appearance { mode: .Dark })
+    assert parse_action("dark mode") == .Some(.Appearance { mode: .Dark })
+    assert parse_action("appearance light") == .Some(.Appearance { mode: .Light })
+    assert parse_action("light mode") == .Some(.Appearance { mode: .Light })
+    assert parse_action("appearance sepia") == .None
+    assert parse_action("dark") == .None
+    assert parse_action("light") == .None
+    assert command_icon("appearance") == .Moon
+    assert command_icon("appearance dark") == .Moon
+    assert command_icon("appearance light") == .Moon
 }

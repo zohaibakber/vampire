@@ -186,17 +186,24 @@ def main():
     print("PASS: capabilities and server info")
 
     POP = (680, 52, 352, 120)
-    BELL = (300, 6, 618, 32)
+    BELL = (880, 4, 64, 30)
+    ACCENT = bytes((0x7B, 0x61, 0xFF))
+
+    def unread_dot():
+        data = region(*BELL)
+        return any(data[i:i + 3] == ACCENT for i in range(0, len(data), 3))
+
     pump(0.25)
     base_pop = region(*POP)
     base_bell = region(*BELL)
+    assert not unread_dot(), "unread dot before any notification"
 
     if subprocess.run(["which", "notify-send"], capture_output=True).returncode == 0:
         subprocess.run(["notify-send", "-t", "5000", "Hello", "<b>World</b> &amp; friends"], check=True)
     else:
         notify(summary="Hello", body="<b>World</b> &amp; friends", timeout=5000)
     wait_for(lambda: region(*POP) != base_pop, "popup to appear")
-    wait_for(lambda: region(*BELL) != base_bell, "bell unread dot")
+    wait_for(unread_dot, "bell unread dot")
     print("PASS: show notification and unread dot")
 
     id1 = notify(summary="First", body="one", timeout=0)
@@ -273,7 +280,7 @@ def main():
     key("Return")
     pump(0.25)
     assert region(*POP) == base_pop, "notification received while locked popped up on unlock!"
-    assert region(*BELL) != base_bell, "unread dot missing after locked notification"
+    wait_for(unread_dot, "unread dot after locked notification")
     close_n(l_crit)
     print("PASS: locked hides popups and counts unread")
 

@@ -54,6 +54,7 @@ enum TouchRole { Free, Shell, Slider, Client }
 @derive(Copy)
 struct TouchSlot {
     role: TouchRole = .Free
+    armed: bool = false
     screen: u64 = 0
     x: i32 = 0
     y: i32 = 0
@@ -86,7 +87,7 @@ fn touch_shell_down(mut d: Desktop, x: i32, y: i32) -> (TouchRole, Action) {
         let action = overlay_click(d, area, x, y, 272)
         return (if action is .SetVolume { .. } { TouchRole.Slider } else { TouchRole.Shell }, action)
     }
-    if !fullscreen && d.cfg.bar && y >= 0 && y < d.px(44) {
+    if !fullscreen && d.cfg.bar && y >= 0 && y < d.px(BAR_HEIGHT) {
         let action = d.bar_click(x, y)
         if action != .Ignore { return (.Shell, action) }
         let desk = click(d, area, x, y)
@@ -152,6 +153,11 @@ fn Touch.down(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i32
     }
     if role != .Free {
         t.slots[idx].role = role
+        if role == .Shell && action != .Ignore && action != .Redraw && !d.overlay.secure() {
+            if d.pressed != .Ignore { return .Ignore }
+            t.slots[idx].armed = true
+            return d.arm(action)
+        }
         return action
     }
     if serve && d.overlay == .None && Wayland.touch_layer_down(id, slot, x, y, false) {
@@ -169,6 +175,7 @@ fn Touch.motion(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i
     if d.overlay == .Shoot && t.slots[idx].role == .Shell {
         return d.framed(MOTION, Event { code: 272, x, y })
     }
+    if t.slots[idx].armed { d.point(d.shell_hit(x, y)) }
     match t.slots[idx].role {
         .Slider if d.overlay == .Sound => .SetVolume { percent: slider_percent(d.sound_slider(panel(d, d.work())), x) },
         .Client if serve => {
@@ -183,10 +190,12 @@ fn Touch.up(mut t: Touch, mut d: Desktop, id: i32, x: i32, y: i32, serve: bool) 
     if !touch_valid(id) { return .Ignore }
     let idx = id.to_u64()
     let role = t.slots[idx].role
+    let armed = t.slots[idx].armed
     t.slots[idx] = TouchSlot {}
     if d.overlay == .Shoot && role == .Shell {
         return d.framed(BUTTON_UP, Event { code: 272, x, y })
     }
+    if armed { return d.commit_press(d.shell_hit(x, y)) }
     if role == .Client && serve { Wayland.touch_up(id) }
     .Ignore
 }

@@ -55,6 +55,7 @@ struct SettingDef {
 
 fn setting_catalog() -> Vec<SettingDef> {
     [
+        SettingDef { page: .Appearance, title: "Appearance", keywords: "dark light mode os system theme", section: "theme", key: "appearance", kind: .Custom },
         SettingDef { page: .Appearance, title: "Theme presets", keywords: "dark light palette", section: "theme", key: "", kind: .Custom },
         SettingDef { page: .Appearance, title: "Accent colour", keywords: "color highlight", section: "theme", key: "accent", kind: .Custom },
         SettingDef { page: .Appearance, title: "Background colour", keywords: "color", section: "theme", key: "background", kind: .Custom },
@@ -75,6 +76,7 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Windows, title: "First window width", keywords: "split percent master tile", section: "layout", key: "split_percent", kind: .Slider { lo: 20, hi: 80, step: 1, unit: "%" } },
         SettingDef { page: .Panel, title: "Show top bar", keywords: "waybar hide show", section: "panel", key: "show", kind: .Toggle { desc: "Turn off to run your own panel, such as Waybar." } },
         SettingDef { page: .Panel, title: "24-hour clock", keywords: "time am pm format", section: "panel", key: "clock_24h", kind: .Toggle { desc: "Show 14:30 instead of 2:30 PM." } },
+        SettingDef { page: .Panel, title: "Reduce motion", keywords: "animation transitions", section: "panel", key: "reduce_motion", kind: .Toggle { desc: "Open and close panels instantly." } },
         SettingDef { page: .Panel, title: "Key hints", keywords: "bottom bar reminders", section: "panel", key: "hints", kind: .Toggle { desc: "Show the bottom bar with shortcut reminders." } },
         SettingDef { page: .Keyboard, title: "Mod key", keywords: "super alt ctrl modifier", section: "keyboard", key: "mod", kind: .Choice { options: ["Super", "Alt", "Ctrl"] } },
         SettingDef { page: .Keyboard, title: "Keyboard layout", keywords: "xkb language us de", section: "keyboard", key: "layout", kind: .Custom },
@@ -118,7 +120,7 @@ fn config_int(cfg: Config, section: str, key: str) -> i32 {
 }
 
 fn config_bool(cfg: Config, section: str, key: str) -> bool {
-    match "$section.$key" { "panel.show" => cfg.bar, "panel.clock_24h" => cfg.clock_24h, "panel.hints" => cfg.hints, _ => false }
+    match "$section.$key" { "panel.show" => cfg.bar, "panel.clock_24h" => cfg.clock_24h, "panel.hints" => cfg.hints, "panel.reduce_motion" => cfg.reduce_motion, _ => false }
 }
 
 fn config_str(cfg: Config, section: str, key: str) -> str {
@@ -142,6 +144,31 @@ fn theme_presets() -> Vec<ThemePreset> {
         ThemePreset { name: "Paper", theme: Theme { background: 0xF6F5F2, surface: 0xFFFFFF, raised: 0xEAE7E0, line: 0xD4CFC4, text: 0x1C1917, muted: 0x645E56, accent: 0xE11D48 } },
         ThemePreset { name: "Snow", theme: Theme { background: 0xF4F7FB, surface: 0xFFFFFF, raised: 0xE6EDF5, line: 0xCBD5E1, text: 0x0F172A, muted: 0x475569, accent: 0x2563EB } },
     ]
+}
+
+fn base_theme_for(want_dark: bool) -> Theme {
+    let target = if want_dark { "Vampire" } else { "Paper" }
+    for p in theme_presets() { if p.name == target { return p.theme } }
+    Theme {}
+}
+
+fn plan_appearance(cfg: Config, want_dark: bool) -> Vec<TomlChange> {
+    let edits: Vec<TomlChange> = [
+        .Set {
+            at: TomlKey { section: "theme", key: "appearance" }
+            value: format_toml_str(if want_dark { "dark" } else { "light" })
+        }
+    ]
+    if is_light_rgb(cfg.theme.background) == want_dark {
+        let base = base_theme_for(want_dark)
+        for k in 1..COLOR_KEYS.len {
+            edits.push(.Set {
+                at: TomlKey { section: "theme", key: COLOR_KEYS[k].0.clone() }
+                value: format_toml_str(format_hex(theme_color_at(base, k)))
+            })
+        }
+    }
+    edits
 }
 
 const COLOR_KEYS: [(str, str); 7] = [

@@ -93,8 +93,7 @@ fn touch_shell_down(mut d: Desktop, x: i32, y: i32) -> (TouchRole, Action) {
         if desk is .Select { .. } { return (.Shell, desk) }
     }
     let action = if fullscreen { Action.Ignore } else { click(d, area, x, y) }
-    if action is .Focus { index, close } {
-        if close { return (.Shell, action) }
+    if action is .Focus { index } {
         let desk = d.active()
         d.desks[desk].focus = index
         let .Some(hit) = target(d, d.on, x, y) else { return (.Shell, .Redraw) }

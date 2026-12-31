@@ -108,7 +108,7 @@ start_ptr_drag() {
 start_client src
 start_client dst
 for n in src dst; do
-    await "$n tiled" has "$n" 'ready 502 527'
+    await "$n tiled" has "$n" 'ready 502 560'
 done
 
 await 'seat caps without touch' has src 'caps 3'
@@ -233,7 +233,7 @@ send_cmd dst 'add_sub 20 20 100 100'
 await 'dst subsurface ready' has dst 'ready_sub'
 send_cmd src 'arm_drag 3 text/plain sub-data 0 0 0 normal'
 start_ptr_drag src 100 200
-"$tmp/probe" move 560 120
+"$tmp/probe" move 560 87
 await 'drag entered subsurface' has dst 'dnd_enter sub 1 3 .*'
 "$tmp/probe" up
 await 'subsurface received data' has dst 'dnd_received text/plain sub-data'
@@ -243,13 +243,13 @@ await 'input region' seen dst 'sub_input' 1
 in_main=$(count dst 'dnd_enter main .*') in_sub=$(count dst 'dnd_enter sub .*')
 send_cmd src 'arm_drag 3 text/plain hole 0 0 0 normal'
 start_ptr_drag src 100 200
-"$tmp/probe" move 560 120
+"$tmp/probe" move 560 87
 await 'the hole leads to the window' seen dst 'dnd_enter main .*' $((in_main + 1))
-"$tmp/probe" move 586 147
+"$tmp/probe" move 586 114
 await 'the rest is the subsurface' seen dst 'dnd_enter sub .*' $((in_sub + 1))
 send_cmd dst 'sub_input 0 0 0 0 0 0 0 0'
 await 'empty input region' seen dst 'sub_input' 2
-"$tmp/probe" move 590 150
+"$tmp/probe" move 590 117
 await 'an empty region takes nothing' seen dst 'dnd_enter main .*' $((in_main + 2))
 "$tmp/probe" key Escape
 "$tmp/probe" up
@@ -259,7 +259,7 @@ send_cmd dst 'add_popup 150 20'
 await 'dst popup ready' has dst 'ready_popup'
 send_cmd src 'arm_drag 3 text/plain popup-data 0 0 0 normal'
 start_ptr_drag src 100 200
-"$tmp/probe" move 700 130
+"$tmp/probe" move 700 97
 await 'drag entered popup' has dst 'dnd_enter popup 1 3 .*'
 "$tmp/probe" up
 await 'popup received data' has dst 'dnd_received text/plain popup-data'
@@ -285,7 +285,7 @@ await 'target death cancelled source' seen src 'src_cancelled' 6
 kill -0 "$server"
 
 start_client dst2
-await 'dst2 tiled' has dst2 'ready 502 527'
+await 'dst2 tiled' has dst2 'ready 502 560'
 send_cmd dst2 'target_mode accept 3 1 text/plain'
 send_cmd src 'arm_drag 3 text/plain kill-src 1 -16 -16 normal'
 start_ptr_drag src 100 200
@@ -298,7 +298,7 @@ await 'source death sent leave to target' has dst2 'dnd_leave'
 kill -0 "$server"
 
 start_client src2
-await 'src2 tiled' has src2 'ready 502 527'
+await 'src2 tiled' has src2 'ready 502 560'
 send_cmd src2 'arm_drag 3 text/plain destroy-orig 0 0 0 normal'
 start_ptr_drag src2 620 220
 "$tmp/probe" move 100 220
@@ -357,7 +357,7 @@ await 'after_finish error' has p7 'proto_error wl_data_offer 3'
 echo 'PASS: protocol misuse posts spec error codes.'
 
 start_client t2
-await 't2 tiled' has t2 'ready 502 527'
+await 't2 tiled' has t2 'ready 502 560'
 touch_cmd attach
 await 'dst2 sees touch cap' has dst2 'caps 7'
 await 't2 sees touch cap' has t2 'caps 7'
@@ -404,15 +404,17 @@ await 'touch outside dismissed overlay' seen dst2 'kbd enter' 2
 
 touch_cmd 'down 52 0.971 0.105'
 touch_cmd 'up 52 0.971 0.105'
-await 'touch closed right tile' has t2 'closed'
+await 'touch at the top right reaches the client' has t2 'touch_down main 0 484 15'
+VAMPIRE_SOCKET="$tmp/$socket.sock" "${VAMPIRE:-$root/vampire}" ctl close
+await 'close focused tile' has t2 'closed'
 
 WAYLAND_DISPLAY=$socket SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings=$!
 pids+=("$settings")
-await 'Settings on its first page' is_pixel 535 155 '#FF617B'
-touch_cmd 'down 60 0.563 0.286'
-touch_cmd 'up 60 0.563 0.286'
-await 'a tap turning the page' is_pixel 535 189 '#FF617B'
+await 'Settings on its first page' is_pixel 535 122 '#FF617B'
+touch_cmd 'down 60 0.563 0.236'
+touch_cmd 'up 60 0.563 0.236'
+await 'a tap turning the page' is_pixel 535 156 '#FF617B'
 kill "$settings"
 
 touch_cmd detach

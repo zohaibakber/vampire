@@ -195,7 +195,7 @@ extern service Wayland {
     fn activation() -> u64 = "vp_activation"
     fn fullscreen(id: u64) -> bool = "vp_fullscreen"
     fn close(id: u64) = "vp_close"
-    fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, active: bool) -> Option<std.ffi.CStr> = "vp_draw"
+    fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, active: bool) = "vp_draw"
     fn draw_popups() = "vp_draw_popups"
     fn popup_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_popup_pointer"
     fn popup_held() -> bool = "vp_popup_held"

@@ -87,7 +87,7 @@ start() {
     DISPLAY=$nested "$tmp/probe" >"$tmp/$1.log" 2>&1 &
     app=$!
     pids+=("$app")
-    await "$1 tile" has "$1" 'tile 12 87 1016 527'
+    await "$1 tile" has "$1" 'tile 12 54 1016 560'
 }
 start one
 xp=$(pgrep -P "$server" -x Xwayland)
@@ -95,11 +95,9 @@ await 'X window' is_pixel 20 100 '#00A000'
 await 'focus on the first window' has one focus
 "$tmp/xtest" key a
 await keyboard has one 'key 38'
-caption() { import -window Vampire -crop 160x24+20+58 -depth 8 rgb:- | cksum; }
-initial=$(caption)
 "$tmp/xtest" key c
-changed() { [[ $(caption) != "$initial" ]]; }
-await 'title change' changed
+await 'title update key' has one 'key 54'
+await 'client fills the top of the tile' is_pixel 20 54 '#00A000'
 if [[ ${IDLE:-0} == 1 ]]; then
     ticks() { awk '{print $14+$15}' "/proc/$server/stat"; }
     sleep 1
@@ -107,11 +105,11 @@ if [[ ${IDLE:-0} == 1 ]]; then
     sleep 10
     echo "Idle ticks: $(( $(ticks) - before ))"
 fi
-"$tmp/xtest" click 112 137
+"$tmp/xtest" click 112 104
 await pointer has one 'button 100 50'
-await menu is_pixel 132 147 '#0033FF'
+await menu is_pixel 132 114 '#0033FF'
 if [[ -n ${SCREENSHOT:-} ]]; then import -window Vampire "$SCREENSHOT"; fi
-"$tmp/xtest" click 145 170
+"$tmp/xtest" click 145 137
 await 'menu click' has one 'menu 13 23'
 DISPLAY=$nested "$tmp/probe" interrupt >"$tmp/partial.log" &
 partial=$!
@@ -134,6 +132,8 @@ await 'Wayland copy' selected
 DISPLAY=$nested timeout 4 "$tmp/probe" paste >"$tmp/out"
 cmp "$tmp/input" "$tmp/out"
 "$tmp/xtest" click 1009 69
+await 'former close button belongs to the client' has one 'button 997 15'
+VAMPIRE_SOCKET="$tmp/$socket.sock" "${VAMPIRE:-$root/vampire}" ctl close
 await close has one closed
 start two
 kill -KILL "$app"
@@ -145,11 +145,11 @@ start four
 [[ $(pgrep -P "$server" -x Xwayland) != "$xp" ]]
 DISPLAY=$nested "$tmp/probe" >"$tmp/five.log" 2>&1 &
 pids+=("$!")
-await 'left tile' has four 'tile 12 87 502 527'
-await 'right tile' has five 'tile 526 87 502 527'
+await 'left tile' has four 'tile 12 54 502 560'
+await 'right tile' has five 'tile 526 54 502 560'
 await 'focus on the new window' has five focus
 "$tmp/xtest" key b
 await fullscreen has five 'tile 0 0 1040 660'
 "$tmp/xtest" key b
-await 'restore tile' seen five 'tile 526 87 502 527' 3
+await 'restore tile' seen five 'tile 526 54 502 560' 3
 echo 'Xwayland OK'

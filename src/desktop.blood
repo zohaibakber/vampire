@@ -135,13 +135,7 @@ fn Desktop.area(d: Desktop, s: Screen) -> Rect {
 fn Desktop.work(d: Desktop) -> Rect { d.area(d.screens[d.on]) }
 
 fn Desktop.content(d: Desktop, r: Rect) -> Rect {
-    let g = d.cfg.gap + 1
-    Rect { x: r.x + g, y: r.y + g + d.px(33), w: r.w - 2 * g, h: r.h - 2 * g - d.px(33) }
-}
-
-fn Desktop.close_button(d: Desktop, r: Rect) -> Rect {
-    let edge = inset(r, d.cfg.gap)
-    Rect { x: edge.x + edge.w - d.px(35), y: edge.y, w: d.px(35), h: d.content(r).y - edge.y }
+    inset(r, d.cfg.gap + 1)
 }
 
 fn Desktop.open(mut d: Desktop, id: u64) {

@@ -4,13 +4,23 @@ test "density defaults are bounded and bad physical dimensions are ignored" {
     assert density_size(1.5) == 21
     assert density_size(4.0) == 32
     assert density_size(0.0) == 14
-    assert physical_size(3840, 2160, 508, 286) == 28
     assert physical_size(3840, 2160, 0, 0) == 14
     assert physical_size(3840, 2160, 160, 290) == 14
     assert physical_size(1920, 1080, 510, 287) == 14
     assert !merge([], ALT).explicit_size
     let doc = toml.parse("[theme]\nfont_size = 14\n")?
     assert merge([Layer { path: "test", doc }], ALT).explicit_size
+}
+
+test "automatic scaling keeps a usable workspace on small high-density screens" {
+    let size = physical_size(1366, 768, 260, 140)
+    assert size == 14 && Config { font_size: size }.scale() == 120
+    let d = Desktop { screens: [Screen { w: 1366, h: 768 }] }
+    d.configure(Config { font_size: size })
+    assert d.content(d.work()) == Rect { x: 12, y: 54, w: 1342, h: 668 }
+    assert physical_size(768, 1366, 140, 260) == 14
+    assert physical_size(1920, 1080, 260, 146) == 19
+    assert physical_size(3840, 2160, 508, 286) == 28
 }
 
 test "scaled controls fit their panels and their centres select the drawn action" {
@@ -50,9 +60,9 @@ test "scaled controls fit their panels and their centres select the drawn action
         assert overlay_click(d, area, button.x + button.w / 2, button.y + button.h / 2, 272) == .Confirm { act: .Logout }
         d.show(.None)
         d.open(CALC)
-        let close = d.close_button(area)
-        assert click(d, area, close.x + close.w / 2, close.y + close.h / 2) == .Focus { index: 0, close: true }
-        let body = d.content(d.area(Screen { w, h }))
+        let body = d.content(area)
+        assert body == inset(area, d.cfg.gap + 1)
+        assert click(d, area, body.x + body.w - 1, body.y) == .Focus { index: 0 }
         let seven = d.calc.button_rect(body, 4)
         d.calc.click(body, seven.x + seven.w / 2, seven.y + seven.h / 2)
         assert d.calc.entry == "7"

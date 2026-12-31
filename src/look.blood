@@ -73,7 +73,9 @@ fn physical_size(w: i32, h: i32, mm_w: i32, mm_h: i32) -> i32 {
     let x = w.to_f32() / mm_w.to_f32()
     let y = h.to_f32() / mm_h.to_f32()
     if x < y * 0.9 || x > y * 1.1 || x > 24.0 { return 14 }
-    density_size(x * 25.4 / 96.0)
+    // Keep at least 768 logical pixels on the short edge when scaling up.
+    let limit = std.num.max(14, std.num.min(w, h) * 14 / 768)
+    std.num.min(limit, density_size(x * 25.4 / 96.0))
 }
 
 fn default_size(win: Window, primary: Screen, direct: bool) -> i32 needs { Host } {

@@ -24,14 +24,13 @@ static xcb_atom_t atoms[COUNT];
 #define A(a) atoms[A##a]
 static xcb_connection_t *conn;
 static uint32_t root, manager, focused;
-enum { LIMIT_X = 512, PROPS = 7 };
+enum { LIMIT_X = 512, PROPS = 5 };
 typedef struct {
     uint32_t id, parent;
     uint64_t serial, surface;
     int x, y, w, h;
     bool menu, mapped, input, take, del, full;
     enum { SAYS_NOTHING, SAYS_MENU, SAYS_PICTURE } kind;
-    char title[512], legacy[512];
     unsigned pending[PROPS];
     bool again[PROPS];
 } Window;
@@ -67,7 +66,7 @@ static void publish(Window *w) {
     if (!w->surface) return;
     bool icon = drag_icon(w);
     Window *p = icon ? NULL : find_window(w->parent);
-    vp_x_window(w->surface, w->id, *w->title ? w->title : w->legacy, p ? p->surface : 0,
+    vp_x_window(w->surface, w->id, p ? p->surface : 0,
                 w->x - (p ? p->x : 0), w->y - (p ? p->y : 0), w->menu, w->full, icon);
 }
 static void pair_window(Window *w) {
@@ -188,19 +187,14 @@ static bool properties(void) {
                 uint32_t *v = xcb_get_property_value(r);
                 int len = xcb_get_property_value_length(r), n = r->format == 32 ? len / 4 : 0;
                 bool old_input = w->input, old_take = w->take;
-                if (i < 2) {
-                    char *s = i ? w->legacy : w->title;
-                    int bytes = r->format == 8 ? SDL_min(len, 511) : 0;
-                    memcpy(s, v, bytes);
-                    s[bytes] = 0;
-                } else if (i == 2) {
+                if (props[i] == A(WM_PROTOCOLS)) {
                     w->del = contains(v, n, A(WM_DELETE_WINDOW));
                     w->take = contains(v, n, A(WM_TAKE_FOCUS));
-                } else if (i == 3)
+                } else if (props[i] == XCB_ATOM_WM_HINTS)
                     w->input = n < 2 || !(v[0] & 1) || v[1];
-                else if (i == 4) {
+                else if (props[i] == XCB_ATOM_WM_TRANSIENT_FOR) {
                     if (n) w->parent = v[0];
-                } else if (i == 5)
+                } else if (props[i] == A(_NET_WM_STATE))
                     w->full = contains(v, n, A(_NET_WM_STATE_FULLSCREEN));
                 else
                     w->kind = window_kind(v, n);
@@ -261,7 +255,7 @@ static void event(xcb_generic_event_t *e) {
         Window *w = find_window(((xcb_destroy_notify_event_t *)e)->window);
         if (!w) break;
         if (focused == w->id) x_focus(0);
-        if (w->surface) vp_x_window(w->surface, 0, NULL, 0, 0, 0, false, false, false);
+        if (w->surface) vp_x_window(w->surface, 0, 0, 0, 0, false, false, false);
         w->mapped = false;
         w->surface = w->serial = 0;
         if (type == XCB_DESTROY_NOTIFY) {
@@ -373,7 +367,7 @@ static bool xwm_start(int fd) {
         free(r);
     }
     memcpy(props,
-           (uint32_t[]){A(_NET_WM_NAME), XCB_ATOM_WM_NAME, A(WM_PROTOCOLS), XCB_ATOM_WM_HINTS,
+           (uint32_t[]){A(WM_PROTOCOLS), XCB_ATOM_WM_HINTS,
                         XCB_ATOM_WM_TRANSIENT_FOR, A(_NET_WM_STATE), A(_NET_WM_WINDOW_TYPE)},
            sizeof props);
     manager = xcb_generate_id(conn);

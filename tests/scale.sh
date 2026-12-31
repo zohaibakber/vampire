@@ -92,22 +92,22 @@ def check(x,y,expected):
     if got != expected: sys.exit(f"{x},{y}: {got:06x} != {expected:06x}")
 def px(x): return (x*s+60)//120
 for x in range(1016):
-    for y in (0,526):
-        check(x+12,y+87,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
-for y in range(527):
+    for y in (0,559):
+        check(x+12,y+54,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
+for y in range(560):
     for x in (0,1015):
-        check(x+12,y+87,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
+        check(x+12,y+54,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
 for x,y,w,h,color in [(40,32,32,16,0x00ff00),(120,80,40,24,0xff0000)]:
-    check(12+px(x),87+px(y),color)
-    check(11+px(x+w),86+px(y+h),color)
-    assert pixel(12+px(x+w),87+px(y)) != color
+    check(12+px(x),54+px(y),color)
+    check(11+px(x+w),53+px(y+h),color)
+    assert pixel(12+px(x+w),54+px(y)) != color
 check(1039,px(4),255)
 check(0,px(16)-1,255)
 assert pixel(0,px(16)) != 255
 ' "$1" "${2:-}" 2>"$tmp/pixels.log"
 }
 point() {
-    python3 - "$((left + 12 + $1))" "$((top + 87 + $2))" <<'PY'
+    python3 - "$((left + 12 + $1))" "$((top + 54 + $2))" <<'PY'
 import ctypes as c, sys
 x = c.CDLL("libX11.so.6")
 x.XOpenDisplay.restype = c.c_void_p
@@ -138,7 +138,7 @@ for pair in '1 120' '1.25 150' '2 240' '1.5 180'; do
     read -r factor scale <<<"$pair"
     if ((scale != 120)); then settings "$factor"; fi
     n=$(((scale+119)/120))
-    await has app "tile $scale $n $n $(logical 1016) $(logical 527)"
+    await has app "tile $scale $n $n $(logical 1016) $(logical 560)"
     await has app "output $(logical 1040) $(logical 660)"
     await has app "panel $(logical 1040) 12"
     await pixels "$scale"
@@ -147,7 +147,7 @@ for pair in '1 120' '1.25 150' '2 240' '1.5 180'; do
     point $((52*scale/120)) $((40*scale/120)) sub 12 8
     point $((132*scale/120)) $((88*scale/120)) menu 12 8
     await arrow hidden
-    point $((80*scale/120-12)) $((8*scale/120-87)) panel 80 4
+    point $((80*scale/120-12)) $((8*scale/120-54)) panel 80 4
     await arrow hidden
     if ((scale == 120)); then
         await color 75 3 FFFF00
@@ -161,7 +161,7 @@ wait "$app" || true
 "$tmp/probe" legacy >"$tmp/legacy.log" 2>&1 &
 legacy=$!
 pids+=("$legacy")
-await has legacy "tile 0 0 2 $(logical 1016) $(logical 527)"
+await has legacy "tile 0 0 2 $(logical 1016) $(logical 560)"
 await pixels 180 legacy
 kill "$legacy"
 wait "$legacy" || true
@@ -172,21 +172,21 @@ exec {client}<>"$tmp/client"
 "$tmp/dnd" client scaled <"$tmp/client" >"$tmp/drag.log" 2>&1 &
 drag=$!
 pids+=("$drag")
-await has drag 'ready 677 351'
+await has drag 'ready 677 373'
 echo attach >&"$touch"
 await has drag 'caps 7'
 echo 'down 1 0.15 0.35' >&"$touch"
-await has drag 'touch_down main 0 96 96'
+await has drag 'touch_down main 0 96 118'
 echo 'motion 1 0.30 0.35' >&"$touch"
-await has drag 'touch_motion 0 200 96'
+await has drag 'touch_motion 0 200 118'
 echo 'up 1 0.30 0.35' >&"$touch"
 echo 'arm_drag 3 text/plain scaled 1 -16 -16 normal' >&"$client"
 await grep -q '^did arm_drag' "$tmp/drag.log"
-"$tmp/dnd" down 162 237
+"$tmp/dnd" down 162 204
 await has drag 'dnd_enter main 1 3 100 100'
-"$tmp/dnd" move 312 237
+"$tmp/dnd" move 312 204
 await has drag 'dnd_motion 200 100'
-await color 290 215 FF00FF
+await color 290 182 FF00FF
 "$tmp/dnd" up
 kill "$drag"
 wait "$drag" || true
@@ -202,7 +202,7 @@ w.set_child(Gtk.Label(label="Scaled"))
 loop = GLib.MainLoop()
 def painted(clock):
     surface = w.get_surface()
-    if surface and surface.get_width() == 677 and surface.get_height() == 351:
+    if surface and surface.get_width() == 677 and surface.get_height() == 373:
         assert surface.get_scale() == 1.5
         loop.quit()
 w.present()
@@ -216,13 +216,13 @@ accent() { color "$1" "$2" FF617B; }
 SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings_pid=$!
 pids+=("$settings_pid")
-await accent 25 175
+await accent 25 142
 settings 2
-await accent 29 204
-if accent 29 195; then exit 1; fi
-"$tmp/dnd" down 132 259
+await accent 29 171
+if accent 29 162; then exit 1; fi
+"$tmp/dnd" down 132 226
 "$tmp/dnd" up
-await accent 29 259
+await accent 29 226
 kill "$settings_pid"
 wait "$settings_pid" || true
 echo 'PASS: Settings repainted at native density.'

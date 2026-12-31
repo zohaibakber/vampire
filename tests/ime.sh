@@ -100,14 +100,14 @@ start_proc() {
 send() { printf '%s\n' "$2" >&"$1"; }
 
 start_proc app1_pid app1_fd app1 app app1 ff00a000
-await 'app1 to render' has app1 'ready app1 1016 527'
+await 'app1 to render' has app1 'ready app1 1016 560'
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
 await 'app1 on screen' is_pixel 20 100 '#00A000'
 
 start_proc app2_pid app2_fd app2 app app2 ff0060a0
-await 'app1 tiled' has app1 'ready app1 502 527'
-await 'app2 tiled' has app2 'ready app2 502 527'
+await 'app1 tiled' has app1 'ready app1 502 560'
+await 'app2 tiled' has app2 'ready app2 502 560'
 
 start_proc im1_pid im1_fd im1 im im1
 await 'im1 ready' has im1 'im ready im1'
@@ -232,14 +232,14 @@ await 'im1 popup rect below cursor' has im1 'popup rect 0 -20 2 20'
 await 'im1 popup drawn magenta ABOVE xdg_popup' is_pixel 120 220 '#FF00FF'
 
 app1_leaves=$(count app1 'ti leave')
-xtest click $((left + 130)) $((top + 225))
+xtest click $((left + 130)) $((top + 192))
 await 'im1 popup got click' has im1 'popup button 272 1 18 18'
 await 'im1 popup got release' has im1 'popup button 272 0 18 18'
 (($(count app1 'ti leave') == app1_leaves)) || { echo 'FAIL: clicking IME popup stole app1 focus' >&2; exit 1; }
 
 send "$app1_fd" "close_popup"
 
-send "$app1_fd" "cursor 100 500 2 20"
+send "$app1_fd" "cursor 100 533 2 20"
 send "$app1_fd" "commit"
 await 'im1 popup flipped above cursor' has im1 'popup rect 0 80 2 20'
 await 'im1 flipped popup magenta above cursor' is_pixel 120 520 '#FF00FF'
@@ -256,15 +256,15 @@ await 'im1 popup back below cursor' seen im1 'popup rect 0 -20 2 20' 2
 await 'im1 popup visible before lock' is_pixel 120 220 '#FF00FF'
 
 app_scale 1.5
-await 'the popup in the scaled place' is_pixel 335 380 '#FF00FF'
+await 'the popup in the scaled place' is_pixel 335 347 '#FF00FF'
 last_rect() { [[ $(grep 'popup rect' "$tmp/im1.log" | tail -1) == "$1" ]]; }
 await 'the cursor in popup units at 1.5' last_rect 'popup rect 0 -20 2 20'
-await 'nothing left of the scaled popup' is_pixel 150 280 '#00A000'
-await 'nothing below the scaled popup' is_pixel 200 392 '#00A000'
-xtest click $((left + 192)) $((top + 297))
+await 'nothing left of the scaled popup' is_pixel 150 247 '#00A000'
+await 'nothing below the scaled popup' is_pixel 200 359 '#00A000'
+xtest click $((left + 192)) $((top + 264))
 await 'the click in popup units' has im1 'popup button 272 1 20 20'
 app_scale 1
-await 'the popup back at scale 1' is_pixel 335 380 '#00A000'
+await 'the popup back at scale 1' is_pixel 335 347 '#00A000'
 await 'the popup at its first place' is_pixel 120 220 '#FF00FF'
 await 'the cursor in popup units' last_rect 'popup rect 0 -20 2 20'
 
@@ -343,7 +343,7 @@ wait "$app1_pid" 2>/dev/null || true
 await 'im3 deactivated when focused app killed' has im3 'im deactivate'
 kill -0 "$server" || { echo 'FAIL: server died when app was killed' >&2; exit 1; }
 
-await 'app2 expanded to full tile' has app2 'ready app2 1016 527'
+await 'app2 expanded to full tile' has app2 'ready app2 1016 560'
 app2_enters=$(count app2 'ti enter')
 if ! seen app2 'ti enter' $((app2_enters)); then :; fi
 xtest click $((left + 200)) $((top + 200))
@@ -361,10 +361,10 @@ app_scale 1.5
 WAYLAND_DISPLAY=$socket SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings >"$tmp/settings.log" 2>&1 &
 pids+=("$!")
 send "$im3_fd" "popup 120 80 ffff00ff"
-await 'the search field' is_pixel 27 130 '#39333F'
-xtest click $((left + 137)) $((top + 130))
+await 'the search field' is_pixel 27 97 '#39333F'
+xtest click $((left + 137)) $((top + 97))
 await 'im3 activated for Settings' seen im3 'im activate' 3
-await 'the popup under the search field' is_pixel 60 170 '#FF00FF'
+await 'the popup under the search field' is_pixel 60 137 '#FF00FF'
 
 kill -0 "$server"
 echo 'PASS: text-input-v3, input-method-v2, virtual-keyboard-v1, popup, lock, crashes and misuse.'

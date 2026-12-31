@@ -71,15 +71,15 @@ test "shortcuts translate the visible workspace number and preserve shift" {
     assert shortcut('x', false) == .Close
 }
 
-test "clicks in the gaps never close a window" {
+test "clicks focus the whole tile but ignore gaps" {
     let d = Desktop {}
     d.open(1)
     d.open(2)
     let area = d.area(Screen { w: 1040, h: 660 })
     assert click(d, area, 7, 60) == .Ignore
     assert click(d, area, 520, 60) == .Ignore
-    assert click(d, area, 490, 60) == .Focus { index: 0, close: true }
-    assert click(d, area, 490, 110) == .Focus { index: 0, close: false }
+    assert click(d, area, 490, 60) == .Focus { index: 0 }
+    assert click(d, area, 490, 110) == .Focus { index: 0 }
     assert click(d, area, 179, 20) == .Select { desk: 1, send: false }
 }
 

@@ -73,7 +73,7 @@ start_client() {
     WAYLAND_DISPLAY=$socket "$tmp/layer" show >"$tmp/$1.log" 2>&1 &
     client=$!
     pids+=("$client")
-    await "$1 window" has "$1" 'ready app 1016 52[37]'
+    await "$1 window" has "$1" 'ready app 1016 (556|560)'
     await "$1 wall" has "$1" 'configure wall 1040 660'
     await "$1 bar" has "$1" 'configure bar 1040 4'
 }
@@ -140,7 +140,7 @@ await 'dock at the bottom edge' is_pixel 520 640 '#00FFFF'
 await 'clicking a window takes it back' keyboard app app
 "$tmp/xtest" click 520 640
 await 'clicking the dock returns it' keyboard app dock
-has app 'ready app 502 52[37]' && { echo 'FAIL: a layer surface became a window' >&2; exit 1; }
+has app 'ready app 502 (556|560)' && { echo 'FAIL: a layer surface became a window' >&2; exit 1; }
 
 kill -KILL "$client"
 wait "$client" 2>/dev/null || true

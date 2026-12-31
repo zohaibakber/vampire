@@ -7,7 +7,7 @@ enum Own { Files, Settings }
 enum Action {
     Ignore, Redraw, Exit, Open, Close, Cycle, Terminal, Calculate, Monitor, Zoom,
     Select { desk: u64, send: bool },
-    Focus { index: u64, close: bool },
+    Focus { index: u64 },
     Launch { app: u64 },
     Start { app: Own },
     Power { act: Act },
@@ -56,7 +56,7 @@ fn click(d: Desktop, area: Rect, x: i32, y: i32) -> Action {
     let .Some(index) = ws.hit(area, x, y) else { return .Ignore }
     let .Some(b) = ws.bounds(area, index) else { return .Ignore }
     if !inset(b, d.cfg.gap).contains(x, y) { return .Ignore }
-    .Focus { index, close: d.close_button(b).contains(x, y) }
+    .Focus { index }
 }
 
 fn command_apps() -> Vec<App> {
@@ -324,8 +324,7 @@ fn Pointer.press(mut p: Pointer, mut d: Desktop, area: Rect, code: u32, serve: b
     let action = if fullscreen { Action.Ignore } else { click(d, area, p.x, p.y) }
     if !serve { return action }
     if p.grab is .None {
-        if action is .Focus { index, close } {
-            if close { return if code == 272 { action } else { .Ignore } }
+        if action is .Focus { index } {
             let desk = d.active()
             d.desks[desk].focus = index
         }

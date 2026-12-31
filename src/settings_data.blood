@@ -59,7 +59,7 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Appearance, title: "Accent colour", keywords: "color highlight", section: "theme", key: "accent", kind: .Custom },
         SettingDef { page: .Appearance, title: "Background colour", keywords: "color", section: "theme", key: "background", kind: .Custom },
         SettingDef { page: .Appearance, title: "Surface colour", keywords: "panel color", section: "theme", key: "surface", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Raised colour", keywords: "button titlebar color", section: "theme", key: "raised", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Raised colour", keywords: "button color", section: "theme", key: "raised", kind: .Custom },
         SettingDef { page: .Appearance, title: "Line colour", keywords: "border divider color", section: "theme", key: "line", kind: .Custom },
         SettingDef { page: .Appearance, title: "Text colour", keywords: "foreground color", section: "theme", key: "text", kind: .Custom },
         SettingDef { page: .Appearance, title: "Muted text colour", keywords: "secondary color", section: "theme", key: "muted", kind: .Custom },

@@ -160,7 +160,7 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
     }
     let ws = d.desks[d.screens[at].desk]
     if serve && d.screens[at].fullscreen {
-        let _ = Wayland.draw(ws.focused() ?? 0, 0, 0, w, h, here)
+        Wayland.draw(ws.focused() ?? 0, 0, 0, w, h, here)
         Wayland.draw_popups()
         let _ = sync_ime_popups()
         Wayland.draw_ime_popups()
@@ -179,26 +179,17 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
         let active = here && ws.focus == i
         let edge = inset(r, d.cfg.gap)
         let body = d.content(r)
-        let bar = inset(edge, 1)
         c.box(edge, if active { t.accent } else { t.line })
-        c.box(bar, if active { t.tint(46) } else { t.raised })
-        let close = d.close_button(r)
-        c.label(close.x + c.px(10), bar.y + c.px(6), t.muted, "×")
-        let caption = "Window $id"
+        c.box(body, t.surface)
         if id == CALC {
-            caption = "Calculator"
             d.calc.paint(c, body)
         } else if id == SYSTEM {
-            caption = "System monitor"
             d.monitor.paint(c, body)
         } else if serve {
-            if Wayland.draw(id, body.x, body.y, body.w, body.h, active) is .Some(title) {
-                if title.len() > 0 { caption = title.to_str() ?? caption }
-            }
+            Wayland.draw(id, body.x, body.y, body.w, body.h, active)
         } else {
             preview(c, body, id)
         }
-        c.label_in(bar.x + c.px(13), bar.y + c.px(6), bar.w - c.px(48), t.text, caption)
     }
     let noted = here && !d.notice.is_empty()
     if !expanded && (d.show_hints(h) || noted) {

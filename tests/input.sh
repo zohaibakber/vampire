@@ -61,16 +61,16 @@ for name in left right; do
     await "$name to render" has "$name" 'ready [0-9]+ [0-9]+'
 done
 for name in left right; do
-    await "$name to be tiled" has "$name" 'ready 502 527'
+    await "$name to be tiled" has "$name" 'ready 502 560'
     await "$name keymap" has "$name" 'keymap 1 1'
 done
 
-"$tmp/probe" click 112 137
+"$tmp/probe" click 112 104
 await 'keyboard focus on left only' only_focused left right
 "$tmp/probe" key a
 await 'key in left' has left 'key 30 0'
 
-"$tmp/probe" click 606 147
+"$tmp/probe" click 606 114
 await 'keyboard focus on right only' only_focused right left
 "$tmp/probe" key b
 await 'key in right' has right 'key 48 0'

@@ -674,10 +674,9 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.d.desks[desk].cycle()
         },
         .Select { desk, send } => l.d.select(desk, send),
-        .Focus { index, close } => {
+        .Focus { index } => {
             let desk = l.d.active()
             l.d.desks[desk].focus = index
-            if close { l.close_focused() }
         },
         .Close => l.close_focused(),
         .Ignore | .Redraw | .Submit | .Shoot { .. } | .Choose { .. } | .Forget { .. } | .Respond { .. }

@@ -35,10 +35,10 @@ left="$XDG_RUNTIME_DIR/left"
 right="$XDG_RUNTIME_DIR/right"
 start_client "$left"
 start_client "$right"
-await_message "$left" 'xdg_toplevel.*configure\(502, 527,'
-await_message "$right" 'xdg_toplevel.*configure\(502, 527,'
+await_message "$left" 'xdg_toplevel.*configure\(502, 560,'
+await_message "$right" 'xdg_toplevel.*configure\(502, 560,'
 kill -KILL "${clients[0]}"
 wait "${clients[0]}" 2>/dev/null || true
 clients=("${clients[1]}")
-await_message "$right" 'xdg_toplevel.*configure\(1016, 527,'
+await_message "$right" 'xdg_toplevel.*configure\(1016, 560,'
 echo 'Two clients rendered and the survivor expanded after disconnect.'

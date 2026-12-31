@@ -27,7 +27,7 @@ test "touch coordinates clamp and scale cleanly across window sizes" {
     assert !touch_valid(-1) && !touch_valid(16)
 }
 
-test "touch on bars, panels, close buttons acts as click and tap focuses tile" {
+test "touch activates panel controls and reaches the top right of a tile" {
     let d = Desktop { screens: [Screen { w: 1040, h: 660 }] }
     d.open(1)
     d.open(2)
@@ -44,8 +44,9 @@ test "touch on bars, panels, close buttons acts as click and tap focuses tile" {
     assert touch_shell_down(mut d, body0.x + 20, body0.y + 20) == (.Client, .Redraw)
     assert d.focused() == 1
     let .Some(b1) = d.desks[0].bounds(area, 1) else { assert false; return }
-    let close1 = d.close_button(b1)
-    assert touch_shell_down(mut d, close1.x + 5, close1.y + 5) == (.Shell, .Focus { index: 1, close: true })
+    let body1 = d.content(b1)
+    assert touch_shell_down(mut d, body1.x + body1.w - 5, body1.y + 5) == (.Client, .Redraw)
+    assert d.focused() == 2
     d.show(.Power)
     let row0 = d.row_at(panel(d, area), 0)
     assert touch_shell_down(mut d, row0.x + 10, row0.y + 10) == (.Shell, .Power { act: .Lock })

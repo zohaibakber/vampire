@@ -74,7 +74,6 @@ typedef struct {
     uint64_t version, since;
     SDL_Rect changed;
     uint64_t id;
-    char *title;
     uint64_t xserial;
     uint32_t xid;
     bool xrole, menu, full;
@@ -273,7 +272,7 @@ bool vp_fullscreen(uint64_t id) {
     return s && s->full;
 }
 
-void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
+void vp_x_window(uint64_t id, uint32_t xid, uint64_t parent,
                  int x, int y, bool menu, bool full, bool icon) {
     Surface *s = by_id(id);
     if (!s || !s->surface) return;
@@ -286,8 +285,6 @@ void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
     s->parent = menu ? parent : 0;
     s->offset_x = x;
     s->offset_y = y;
-    free(s->title);
-    s->title = title ? strdup(title) : NULL;
     if (!xid) unmap(s);
     else s->visible = !menu && s->texture;
 }
@@ -313,11 +310,7 @@ static void destroyed(Resource *r) {
             ime_popup_surface_gone(s->ime_popup);
             s->ime_popup = NULL;
         }
-        if (s->xrole) {
-            x_forget(s->id);
-            free(s->title);
-            s->title = NULL;
-        }
+        if (s->xrole) x_forget(s->id);
         s->surface = NULL;
         drop_buffer(&s->pending);
         discard(&s->ready);
@@ -350,8 +343,6 @@ static void destroyed(Resource *r) {
     if (r == s->top) {
         s->top = NULL;
         s->full = false;
-        free(s->title);
-        s->title = NULL;
     }
     unmap(s);
 }
@@ -942,10 +933,6 @@ static int request(const void *type, void *target, uint32_t op,
     } else if (type == &xdg_popup_interface && op == 1) {
         if (s->texture) wl_resource_post_error(r, XDG_POPUP_ERROR_INVALID_GRAB, "already mapped");
         else s->grab = true;
-    } else if (type == &xdg_toplevel_interface && op == 2) {
-        free(s->title);
-        s->title = strdup(a[0].s);
-        damage(s);
     } else if (type == &xdg_toplevel_interface && op >= 9 && op <= 12) {
         if (op >= 11) s->full = op == 11;
         s->answer = true;
@@ -1333,7 +1320,7 @@ static void draw_subsurfaces(const Surface *parent, int x, int y, bool below, in
     }
 }
 
-const char *vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
+void vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
     Surface *s;
     wl_list_for_each(s, &surfaces, link) {
         if (s->id != id || !s->visible) continue;
@@ -1354,9 +1341,8 @@ const char *vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
                                (SDL_FRect){x, y, tile_extent(s, g.w, w), tile_extent(s, g.h, h)});
         draw_subsurfaces(s, x - g.x, y - g.y, false, 0);
         scene_clip(NULL);
-        return s->title;
+        return;
     }
-    return NULL;
 }
 
 static bool floating(const Surface *s) { return s->menu && !s->parent; }

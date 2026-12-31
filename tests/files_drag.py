@@ -349,7 +349,7 @@ if part != 'x11':
         x.XSync(display, 0)
     focus_server()
     WAY = {'WAYLAND_DISPLAY': socket, 'SDL_VIDEO_DRIVER': 'wayland'}
-    LEFT, RIGHT = (left + 12, top + 87), (left + 526, top + 87)
+    LEFT, RIGHT = (left + 12, top + 54), (left + 526, top + 54)
 
 if part == 'inside':
     fresh()

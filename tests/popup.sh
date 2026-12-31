@@ -65,24 +65,24 @@ start_client() {
     WAYLAND_DISPLAY=$socket "$tmp/popup" >"$tmp/$1.log" 2>&1 &
     client=$!
     pids+=("$client")
-    await "$1 to render" has "$1" 'ready top 1016 527'
+    await "$1 to render" has "$1" 'ready top 1016 560'
 }
 
 start_client app
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
-await 'cropped window at the body origin' is_pixel 12 87 '#00A000'
+await 'cropped window at the body origin' is_pixel 12 54 '#00A000'
 is_pixel 1027 613 '#00A000' || { echo 'FAIL: window geometry not cropped' >&2; exit 1; }
 
-"$tmp/xtest" click 112 137
+"$tmp/xtest" click 112 104
 await 'click on the window, geometry offset applied' has app 'button top 1 110 60'
 await 'popup configure' has app 'configure menu 101 51 200 100'
 await 'popup frame' has app 'ready menu 200 100'
 await 'keyboard focus on the popup' has app 'kbd menu'
-await 'popup on screen at its geometry' is_pixel 113 138 '#0000FF'
-is_pixel 108 133 '#FF0000' || { echo 'FAIL: popup shadow not drawn around it' >&2; exit 1; }
+await 'popup on screen at its geometry' is_pixel 113 105 '#0000FF'
+is_pixel 108 100 '#FF0000' || { echo 'FAIL: popup shadow not drawn around it' >&2; exit 1; }
 
-"$tmp/xtest" click 150 160
+"$tmp/xtest" click 150 127
 await 'click inside the popup' has app 'button menu 1 47 32'
 "$tmp/xtest" key a
 await 'key in the popup' has app 'key menu 30 0'
@@ -90,8 +90,8 @@ await 'key in the popup' has app 'key menu 30 0'
 "$tmp/xtest" key n
 await 'nested popup configure' has app 'configure sub 101 11 120 60'
 await 'keyboard focus on the submenu' has app 'kbd sub'
-await 'submenu drawn above the menu' is_pixel 220 155 '#FFFF00'
-"$tmp/xtest" click 225 160
+await 'submenu drawn above the menu' is_pixel 220 122 '#FFFF00'
+"$tmp/xtest" click 225 127
 await 'click inside the submenu' has app 'button sub 1 21 21'
 await 'its release' has app 'button sub 0 21 21'
 
@@ -101,7 +101,7 @@ await 'popup_done for both' has app 'done menu'
 [[ $(grep '^done' "$tmp/app.log") == $'done sub\ndone menu' ]] ||
     { echo 'FAIL: popups not dismissed topmost first' >&2; exit 1; }
 await 'keyboard focus back on the window' seen app 'kbd top' 2
-await 'menu gone from the screen' is_pixel 150 160 '#00A000'
+await 'menu gone from the screen' is_pixel 150 127 '#00A000'
 (($(count app 'button .*') == buttons)) || { echo 'FAIL: outside click reached a client' >&2; exit 1; }
 
 "$tmp/xtest" key f
@@ -110,7 +110,7 @@ await 'flipped popup focus' seen app 'kbd menu' 2
 "$tmp/xtest" key r
 await 'reposition token' has app 'repositioned menu 7'
 await 'reposition configure' has app 'configure menu 301 201 200 100'
-await 'popup moved on screen' is_pixel 313 288 '#0000FF'
+await 'popup moved on screen' is_pixel 313 255 '#0000FF'
 "$tmp/xtest" key r
 
 "$tmp/xtest" key n
@@ -119,9 +119,9 @@ await 'second submenu' seen app 'ready sub 120 60' 2
 await 'out-of-order popup destruction' has app 'destroyed'
 "$tmp/xtest" key a
 await 'window usable afterwards' has app 'key top 30 0'
-has app 'ready top 502 527' && { echo 'FAIL: a popup became a window' >&2; exit 1; }
+has app 'ready top 502 560' && { echo 'FAIL: a popup became a window' >&2; exit 1; }
 
-"$tmp/xtest" click 112 137
+"$tmp/xtest" click 112 104
 await 'popup before the crash' seen app 'ready menu 200 100' 3
 "$tmp/xtest" key n
 await 'submenu before the crash' seen app 'ready sub 120 60' 3
@@ -129,9 +129,9 @@ kill -KILL "$client"
 wait "$client" 2>/dev/null || true
 sleep 0.2
 kill -0 "$server" || { echo 'FAIL: server died with its client' >&2; exit 1; }
-"$tmp/xtest" click 150 160
+"$tmp/xtest" click 150 127
 start_client again
-"$tmp/xtest" click 112 137
+"$tmp/xtest" click 112 104
 await 'popup from a new client' has again 'ready menu 200 100'
 kill -0 "$server"
 echo 'PASS: popups are placed, drawn, focused, dismissed and survive client death.'

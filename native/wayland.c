@@ -1311,10 +1311,13 @@ void vp_close(uint64_t id) {
 static void configure(Surface *s, int w, int h, bool active) {
     if (s->configured && !s->acked) return;
     if (s->configured && s->width == w && s->height == h && s->active == active && !s->answer) return;
-    uint32_t flags[2];
+    uint32_t flags[6];
     size_t n = 0;
     if (active) flags[n++] = XDG_TOPLEVEL_STATE_ACTIVATED;
     if (s->full) flags[n++] = XDG_TOPLEVEL_STATE_FULLSCREEN;
+    // A tiled window fills the size it is given. Without this a terminal rounds down to whole letters and is shown stretched.
+    if (wl_resource_get_version(s->top) >= XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION)
+        for (uint32_t side = XDG_TOPLEVEL_STATE_TILED_LEFT; side <= XDG_TOPLEVEL_STATE_TILED_BOTTOM; side++) flags[n++] = side;
     struct wl_array states = {n * sizeof *flags, sizeof flags, flags};
     xdg_toplevel_send_configure(s->top, logical(w, output_scale), logical(h, output_scale), &states);
     uint32_t serial = wl_display_next_serial(display);

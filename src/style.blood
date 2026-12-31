@@ -160,6 +160,7 @@ fn Canvas.footer(c: Canvas, p: Rect, icon: Icon, label: str, acts: [(str, str)])
         if x - c.act_width(act.0, act.1) < least { continue }
         x = c.act(x, b, act.0, act.1, i + 1 == acts.len() && act.1 == "Return")
     }
+    if label.is_empty() { return }
     c.icon(Rect { x: b.x + c.px(SPINE), w: c.px(14), ..b }, 14, c.t.icon(), icon)
     c.firm().words(Rect { x: b.x + c.px(SPINE + 22), w: std.num.max(0, x - b.x - c.px(SPINE + 22)), ..b }, c.t.muted, label)
 }

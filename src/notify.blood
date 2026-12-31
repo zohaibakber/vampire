@@ -255,6 +255,8 @@ fn Notices.toggle_quiet(mut n: Notices) {
 
 fn Notices.mark_read(mut n: Notices) {
     n.unread = 0
+    // Seen in the list, so the cards have done their work.
+    for i in 0..n.popups.len() { if n.popups[i].urgency != URGENCY_CRITICAL { n.popups[i].expires_at = 1 } }
     for h in mut n.history { h.read = true }
 }
 
@@ -273,16 +275,14 @@ fn Notices.has_unread(n: Notices) -> bool { n.unread > 0 }
 
 fn Notices.rows(n: Notices) -> Vec<Row> {
     let out: Vec<Row> = [
-        Row { title: "Do not disturb", detail: if n.quiet { "On" } else { "Off" }, on: n.quiet },
-        Row { title: "Clear all", detail: if n.history.is_empty() { "Empty" } else { "${n.history.len()}" } },
+        Row { title: "Do not disturb", detail: if n.quiet { "" } else { "Off" }, on: n.quiet, icon: .Some(.Moon) },
+        Row { title: "Clear all", detail: if n.history.is_empty() { "Nothing to clear" } else { "${n.history.len()}" }, icon: .Some(.Close) },
     ]
     for h in n.history {
         let head = if !h.summary.is_empty() { h.summary.clone() }
             else if !h.app.is_empty() { h.app.clone() }
             else { "Notification" }
-        let title = if h.body.is_empty() { head } else { "$head — ${h.body}" }
-        let detail = if h.urgency == URGENCY_CRITICAL { "Critical" } else { clip_utf8(h.app, 18) }
-        out.push(Row { title, detail, on: !h.read })
+        out.push(Row { title: head, about: first_line(h.body), detail: if h.urgency == URGENCY_CRITICAL { "Urgent" } else { "" }, from: h.app.clone() })
     }
     out
 }

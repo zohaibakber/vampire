@@ -8,6 +8,8 @@ struct Row {
     busy: bool = false
     level: i32 = -1
     icon: Option<Icon> = .None
+    about: str = ""
+    from: str = ""
 }
 
 @derive(Eq, Show)

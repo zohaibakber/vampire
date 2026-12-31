@@ -337,7 +337,7 @@ priv fn popup(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     rows(c, d, p, icon)
     match face {
         .Network | .Bluetooth => c.footer(p, icon, "", [("Connect", "Return"), ("Forget", "Del")]),
-        _ => c.footer(p, icon, if d.gauges.quiet { "Do not disturb" } else { "" }, [("Choose", "Return")]),
+        _ => c.footer(p, icon, "", [("Choose", "Return")]),
     }
 }
 
@@ -350,7 +350,12 @@ priv fn rows(c: Canvas, d: Desktop, p: Rect, icon: Icon) needs { Host } {
         let line = d.rows[first + i]
         let b = d.row_at(p, i)
         row(c, d, b, d.pick(above + first + i), d.overlay == face && d.choice == above + first + i)
-        c.disc(Rect { x: b.x + c.px(7), w: c.px(24), ..b }, 22, line.icon ?? icon)
+        let mark = Rect { x: b.x + c.px(7), w: c.px(24), ..b }
+        if line.from.is_empty() { c.disc(mark, 22, line.icon ?? icon) }
+        else {
+            let owner = d.owner(line.from, "")
+            c.badge(mark, 22, owner.badge, owner.name)
+        }
         let right = b.x + b.w - c.px(8)
         if line.on {
             c.icon(Rect { x: right - c.px(14), w: c.px(14), ..b }, 14, t.text, .Check)
@@ -369,7 +374,10 @@ priv fn rows(c: Canvas, d: Desktop, p: Rect, icon: Icon) needs { Host } {
         let left = b.x + c.px(40)
         let wide = std.num.min(small.width(detail), (right - left) / 2)
         small.words_right(Rect { x: right - wide, w: wide, ..b }, t.muted, detail)
-        c.words(Rect { x: left, w: right - wide - left - c.px(10), ..b }, if line.busy { t.muted } else { t.text }, line.title)
+        let room = right - wide - left - c.px(10)
+        c.words(Rect { x: left, w: room, ..b }, if line.busy { t.muted } else { t.text }, line.title)
+        let after = c.width(line.title) + c.px(8)
+        if !line.about.is_empty() && after < room - c.px(30) { small.words(Rect { x: left + after, y: b.y + c.px(1), w: room - after, h: b.h }, t.muted, line.about) }
     }
 }
 

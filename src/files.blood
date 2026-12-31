@@ -305,7 +305,7 @@ priv fn Files.poll(mut f: Files, mut u: Ui, wire: Wire, tally: Tally, told: std.
                 f.finished = id
                 f.step = ""
                 ended = true
-                if cancelled { f.message = "Cancelled." }
+                if cancelled { f.message = "Stopped" }
                 f.note("done $id")
             },
         }
@@ -909,10 +909,10 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
     let picked = f.targets()
     let lines: Vec<(str, str)> = []
     let count: Vec<Vec<u8>> = []
-    let place = if f.spot.trash { "Trash" } else { readable(f.spot.path) }
+    let place = if f.spot.trash { "Trash" } else { f.short_path(f.spot.path) }
     if picked.len() > 1 {
         lines.push(("Selected", "${picked.len()} items"))
-        lines.push(("In", place))
+        lines.push(("Where", place))
         count = f.target_paths()
     } else {
         if picked.is_empty() && f.spot.trash { return }
@@ -930,7 +930,7 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
             lines.push(("Was in", was))
             lines.push(("Deleted", f.trashed[t].deleted.replace("T", " ")))
         } else {
-            lines.push(("In", readable(parent_path(path))))
+            lines.push(("Where", f.short_path(parent_path(path))))
         }
         lines.push(("Modified", when_text(local_time(m.sec))))
         lines.push(("Permissions", permissions(m.mode)))
@@ -1309,7 +1309,7 @@ priv fn Files.name_form(mut f: Files, mut u: Ui, b: Rect, yes: str, escape: bool
     let typed = u.focus == FIELD && enter
     if u.field(FIELD, Rect { x: b.x, y: b.y - 4, w: b.w, h: 32 }, mut f.entry, "Name") { f.complaint = "" }
     let foot = Rect { x: b.x, y: b.y + b.h - 32, w: b.w, h: 32 }
-    u.caption(Rect { w: b.w - 244, ..foot }, t.warm(), f.complaint)
+    u.caption(Rect { x: b.x, y: b.y + 29, w: b.w, h: 18 }, t.warm(), f.complaint)
     let cancel = u.button(NO, Rect { x: foot.x + foot.w - 236, w: 110, ..foot }, "Cancel", false)
     let accept = u.button(YES, Rect { x: foot.x + foot.w - 116, w: 116, ..foot }, yes, true)
     if cancel || escape { return .Some(false) }

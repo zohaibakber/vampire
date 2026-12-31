@@ -255,6 +255,8 @@ fn Notices.toggle_quiet(mut n: Notices) {
 
 fn Notices.mark_read(mut n: Notices) {
     n.unread = 0
+    // Seen in the list, so the cards that would leave by themselves have done their work.
+    for i in 0..n.popups.len() { if n.popups[i].expires_at != 0 { n.popups[i].expires_at = 1 } }
     for h in mut n.history { h.read = true }
 }
 
@@ -273,16 +275,14 @@ fn Notices.has_unread(n: Notices) -> bool { n.unread > 0 }
 
 fn Notices.rows(n: Notices) -> Vec<Row> {
     let out: Vec<Row> = [
-        Row { title: "Do not disturb", detail: if n.quiet { "On" } else { "Off" }, on: n.quiet },
-        Row { title: "Clear all", detail: if n.history.is_empty() { "Empty" } else { "${n.history.len()}" } },
+        Row { title: "Do not disturb", detail: if n.quiet { "" } else { "Off" }, on: n.quiet, icon: .Some(.Moon) },
+        Row { title: "Clear all", detail: if n.history.is_empty() { "Nothing to clear" } else { "${n.history.len()}" }, icon: .Some(.Close) },
     ]
     for h in n.history {
         let head = if !h.summary.is_empty() { h.summary.clone() }
             else if !h.app.is_empty() { h.app.clone() }
             else { "Notification" }
-        let title = if h.body.is_empty() { head } else { "$head — ${h.body}" }
-        let detail = if h.urgency == URGENCY_CRITICAL { "Critical" } else { clip_utf8(h.app, 18) }
-        out.push(Row { title, detail, on: !h.read })
+        out.push(Row { title: head, about: first_line(h.body), detail: if h.urgency == URGENCY_CRITICAL { "Urgent" } else { "" }, from: h.app.clone() })
     }
     out
 }
@@ -358,24 +358,20 @@ priv fn has_default_action(note: Notice) -> bool {
 
 priv fn Notices.px(n: Notices, value: i32) -> i32 { pixels(n.size, value) }
 
+priv fn Notices.tall(n: Notices, idx: u64) -> i32 { n.px(if card_action_count(n.popups[idx]) > 0 { 104 } else { 72 }) }
+
 fn Notices.popup_rect(n: Notices, area: Rect, idx: u64) -> Rect {
-    let w = std.num.min(n.px(340), area.w - n.px(16))
-    let x = area.x + area.w - w - n.px(8)
-    let y = area.y + n.px(8)
-    let i = 0u64
-    while i < idx {
-        y += (if card_action_count(n.popups[i]) > 0 { n.px(104) } else { n.px(72) }) + n.px(8)
-        i += 1
-    }
-    let h = if card_action_count(n.popups[idx]) > 0 { n.px(104) } else { n.px(72) }
-    Rect { x, y, w, h }
+    let w = std.num.min(n.px(360), area.w - n.px(16))
+    let edge = n.px(4)
+    let y = area.y + edge + n.px(4)
+    for i in 0..idx { y += n.tall(i) + n.px(10) }
+    Rect { x: area.x + area.w - w - edge, y, w, h: n.tall(idx) }
 }
 
 fn Notices.action_rect(n: Notices, card: Rect, count: u64, i: u64) -> Rect {
-    let gap = n.px(6)
-    let total = card.w - n.px(24) - gap * (count.to_i32() - 1)
-    let bw = total / count.to_i32()
-    Rect { x: card.x + n.px(14) + i.to_i32() * (bw + gap), y: card.y + n.px(66), w: bw, h: n.px(28) }
+    let gap = n.px(8)
+    let bw = std.num.min(n.px(136), (card.w - n.px(76) - gap * (count.to_i32() - 1)) / count.to_i32())
+    Rect { x: card.x + n.px(60) + i.to_i32() * (bw + gap), y: card.y + n.px(64), w: bw, h: n.px(28) }
 }
 
 fn Notices.hit_click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> ClickOutcome {
@@ -492,48 +488,35 @@ fn Notices.click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> bool 
     }
 }
 
-fn Notices.paint(n: Notices, c: Canvas, area: Rect) needs { Host } {
+fn Notices.paint(n: Notices, c: Canvas, area: Rect, d: Desktop) needs { Host } {
     if n.hidden || n.popups.is_empty() { return }
     let t = c.t
-    let radius = n.px(12)
     for i in 0..n.popups.len() {
         let note = n.popups[i]
         let card = n.popup_rect(area, i)
         if card.y + card.h > area.y + area.h { break }
-        for step in 1..=4i32 {
-            let spread = n.px(step * 2)
-            let sh = inset(card, -spread)
-            let alpha = ((5 - step) * 4 + 2).to_u32()
-            Host.round_box(c.r, sh.x, sh.y + n.px(3), sh.w, sh.h, radius + spread, alpha << 24)
+        c.card(card, R_CARD)
+        let face = Rect { x: card.x + n.px(14), y: card.y + n.px(14), w: n.px(34), h: n.px(34) }
+        if note.urgency == URGENCY_CRITICAL { c.disc(face, 34, .Info) }
+        else if !note.remote { c.disc(face, 34, .Mark) }
+        else {
+            let owner = d.owner(note.app, note.app)
+            c.badge(face, 34, owner.badge, owner.name)
         }
-        let border = if note.urgency == URGENCY_CRITICAL { 0x99000000 | t.accent }
-            else if note.urgency == URGENCY_LOW { 0x44000000 | t.line }
-            else { 0x30000000 | t.text }
-        let edge = inset(card, -1)
-        Host.round_box(c.r, edge.x, edge.y, edge.w, edge.h, radius + 1, border)
-        Host.round_box(c.r, card.x, card.y, card.w, card.h, radius, 0xF2000000 | blend(t.surface, t.raised, 120))
-        let pill = if note.urgency == URGENCY_LOW { t.muted } else { t.accent }
-        c.round(Rect { x: card.x + n.px(7), y: card.y + n.px(14), w: n.px(3), h: card.h - n.px(28) }, 2, pill)
         let title = if !note.summary.is_empty() { note.summary } else { note.app }
         let count = card_action_count(note)
-        let has_body = !note.body.is_empty()
-        let title_y = if !has_body && count == 0 { card.y + (card.h - n.px(22)) / 2 } else { card.y + n.px(12) }
-        c.title().label_in(card.x + n.px(18), title_y, card.w - n.px(32), t.text, title)
-        if has_body {
-            c.caption().label_in(card.x + n.px(18), card.y + n.px(38), card.w - n.px(32), t.muted, note.body)
-        }
+        let lone = note.body.is_empty() && count == 0
+        let x = card.x + n.px(60)
+        let room = card.w - n.px(76)
+        let line = Rect { x, y: if lone { card.y } else { card.y + n.px(12) }, w: room, h: if lone { card.h } else { n.px(22) } }
+        c.title().words(line, t.title(), title)
+        if !note.body.is_empty() { c.caption().words(Rect { y: card.y + n.px(33), h: n.px(20), ..line }, blend(t.muted, t.text, 128), note.body) }
         let slot = 0u64
         for a in note.actions {
             if a.key == "default" || slot >= MAX_CARD_ACTIONS { continue }
             let b = n.action_rect(card, count, slot)
-            c.round(b, 8, blend(t.raised, t.line, 90))
-            let cap = c.caption()
-            let lw = cap.width(a.label)
-            if lw <= b.w - n.px(12) {
-                cap.label_mid(b.x + b.w / 2, b.y + (b.h - n.px(16)) / 2, t.text, a.label)
-            } else {
-                cap.label_in(b.x + n.px(8), b.y + (b.h - n.px(16)) / 2, b.w - n.px(16), t.text, a.label)
-            }
+            c.film(b, R_CONTROL, if slot == 0 { t.veil(33, 20) } else { t.veil(18, 12) })
+            c.firm().words_mid(b.pad(n.px(8)), if slot == 0 { t.title() } else { t.text }, a.label)
             slot += 1
         }
     }

@@ -13,6 +13,26 @@ title = "Bluetooth settings"
 argv = ["vampire", "ctl", "bluetooth"]
 
 [[commands]]
+name = "quick"
+title = "Sound, brightness and battery"
+argv = ["vampire", "ctl", "quick"]
+
+[[commands]]
+name = "notifications"
+title = "Notifications"
+argv = ["vampire", "ctl", "notifications"]
+
+[[commands]]
+name = "appearance"
+title = "Toggle dark or light"
+argv = ["vampire", "ctl", "appearance", "toggle"]
+
+[[commands]]
+name = "screenshot"
+title = "Take a screenshot"
+argv = ["vampire", "ctl", "screenshot"]
+
+[[commands]]
 name = "calculator"
 title = "Calculator"
 argv = ["vampire", "ctl", "calculator"]

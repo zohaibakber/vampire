@@ -1,14 +1,61 @@
 namespace vampire
 
+// Seven colours. style.blood works out every other one from these.
 @derive(Copy, Eq, Show)
 struct Theme {
-    background: u32 = 0x110F15
-    surface: u32 = 0x18151F
-    raised: u32 = 0x231F29
-    line: u32 = 0x39333F
-    text: u32 = 0xF6EEF0
-    muted: u32 = 0xB3A5AF
-    accent: u32 = 0xFF617B
+    background: u32 = 0x0F0F10
+    surface: u32 = 0x1A1A1B
+    raised: u32 = 0x272728
+    line: u32 = 0x222223
+    text: u32 = 0xE8E8EA
+    muted: u32 = 0x8E8E93
+    accent: u32 = 0x4C94FF
+}
+
+const PALE: Theme = Theme {
+    background: 0xFCFCFD, surface: 0xFFFFFF, raised: 0xEDEDF0, line: 0xE9E9EB, text: 0x1D1D20, muted: 0x6E6E74, accent: 0x1A73E8
+}
+
+// Each accent with its partner for the light look, where the brighter one would be hard to see.
+const ACCENTS: [(str, u32, u32); 6] = [
+    ("blue", 0x4C94FF, 0x1A73E8), ("violet", 0x9B7BF0, 0x7752DB), ("pink", 0xE56BA2, 0xC93A7C),
+    ("orange", 0xF08A4B, 0xC4581A), ("green", 0x55B97A, 0x24844B), ("graphite", 0x8E9096, 0x63656B),
+]
+
+// The six colour themes Vampire had before it had one look: background, surface, raised, line, text, muted and accent.
+// Settings that still hold one of them get today's dark or light.
+priv const FORMER: [[u32; 7]; 6] = [
+    [0x110F15, 0x18151F, 0x231F29, 0x39333F, 0xF6EEF0, 0xB3A5AF, 0xFF617B],
+    [0x0F141B, 0x161D27, 0x1F2937, 0x334155, 0xF1F5F9, 0x94A3B8, 0x38BDF8],
+    [0x101714, 0x17211C, 0x212F28, 0x354A3F, 0xEEF6F1, 0x9CB5A7, 0x4ADE80],
+    [0x16120F, 0x201A15, 0x2C241D, 0x46392E, 0xF7F1EA, 0xB8A898, 0xF59E0B],
+    [0xF6F5F2, 0xFFFFFF, 0xEAE7E0, 0xD4CFC4, 0x1C1917, 0x645E56, 0xE11D48],
+    [0xF4F7FB, 0xFFFFFF, 0xE6EDF5, 0xCBD5E1, 0x0F172A, 0x475569, 0x2563EB],
+]
+
+priv fn Theme.painted(t: Theme) -> [u32; 6] { [t.background, t.surface, t.raised, t.line, t.text, t.muted] }
+
+fn accent_index(rgb: u32) -> Option<u64> {
+    for i in 0..ACCENTS.len { if ACCENTS[i].1 == rgb || ACCENTS[i].2 == rgb { return .Some(i) } }
+    .None
+}
+
+// Dark or light is the appearance's choice. Colours of one's own are kept as long as they agree with it.
+fn Theme.settled(t: Theme, appearance: str) -> Theme {
+    let accent = t.accent
+    let own = t.painted() != Theme {}.painted() && t.painted() != PALE.painted()
+    for old in FORMER {
+        let same = true
+        let colours = t.painted()
+        for i in 0..6u64 { if colours[i] != old[i] { same = false } }
+        if !same { continue }
+        own = false
+        if accent == old[6] { accent = Theme {}.accent }
+    }
+    let light = match appearance { "light" => true, "dark" => false, _ => is_light_rgb(t.background) }
+    let out = if own && light == is_light_rgb(t.background) { t } else if light { PALE } else { Theme {} }
+    out.accent = if accent_index(accent) is .Some(i) { if light { ACCENTS[i].2 } else { ACCENTS[i].1 } } else { accent }
+    out
 }
 
 fn Theme.tint(t: Theme, strength: u32) -> u32 { blend(t.background, t.accent, strength) }
@@ -49,7 +96,7 @@ const COMMANDS: [(str, str); 34] = [
     ("Terminal", "terminal"), ("Screenshot", "screenshot"), ("Calculator", "calculator"), ("System monitor", "monitor"),
     ("Lock", "lock"), ("Sleep", "sleep"), ("Log out", "logout"),
     ("Restart", "restart"), ("Shut down", "shutdown"),
-    ("Network", "network"), ("Bluetooth", "bluetooth"), ("Sound", "sound"),
+    ("Network", "network"), ("Bluetooth", "bluetooth"), ("Sound, brightness and battery", "quick"),
     ("Notifications", "notifications"), ("Do not disturb", "quiet"), ("Reload settings", "reload"),
     ("Toggle dark/light", "appearance"),
     ("App launcher", "apps"), ("Power menu", "power"),
@@ -80,17 +127,17 @@ struct Config {
     main: i32 = ALT
     theme: Theme = Theme {}
     appearance: str = ""
-    font: str = "sans-serif"
+    font: str = "Inter"
     font_size: i32 = 14
     app_scale: i32 = 0
     workspaces: u64 = 4
-    gap: i32 = 5
+    gap: i32 = 8
     split: i32 = 50
     bar: bool = true
     clock_24h: bool = true
     hints: bool = false
     reduce_motion: bool = false
-    wallpaper: str = "night"
+    wallpaper: str = FOLDS
     layout: str = ""
     variant: str = ""
     options: str = ""
@@ -198,7 +245,10 @@ fn parse_action(command: str) -> Option<Action> {
         return match rest {
             "up" => .Some(.Brightness { delta: BRIGHTNESS_STEP }),
             "down" => .Some(.Brightness { delta: -BRIGHTNESS_STEP }),
-            _ => .None,
+            _ => {
+                let n = std.num.parse_u64(rest) ?? 0
+                if n == 0 || n > 100 { .None } else { .Some(.SetBrightness { percent: n.to_i32() }) }
+            },
         }
     }
     if words[0] == "media" {
@@ -228,7 +278,7 @@ fn parse_action(command: str) -> Option<Action> {
         "bluetooth" => .Show { overlay: .Bluetooth },
         "notifications" => .Show { overlay: .Notices },
         "quiet" => .Quiet,
-        "sound" => .Show { overlay: .Sound },
+        "quick" | "sound" | "display" | "battery" => .Show { overlay: .Quick },
         "files" => .Start { app: .Files },
         "settings" => .Start { app: .Settings },
         "terminal" => .Terminal,
@@ -377,6 +427,7 @@ fn merge(layers: Vec<Layer>, main: i32) -> Loaded {
         l.apply(layer.doc)
         for n in known..l.problems.len() { l.problems[n] = "${layer.path}: ${l.problems[n]}" }
     }
+    l.config.theme = l.config.theme.settled(l.config.appearance)
     l
 }
 
@@ -410,7 +461,10 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
                 "theme.line" => l.config.theme.line = color(mut l, v, name, d.theme.line),
                 "theme.text" => l.config.theme.text = color(mut l, v, name, d.theme.text),
                 "theme.muted" => l.config.theme.muted = color(mut l, v, name, d.theme.muted),
-                "theme.accent" => l.config.theme.accent = color(mut l, v, name, d.theme.accent),
+                "theme.accent" => {
+                    let known = if v is .Str { v: word } { ACCENTS.find_index({ a => a.0 == word }) } else { Option<u64>.None }
+                    l.config.theme.accent = if known is .Some(i) { ACCENTS[i].1 } else { color(mut l, v, name, d.theme.accent) }
+                },
                 "theme.appearance" => {
                     let chosen = std.text.lower(quoted(mut l, v, name, d.appearance))
                     if chosen == "" || chosen == "dark" || chosen == "light" {
@@ -421,11 +475,15 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
                 },
                 "theme.font" => l.config.font = quoted(mut l, v, name, d.font),
                 "theme.font_size" => {
-                    l.config.font_size = whole(mut l, v, name, 8, 32, d.font_size)
+                    l.config.font_size = whole(mut l, v, name, 8, 64, d.font_size)
                     l.explicit_size = true
                 },
                 "theme.app_scale" => l.config.app_scale = app_scale(mut l, v),
-                "theme.wallpaper" => l.config.wallpaper = quoted(mut l, v, name, d.wallpaper),
+                "theme.wallpaper" => {
+                    let chosen = quoted(mut l, v, name, d.wallpaper)
+                    // "night" was the name of the wallpaper before this one.
+                    l.config.wallpaper = if chosen == "night" { FOLDS } else { chosen }
+                },
                 "layout.workspaces" => l.config.workspaces = whole(mut l, v, name, 1, MAX_DESKS.to_i64(), d.workspaces.to_i32()).to_u64(),
                 "layout.gap" => l.config.gap = whole(mut l, v, name, 0, 64, d.gap),
                 "layout.split_percent" => l.config.split = whole(mut l, v, name, 20, 80, d.split),

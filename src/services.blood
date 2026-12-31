@@ -7,10 +7,24 @@ struct Gauges {
     sound: str = ""
     battery: str = ""
     volume: i32 = -1
+    brightness: i32 = -1
+    charge: i32 = -1
+    charging: bool = false
+    plugged: bool = false
+    minutes: i32 = -1
+    health: i32 = -1
     muted: bool = false
     osd: Osd = Osd {}
     unread: bool = false
     quiet: bool = false
+}
+
+fn Gauges.of(b: Battery) -> Gauges {
+    if !b.present { return Gauges {} }
+    Gauges {
+        battery: format_battery(b), charge: b.percent, charging: b.state == .Charging, plugged: b.state != .Discharging
+        minutes: if b.state == .Idle { -1 } else { b.minutes }, health: b.health
+    }
 }
 
 struct Services {
@@ -21,17 +35,19 @@ struct Services {
     notices: Notices = Notices {}
 }
 
-fn Services.start(mut v: Services) needs { Host, Wayland, Bus, Sound, Notify, Portal, std.sys.Fs } {
+fn Services.start(mut v: Services) needs { Host, Wayland, Devices, Bus, Sound, Notify, Portal, std.sys.Fs, std.sys.Env } {
     v.live = true
     v.net.start()
     v.blue.start()
     v.status.start(Host.ticks())
     v.notices.start(Wayland.event_loop())
     let _ = Portal.start(Wayland.event_loop())
+    let _ = Devices.start(Wayland.event_loop())
 }
 
-fn Services.stop(mut v: Services) needs { Sound, Notify, Portal } {
+fn Services.stop(mut v: Services) needs { Devices, Sound, Notify, Portal } {
     if !v.live { return }
+    Devices.stop()
     v.status.stop()
     v.notices.stop()
     Portal.stop()
@@ -77,12 +93,13 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
         network: v.net.summary()
         bluetooth: if radio == "On" || radio == "Off" || radio == "Blocked" { "Bluetooth ${std.text.lower(radio)}" } else { radio }
         sound: v.status.sound_summary()
-        battery: v.status.battery_summary()
         volume: v.status.current_volume()
+        brightness: v.status.current_brightness()
         muted: v.status.current_muted()
         osd: v.status.osd.clone()
         unread: v.notices.has_unread()
         quiet: v.notices.quiet
+        ..Gauges.of(v.status.battery)
     }
     let changed = gauges != d.gauges
     d.gauges = gauges
@@ -100,7 +117,7 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
             asked = v.blue.prompt()
             error = v.blue.take_error()
         },
-        .Sound => rows = v.status.rows(),
+        .Quick => rows = v.status.rows(),
         .Notices => rows = v.notices.rows(),
         _ => return changed,
     }
@@ -135,6 +152,8 @@ fn Services.opened(mut v: Services, mut d: Desktop) needs { Bus } {
 fn Services.leave(mut v: Services, overlay: Overlay) needs { Bus } {
     match overlay {
         .Bluetooth => v.blue.close(),
+        // Its own sliders have already shown the level.
+        .Quick => v.status.osd = Osd {},
         _ => {},
     }
 }
@@ -147,12 +166,13 @@ fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs {
         .Mute => v.status.mute(now),
         .MicMute => v.status.mic(now),
         .Brightness { delta } => v.status.brightness(delta, now),
+        .SetBrightness { percent } => v.status.set_brightness(percent, now),
         .Media { cmd } => v.notices.media(cmd),
         .Quiet => v.notices.toggle_quiet(),
         .Choose { row } => match d.overlay {
             .Network => v.net.choose(row),
             .Bluetooth => v.blue.choose(row),
-            .Sound => v.status.choose(row),
+            .Quick => v.status.choose(row),
             _ => v.notices.choose(row),
         },
         .Forget { row } => match d.overlay {

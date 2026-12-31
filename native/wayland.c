@@ -1,3 +1,4 @@
+#include <malloc.h>
 #include <SDL3/SDL.h>
 #include <wayland-server.h>
 #include <unistd.h>
@@ -74,7 +75,7 @@ typedef struct {
     uint64_t version, since;
     SDL_Rect changed;
     uint64_t id;
-    char *title;
+    char *title, *app;
     uint64_t xserial;
     uint32_t xid;
     bool xrole, menu, full;
@@ -274,6 +275,14 @@ bool vp_fullscreen(uint64_t id) {
     return s && s->full;
 }
 
+// True when the text changed.
+static bool rename_to(char **name, const char *to) {
+    if (!strcmp(*name ? *name : "", to ? to : "")) return false;
+    free(*name);
+    *name = to && *to ? strdup(to) : NULL;
+    return true;
+}
+
 void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
                  int x, int y, bool menu, bool full, bool icon) {
     Surface *s = by_id(id);
@@ -287,12 +296,7 @@ void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
     s->parent = menu ? parent : 0;
     s->offset_x = x;
     s->offset_y = y;
-    const char *next_title = title && *title ? title : NULL;
-    if (strcmp(s->title ? s->title : "", next_title ? next_title : "")) {
-        free(s->title);
-        s->title = next_title ? strdup(next_title) : NULL;
-        damage(s);
-    }
+    if (rename_to(&s->title, title)) damage(s);
     if (!xid) unmap(s);
     else s->visible = !menu && s->texture;
 }
@@ -355,8 +359,8 @@ static void destroyed(Resource *r) {
     if (r == s->top) {
         s->top = NULL;
         s->full = false;
-        free(s->title);
-        s->title = NULL;
+        rename_to(&s->title, NULL);
+        rename_to(&s->app, NULL);
     }
     unmap(s);
 }
@@ -947,13 +951,8 @@ static int request(const void *type, void *target, uint32_t op,
     } else if (type == &xdg_popup_interface && op == 1) {
         if (s->texture) wl_resource_post_error(r, XDG_POPUP_ERROR_INVALID_GRAB, "already mapped");
         else s->grab = true;
-    } else if (type == &xdg_toplevel_interface && op == 2) {
-        const char *next_title = a[0].s && *a[0].s ? a[0].s : NULL;
-        if (strcmp(s->title ? s->title : "", next_title ? next_title : "")) {
-            free(s->title);
-            s->title = next_title ? strdup(next_title) : NULL;
-            damage(s);
-        }
+    } else if (type == &xdg_toplevel_interface && (op == 2 || op == 3)) {
+        if (rename_to(op == 2 ? &s->title : &s->app, a[0].s)) damage(s);
     } else if (type == &xdg_toplevel_interface && op >= 9 && op <= 12) {
         if (op >= 11) s->full = op == 11;
         s->answer = true;
@@ -1213,6 +1212,9 @@ static const DragHost drag_host = {claim_drag_icon, release_drag_icon, drag_dirt
 bool vp_dmabuf(void) { return gpu_buffers; }
 
 void vp_prepare(void) {
+    // Pictures of windows come and go in blocks of megabytes. Left alone, the allocator learns to keep such blocks in its
+    // heap, where one small thing after them holds the memory of a closed window.
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
     SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
@@ -1234,6 +1236,7 @@ void vp_stop(void) {
     wl_list_for_each_safe(s, next, &surfaces, link) {
         wl_list_remove(&s->link);
         free(s->title);
+        free(s->app);
         free(s);
     }
 }
@@ -1290,6 +1293,7 @@ uint64_t vp_change(bool *opened) {
             !s->ime_popup) {
             wl_list_remove(&s->link);
             free(s->title);
+            free(s->app);
             free(s);
         }
     }
@@ -1307,10 +1311,13 @@ void vp_close(uint64_t id) {
 static void configure(Surface *s, int w, int h, bool active) {
     if (s->configured && !s->acked) return;
     if (s->configured && s->width == w && s->height == h && s->active == active && !s->answer) return;
-    uint32_t flags[2];
+    uint32_t flags[6];
     size_t n = 0;
     if (active) flags[n++] = XDG_TOPLEVEL_STATE_ACTIVATED;
     if (s->full) flags[n++] = XDG_TOPLEVEL_STATE_FULLSCREEN;
+    // A tiled window fills the size it is given. Without this a terminal rounds down to whole letters and is shown stretched.
+    if (wl_resource_get_version(s->top) >= XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION)
+        for (uint32_t side = XDG_TOPLEVEL_STATE_TILED_LEFT; side <= XDG_TOPLEVEL_STATE_TILED_BOTTOM; side++) flags[n++] = side;
     struct wl_array states = {n * sizeof *flags, sizeof flags, flags};
     xdg_toplevel_send_configure(s->top, logical(w, output_scale), logical(h, output_scale), &states);
     uint32_t serial = wl_display_next_serial(display);
@@ -1349,7 +1356,18 @@ const char *vp_title(uint64_t id) {
     return s && s->title ? s->title : "";
 }
 
-void vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
+const char *vp_app(uint64_t id) {
+    Surface *s = display && surfaces.next ? by_id(id) : NULL;
+    return s && s->app ? s->app : "";
+}
+
+// Where the next window is shown while its tile moves. The client is only ever told where the tile ends up.
+static SDL_Rect look;
+void vp_look(int x, int y, int w, int h) { look = (SDL_Rect){x, y, w, h}; }
+
+void vp_draw(uint64_t id, int x, int y, int w, int h, int radius, bool active) {
+    SDL_Rect at = SDL_RectEmpty(&look) ? (SDL_Rect){x, y, w, h} : look;
+    look = (SDL_Rect){0};
     Surface *s;
     wl_list_for_each(s, &surfaces, link) {
         if (s->id != id || !s->visible) continue;
@@ -1361,10 +1379,10 @@ void vp_draw(uint64_t id, int x, int y, int w, int h, bool active) {
             s->height = h;
         } else configure(s, w, h, active);
         s->drawn = s->shown = true;
-        s->host_x = x;
-        s->host_y = y;
+        s->host_x = x = at.x;
+        s->host_y = y = at.y;
         SDL_Rect g = geometry(s);
-        scene_clip(&(SDL_Rect){x, y, w, h});
+        scene_clip_round(&at, radius);
         draw_subsurfaces(s, x - g.x, y - g.y, true, 0);
         if (s->texture) render(s, (SDL_FRect){g.x, g.y, g.w, g.h},
                                (SDL_FRect){x, y, tile_extent(s, g.w, w), tile_extent(s, g.h, h)});

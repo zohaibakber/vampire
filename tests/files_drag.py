@@ -76,9 +76,7 @@ def window(name, tries=500):
     return wid, left, top
 
 def row(k):
-    return (300, 94 + 32 * k)
-HOME, DOCUMENTS, TRASH = (60, 69), (60, 101), (60, 145)
-CRUMB = (146, 24)
+    return (200, 110 + 36 * k)
 
 class Files(Logged):
     unit = 1
@@ -88,6 +86,10 @@ class Files(Logged):
         self.left, self.top = at
         self.wait(r'at ')
         self.wait(r'places ')
+
+    def chip(self, name):
+        line = re.findall(r'^files: chips (.*)$', self.lines(), re.M)[-1]
+        return int(dict(part.split('=') for part in line.split())[name]), 67
 
     def point(self, spot):
         return (round(self.left + spot[0] * self.unit), round(self.top + spot[1] * self.unit))
@@ -175,7 +177,7 @@ def inside(app, wayland):
             xt.XTestFakeButtonEvent(display, 1, down, 0)
         x.XSync(display, 0)
         app.wait(rf'at {work}/dest: ')
-        app.click((101, 24))
+        app.click(app.chip('work'))
         app.wait(rf'at {work}: ')
         passed(f'{how}: two slow clicks are not a double click, however busy the window')
 
@@ -240,7 +242,7 @@ def inside(app, wayland):
     passed(f'{how}: a whole selection is dragged by one of its rows')
 
     app.lift(row(2))
-    app.over(app, TRASH, 'move trash')
+    app.over(app, app.chip('Trash'), 'move trash')
     button(0)
     app.done()
     assert not os.path.exists(work + '/b.txt') and get(data + '/files/b.txt') == b'b'
@@ -250,14 +252,15 @@ def inside(app, wayland):
     app.lift(row(1))
     app.over(app, row(0), f'move {work}/dest')
     app.wait(rf'at {work}/dest: ')
-    app.over(app, CRUMB, f'move {home}')
+    app.over(app, app.chip('Home'), f'move {home}')
     app.wait(rf'at {home}: ')
-    app.over(app, DOCUMENTS, f'move {home}/Documents')
+    app.wait(r'chips Home=\d+ Documents')
+    app.over(app, app.chip('Documents'), f'move {home}/Documents')
     button(0)
     app.done()
     assert os.path.isdir(home + '/Documents/other') and not os.path.exists(work + '/other')
     shutil.rmtree(home + '/Documents/other')
-    passed(f'{how}: folders open under a resting drag; the path bar and sidebar take drops')
+    passed(f'{how}: folders open under a resting drag; the places and the folders beside them take drops')
 
 GTK = r'''
 import sys, gi
@@ -349,7 +352,7 @@ if part != 'x11':
         x.XSync(display, 0)
     focus_server()
     WAY = {'WAYLAND_DISPLAY': socket, 'SDL_VIDEO_DRIVER': 'wayland'}
-    LEFT, RIGHT = (left + 12, top + 54), (left + 526, top + 54)
+    LEFT, RIGHT = (left + 8, top + 38), (left + 524, top + 38)
 
 if part == 'inside':
     fresh()
@@ -372,8 +375,8 @@ if part == 'inside':
     px, py = one.point((300, 250))
     strip = subprocess.check_output(['import', '-window', 'root', '-crop', f'1x90+{px + 60}+{py + 10}', '-depth', '8', 'txt:-'],
                                     text=True)
-    edges = [int(y) for y in re.findall(r'^0,(\d+):.*#FF617B', strip, re.M)]
-    assert edges and abs(edges[0] - 11) <= 1 and 46 <= edges[-1] - edges[0] <= 48, strip
+    edges = [int(y) for y in re.findall(r'^0,(\d+):.*(?:#4B4B4C|#3B3B3C)', strip, re.M)]
+    assert edges and abs(edges[0] - 11) <= 1 and 52 <= edges[-1] - edges[0] <= 54, strip
     one.over(one, row(0), f'move {work}/dest')
     button(0)
     one.done()

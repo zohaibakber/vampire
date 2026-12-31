@@ -77,11 +77,13 @@ extern service Host {
     fn present(r: Renderer) -> bool = "SDL_RenderPresent"
     fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
     fn has_touch() -> bool = "vp_has_touch"
+    fn usual_text(size: i32) = "vp_usual_text"
 
     fn standalone() -> bool = "vp_standalone"
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn minutes() -> i32 = "vp_minutes"
+    fn today() -> i32 = "vp_today"
     fn ticks() -> u64 = "SDL_GetTicks"
     fn launch(cmd: [u8]) -> bool = "vp_launch"
     fn failed() -> bool = "vp_child_failed"
@@ -99,6 +101,7 @@ extern service Host {
     fn onto(r: Renderer, t: Option<Texture>) -> bool = "SDL_SetRenderTarget"
     fn texture_size(t: Texture, mut w: f32, mut h: f32) -> bool = "SDL_GetTextureSize"
     fn draw_texture(r: Renderer, t: Texture, from: BoxF, to: BoxF) -> bool = "scene_picture"
+    fn photo(r: Renderer, t: Texture, from: BoxF, to: BoxF, radius: i32) = "scene_photo"
     fn free_texture(t: Texture) = "scene_free_texture"
 
     fn fonts() -> bool = "TTF_Init"
@@ -106,17 +109,42 @@ extern service Host {
     fn font(family: [u8], size: f32, fallbacks: bool) -> Option<Font> = "font_open"
     fn font_families() -> std.ffi.CStr = "font_families"
     fn free_font_families() = "font_families_free"
+    fn tall(f: Font) -> i32 = "TTF_GetFontHeight"
     fn measure(f: Font, s: [u8], max: i32, mut w: i32, mut len: u64) -> bool = "TTF_MeasureString"
     fn heading(family: [u8], size: f32) -> Option<Font> = "font_heading"
+    fn medium(family: [u8], size: f32) -> Option<Font> = "font_medium"
+    fn display(family: [u8], size: f32) -> Option<Font> = "font_display"
+    fn figures(family: [u8], size: f32) -> Option<Font> = "font_figures"
+    fn keycaps(family: [u8], size: f32) -> Option<Font> = "font_keys"
+    fn folds(r: Renderer, w: i32, h: i32, light: bool) -> Option<Texture> = "picture_folds"
+    fn shadow(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, spread: i32, argb: u32) = "scene_shadow"
+    fn rim(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, thick: i32, reach: i32, top: u32, low: u32) = "scene_rim"
+    fn slope(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, low: u32) = "scene_slope"
+    fn badge(r: Renderer, which: i32, x: i32, y: i32, side: i32) = "scene_badge"
     fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
     fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"
     fn opacity(alpha: u32) = "scene_opacity"
+    fn dim(by: u32) = "scene_dim"
     fn close_font(f: Font) = "font_close"
     fn engine(r: Renderer) -> Option<Engine> = "TTF_CreateRendererTextEngine"
     fn destroy_engine(e: Engine) = "scene_destroy_engine"
 }
 
-struct Canvas { size: i32 = 14, r: Renderer, font: Font, big: Option<Font> = .None, heading: Option<Font> = .None, small: Option<Font> = .None, engine: Engine, t: Theme, wallpaper: Option<Texture> = .None }
+struct Canvas {
+    size: i32 = 14
+    r: Renderer
+    engine: Engine
+    t: Theme
+    font: Font
+    heading: Option<Font> = .None
+    strong: Option<Font> = .None
+    lead: Option<Font> = .None
+    small: Option<Font> = .None
+    caps: Option<Font> = .None
+    big: Option<Font> = .None
+    light: Option<Font> = .None
+    wallpaper: Option<Texture> = .None
+}
 
 fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } {
     Host.fill(c.r, x, y, w, h, 0xFF000000 | rgb)
@@ -160,6 +188,21 @@ fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { 
     c.label(x, y, rgb, "${s[0..fit]}…")
 }
 
+// Words in the middle of a box: from its left, to its right or centred.
+fn Canvas.words(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host } {
+    c.label_in(b.x, b.y + (b.h - Host.tall(c.font)) / 2, b.w, rgb, s)
+}
+
+fn Canvas.words_right(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host } {
+    let wide = std.num.min(b.w, c.width(s))
+    c.words(Rect { x: b.x + b.w - wide, w: wide, ..b }, rgb, s)
+}
+
+fn Canvas.words_mid(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host } {
+    let wide = std.num.min(b.w, c.width(s))
+    c.words(Rect { x: b.x + (b.w - wide) / 2, w: wide, ..b }, rgb, s)
+}
+
 extern service Outputs {
     fn choose_card() = "out_choose_card"
     fn start(win: Window, r: Renderer) -> bool = "out_start"
@@ -201,7 +244,9 @@ extern service Wayland {
     fn fullscreen(id: u64) -> bool = "vp_fullscreen"
     fn close(id: u64) = "vp_close"
     fn title(id: u64) -> std.ffi.CStr = "vp_title"
-    fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, active: bool) = "vp_draw"
+    fn app(id: u64) -> std.ffi.CStr = "vp_app"
+    fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, radius: i32, active: bool) = "vp_draw"
+    fn look(x: i32, y: i32, w: i32, h: i32) = "vp_look"
     fn draw_popups() = "vp_draw_popups"
     fn popup_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_popup_pointer"
     fn popup_held() -> bool = "vp_popup_held"
@@ -253,6 +298,12 @@ extern service Wayland {
     fn draw_ime_popups() = "vp_draw_ime_popups"
     fn ime_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_ime_pointer"
     fn touch_ime_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_ime_down"
+}
+
+extern service Devices {
+    fn start(events: EventLoop) -> bool = "vp_devices_start"
+    fn news() -> u32 = "vp_devices_news"
+    fn stop() = "vp_devices_stop"
 }
 
 extern service Bus {

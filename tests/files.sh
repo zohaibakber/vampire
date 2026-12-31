@@ -166,6 +166,10 @@ class Files:
         x.XSync(display, 0)
         time.sleep(0.15)
 
+    def chip(self, name):
+        line = re.findall(r'^files: chips (.*)$', self.lines(), re.M)[-1]
+        return int(dict(part.split('=') for part in line.split())[name]), 67
+
     def shot(self, name):
         if shots:
             time.sleep(0.4)
@@ -411,7 +415,7 @@ def items():
     assert os.listdir(work + '/dst/tree') == ['sub']
     assert b'bad\xff\xfename' in os.listdir(os.fsencode(data + '/files'))
     assert os.listdir(work + '/outside') == ['keep'], 'trashing a link touched its target'
-    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    app.click(*app.chip('Trash'))
     app.wait(r'at trash: ')
     app.shot('trash')
     app.select('renamed')
@@ -424,7 +428,9 @@ def items():
     os.symlink('../../outside', work + '/dst/doomed/link')
     app.goto(work + '/dst')
     app.select('doomed')
-    app.click(400, 63)
+    for k in ['ctrl+k', 'Up', 'Up', 'Up', 'Up', 'Return']:
+        key(k)
+    until('the sorting', lambda: 'files: sorted by date' in app.lines())
     key('shift+Delete')
     app.wait('ask confirm')
     time.sleep(0.3)
@@ -438,7 +444,7 @@ def items():
     app.job('Tab', 'Return')
     assert not os.path.lexists(work + '/dst/doomed')
     assert os.listdir(work + '/outside') == ['keep'] and get(work + '/outside/keep') == b'outside'
-    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    app.click(*app.chip('Trash'))
     app.wait(r'at trash: ')
     assert os.listdir(data + '/files')
     key('Menu')
@@ -471,7 +477,7 @@ def drives():
     assert os.listdir(drive) == ['.Trash-1000']
     record = get(drive + '/.Trash-1000/info/travel.trashinfo').decode()
     assert '\nPath=travel\n' in record, record
-    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    app.click(*app.chip('Trash'))
     app.wait(r'at trash: ')
     app.select('travel')
     app.job('Menu', 'Return')
@@ -650,7 +656,7 @@ def drives():
     os.rename(f'{slow}/in/{stage}', slow + '/in/half')
     os.makedirs(f'{slow}/in/{stage}')
     put(f'{slow}/in/{stage}/precious', b'precious')
-    app.click(app.w - 48, app.h - 17)
+    app.click(app.w - 60, app.h - 22)
     steer('hold')
     app.wait(r'done \d+')
     assert get(f'{slow}/in/{stage}/precious') == b'precious' and not os.path.exists(slow + '/in/batch')
@@ -662,7 +668,7 @@ def drives():
     steer('hold', 'write .vampire-part')
     key('ctrl+v')
     held('write')
-    app.click(app.w - 48, app.h - 17)
+    app.click(app.w - 60, app.h - 22)
     steer('hold')
     app.wait(r'done \d+')
     assert not os.path.exists(slow + '/in/batch') and not parts(slow)
@@ -699,7 +705,7 @@ def drives():
     time.sleep(0.3)
     assert '/stuck:' not in app.lines()[seen:], 'a folder given up on was shown'
     steer('hold', 'lookup .Trash')
-    app.click(60, 48 + 6 + 2 * 32 + 12 + 15)
+    app.click(*app.chip('Trash'))
     held('lookup')
     app.wait('opening')
     app.goto(work + '/src')
@@ -723,8 +729,9 @@ def many():
     key('Home')
     for _ in range(20):
         app.click(400, 300, 5)
-    app.click(500, 63)
-    app.click(500, 63)
+    for _ in range(2):
+        for k in ['ctrl+k'] + 5 * ['Down'] + ['Return']:
+            key(k)
     app.shot('many')
     time.sleep(0.5)
     frames = sorted(int(v) for v in re.findall(r'frame (\d+) us, 50000 rows', app.lines()))
@@ -792,8 +799,8 @@ def thumbnail(path, rgb, age=0):
 
 RED, BLUE, GREEN = (220, 20, 20), (20, 40, 220), (20, 200, 40)
 def row(k):
-    return 195, 94 + 32 * k
-MIDDLE = 538, 309
+    return 30, 110 + 36 * k
+MIDDLE = 450, 306
 
 def previews():
     pics = work + '/pics'
@@ -911,7 +918,7 @@ def previews():
     key('space')
     app.wait('ask preview')
     time.sleep(0.2)
-    app.click(60, 48 + 6 + 15)
+    app.click(6, 67)
     app.wait('preview closed')
     time.sleep(0.5)
     assert f'at {home}: ' not in app.lines(), 'the click that closed it went through'
@@ -936,7 +943,7 @@ def previews():
     for n in range(600):
         put(f'{crowd}/p{n:03}.png', small)
     app.goto(crowd)
-    said('thumbnail of p000.png', 'thumbnail of p014.png')
+    said('thumbnail of p000.png', 'thumbnail of p012.png')
     time.sleep(0.5)
     assert app.lines().count('thumbnail of p') <= 17, app.lines().count('thumbnail of p')
     for _ in range(10):

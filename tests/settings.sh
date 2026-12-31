@@ -75,12 +75,13 @@ SDL_VIDEO_DRIVER=x11 "$bin" settings 2>"$tmp/settings.log" &
 pids+=("$!")
 app_pid=$!
 
-python3 - "$HOME" "$app_pid" <<'PY'
+python3 - "$HOME" "$app_pid" "$bin" "$tmp/vampire-$srv_pid.sock" <<'PY'
 import os, re, subprocess, sys, time
 from ctypes import *
 
 home = sys.argv[1]
 app_pid = int(sys.argv[2])
+vampire, sock = sys.argv[3:]
 cfg_path = os.path.join(home, '.config', 'vampire', 'vampire.toml')
 wall_path = os.path.join(home, 'Pictures', 'wall.bmp')
 
@@ -150,8 +151,16 @@ def until(what, check, seconds=15):
 def saved(text):
     until(f"{text!r} in vampire.toml", lambda: text in open(cfg_path).read())
 
-x.XRaiseWindow(d, vamp_win); x.XSync(d, 0); 
-until('the first accent', lambda: read_pixel(vamp_win, 57, 27) == 0xFF617B)
+def holds(wid, colour, left, top, wide, tall):
+    img = c_void_p(x.XGetImage(d, wid, left, top, wide, tall, 0xFFFFFFFF, 2))
+    found = any(x.XGetPixel(img, i, j) & 0xFFFFFF == colour for i in range(wide) for j in range(0, tall, 4))
+    x.XDestroyImage(img)
+    return found
+
+# The accent is only on what you are typing into, so the launcher is where the desktop shows it.
+x.XRaiseWindow(d, vamp_win); x.XSync(d, 0)
+subprocess.run([vampire, 'ctl', 'apps'], check=True, env=os.environ | {'VAMPIRE_SOCKET': sock})
+until('the first accent', lambda: holds(vamp_win, 0xFF617B, 100, 40, 400, 200))
 
 x.XRaiseWindow(d, set_win); x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0); time.sleep(0.15)
 OX, OY = win_origin(set_win)
@@ -197,27 +206,25 @@ def send_chord(mod_ks, key_ks):
     x.XSync(d, 0)
     time.sleep(0.2)
 
-until('the accent swatch', lambda: read_pixel(set_win, 685, 337) == 0xFF617B)
-click(685, 337)
-until('the colour picker', lambda: read_pixel(set_win, 634, 474) == 0x38BDF8)
-click(634, 474)
-saved('#38bdf8')
-click(685, 337)
+until('the accent swatch', lambda: read_pixel(set_win, 695, 319) == 0xFF617B)
+until('violet', lambda: read_pixel(set_win, 741, 319) == 0x9B7BF0)
+click(741, 319)
+saved('"violet"')
 
-wheel_down(500, 400, steps=10)
-until('the thumbnail', lambda: read_pixel(set_win, 320, 560) == 0xC04090)
-click(320, 560)
+click(820, 355)
+until('the thumbnail', lambda: read_pixel(set_win, 741, 156) == 0xC04090)
+click(741, 156)
 saved('wallpaper =')
+click(28, 27)
 
-click(80, 139)
 def assert_not_written_yet():
     txt = open(cfg_path).read()
     assert 'gap =' not in txt, f"slider wrote before release:\n{txt}"
-drag(350, 174, 526, 174, mid_check=assert_not_written_yet)
+drag(685, 427, 790, 427, mid_check=assert_not_written_yet)
 saved('gap = 32')
 
-click(80, 241)
-click(400, 219)
+click(80, 256)
+click(540, 182)
 send_chord(0xFFEB, ord('t'))
 saved('"Mod+T"')
 
@@ -226,7 +233,7 @@ expected = (
     "# Hand-written settings\n"
     "\n"
     "[theme]\n"
-    "accent = \"#38bdf8\" # my accent\n"
+    "accent = \"violet\" # my accent\n"
     f"wallpaper = \"{wall_path}\"\n"
     "\n"
     "[custom]\n"
@@ -246,34 +253,29 @@ x.XRaiseWindow(d, vamp_win)
 x.XSync(d, 0)
 deadline = time.monotonic() + 3.5
 picked = False
-last_pix = 0
 while time.monotonic() < deadline:
-    last_pix = read_pixel(vamp_win, 57, 27)
-    if last_pix == 0x38BDF8:
+    if holds(vamp_win, 0x9B7BF0, 100, 40, 400, 200):
         picked = True
         break
     time.sleep(0.1)
-assert picked, f"vampire --serve did not reload accent colour; pixel remained {last_pix:#06x}"
-print("PASS: running vampire --serve reloaded the configuration and painted accent #38bdf8.")
+assert picked, f"vampire --serve did not reload accent colour"
+print("PASS: running vampire --serve reloaded the configuration and painted the violet accent.")
 
 x.XRaiseWindow(d, set_win); x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0)
-for gone in ('"Mod+T"', 'gap = 32', 'wallpaper =', '#38bdf8'):
+for gone in ('"Mod+T"', 'gap = 32', 'wallpaper =', 'violet'):
     send_chord(0xFFE3, ord('z'))
     until(f"undo of {gone!r}", lambda: gone not in open(cfg_path).read())
 first = open(cfg_path).read()
 assert first == '# Hand-written settings\n\n[theme]\naccent = "#ff617b" # my accent\n\n[custom]\nkeep = "yes"\n', first
 print("PASS: undo goes all the way back.")
 
-click(80, 73)
-until('the Light card', lambda: read_pixel(set_win, 726, 156) == 0xFFFFFF)
-click(726, 156)
+click(80, 76)
+until('the Light card', lambda: read_pixel(set_win, 620, 200) == 0xFCFCFD)
+click(690, 160)
 saved('appearance = "light"')
-saved('background = "#f6f5f2"')
 assert 'accent = "#ff617b"' in open(cfg_path).read(), open(cfg_path).read()
-until('the Dark card', lambda: read_pixel(set_win, 405, 114) == 0x18151F)
-click(405, 114)
+click(376, 160)
 saved('appearance = "dark"')
-saved('background = "#110f15"')
 assert 'accent = "#ff617b"' in open(cfg_path).read(), open(cfg_path).read()
 for gone in ('appearance = "dark"', 'appearance = "light"'):
     send_chord(0xFFE3, ord('z'))
@@ -284,11 +286,11 @@ print("PASS: Dark/Light cards switch base palette while preserving accent, and u
 open(cfg_path, 'a').write('\n[session]\nautostart = ["true one", "true two"]\n')
 x.XSetInputFocus(d, vamp_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
 x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
-click(80, 275)
-until('both startup commands', lambda: read_pixel(set_win, 850, 435) == 0x231F29)
-click(850, 395)
+click(80, 292)
+until('both startup commands', lambda: holds(set_win, 0x9C9CA0, 820, 290, 20, 20))
+click(830, 264)
 saved('autostart = ["true two"]')
-click(80, 139)
+click(80, 148)
 time.sleep(0.2)
 os.kill(app_pid, 0)
 assert subprocess.run(['xwininfo', '-id', str(set_win)], capture_output=True).returncode == 0, 'Settings died'

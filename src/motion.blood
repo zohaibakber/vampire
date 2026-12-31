@@ -18,7 +18,7 @@ struct Fade {
 struct Moment { overlay: Overlay, choice: u64, fade: Fade }
 
 fn fades(o: Overlay) -> bool {
-    o == .Apps || o == .Power || o == .Network || o == .Bluetooth || o == .Sound || o == .Notices || o is .Ask { .. }
+    popover(o) || o == .Apps || o == .Power || o is .Ask { .. }
 }
 
 fn Fade.span(f: Fade) -> u64 { if f.closing == .None { OPEN_MS } else { CLOSE_MS } }
@@ -55,4 +55,57 @@ fn Desktop.step_fade(mut d: Desktop, now: u64) {
     if !d.fade.running { return }
     if now.saturating_sub(d.fade.since) >= d.fade.span() { d.fade = Fade {} }
     else { d.fade.level = d.fade.alpha(now) }
+}
+
+const MOVE_MS: u64 = 180
+
+// Where something is shown while it moves to where it belongs.
+@derive(Copy)
+struct Place { id: u64 = 0, from: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }, to: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }, since: u64 = 0 }
+
+// Fast at first and gentle at the end, so a tile answers the key at once.
+fn Place.at(p: Place, now: u64, span: u64) -> Rect {
+    let gone = now.saturating_sub(p.since)
+    if gone >= span { return p.to }
+    let left = (span - gone).to_i64()
+    let all = span.to_i64()
+    let done = 4096 - left * left * left * 4096 / (all * all * all)
+    Rect {
+        x: between(p.from.x, p.to.x, done), y: between(p.from.y, p.to.y, done)
+        w: between(p.from.w, p.to.w, done), h: between(p.from.h, p.to.h, done)
+    }
+}
+
+priv fn between(a: i32, b: i32, done: i64) -> i32 { a + ((b - a).to_i64() * done / 4096).to_i32() }
+
+// Notes where every tile on this screen should be. True while any of them is still on its way.
+fn Desktop.arrange(mut d: Desktop, at: u64, now: u64) -> bool {
+    let screen = d.screens[at]
+    let area = d.area(screen)
+    let still = d.cfg.reduce_motion || screen.fullscreen
+    let kept: Vec<Place> = []
+    let moving = false
+    let ws = d.desks[screen.desk]
+    for i in 0..ws.windows.len() {
+        let .Some(r) = ws.bounds(area, i) else { continue }
+        let to = d.content(r)
+        let id = ws.windows[i]
+        let p = Place { id, from: to, to }
+        if d.newborn == id && !still { p = Place { id, from: inset(to, std.num.min(to.w, to.h) / 24), to, since: now } }
+        if d.screens[at].places.find_index({ k => k.id == id }) is .Some(k) {
+            let was = d.screens[at].places[k]
+            p = if was.to == to { was } else if still { p } else { Place { id, from: was.at(now, MOVE_MS), to, since: now } }
+        }
+        if d.newborn == id { d.newborn = 0 }
+        if now.saturating_sub(p.since) < MOVE_MS { moving = true }
+        kept.push(p)
+    }
+    d.screens[at].places = kept
+    d.now = now
+    moving
+}
+
+fn Desktop.shown_at(d: Desktop, at: u64, id: u64) -> Option<Rect> {
+    for p in d.screens[at].places { if p.id == id { return .Some(p.at(d.now, MOVE_MS)) } }
+    .None
 }

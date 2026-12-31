@@ -12,7 +12,7 @@ priv const SOUND_SOURCE_REMOVE: u32 = 7
 priv const PA_VOLUME_NORM: u64 = 65536
 const VOLUME_STEP: i32 = 5
 const BRIGHTNESS_STEP: i32 = 5
-const BATTERY_MS: u64 = 30_000
+const BATTERY_MS: u64 = 60_000
 const OSD_MS: u64 = 1200
 priv const RETRY_START_MS: u64 = 500
 priv const RETRY_MAX_MS: u64 = 15_000
@@ -22,6 +22,11 @@ priv const MAX_SYSFS: u64 = 32
 const STATUS_SIG_UPOWER: u32 = 400
 const STATUS_SET_BRIGHTNESS: u32 = 402
 const STATUS_GET_SESSION: u32 = 403
+const STATUS_ASK_UPOWER: u32 = 404
+
+const DEVICE_BACKLIGHT: u32 = 1
+const DEVICE_SUPPLY: u32 = 2
+const DEVICE_HOTKEY: u32 = 4
 const STATUS_BUS_START: u32 = 400
 const STATUS_BUS_END: u32 = 500
 
@@ -48,6 +53,8 @@ struct Battery {
     percent: i32 = 0
     state: BatteryState = .Idle
     minutes: i32 = -1
+    health: i32 = -1
+    count: u64 = 0
     warned_10: bool = false
     warned_5: bool = false
 }
@@ -61,6 +68,7 @@ struct Backlight {
     percent: i32 = 0
     session: str = ""
     pending: Option<u32> = .None
+    sending: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -89,6 +97,7 @@ struct Status {
     backlight: Backlight = Backlight {}
     battery: Battery = Battery {}
     battery_at: u64 = 0
+    upower: bool = false
     osd: Osd = Osd {}
     message: str = ""
 }
@@ -127,11 +136,12 @@ priv fn list_sys(dir: str) -> Vec<str> needs { std.sys.Fs } {
     names
 }
 
+// The graphics driver's own control has the finest steps, so it comes before the firmware's few coarse ones.
 priv fn backlight_rank(kind: str) -> i32 {
     match kind {
-        "firmware" => 0,
-        "platform" => 1,
-        "raw" => 2,
+        "raw" => 0,
+        "firmware" => 1,
+        "platform" => 2,
         _ => 3,
     }
 }
@@ -170,12 +180,18 @@ fn read_backlight(sysfs: str, b: Backlight) -> Backlight needs { std.sys.Fs } {
     Backlight { brightness: cur.to_u32(), max: max.to_u32(), percent: backlight_percent(cur, max), ..b.clone() }
 }
 
+// Never below one percent, because a black screen leaves no way back.
+priv fn backlight_raw(max: u32, percent: i32) -> u32 {
+    let p = std.num.clamp(percent, 1, 100).to_u64()
+    std.num.max(((p * max.to_u64() + 50) / 100).to_u32(), 1u32)
+}
+
 fn step_backlight(b: Backlight, delta: i32) -> (i32, u32) {
     let max = b.max.to_u64()
     let target_pct = std.num.clamp(b.percent + delta, 1, 100)
-    let raw = std.num.max(((target_pct.to_u64() * max + 50) / 100).to_u32(), 1u32)
+    let raw = backlight_raw(b.max, target_pct)
     if delta > 0 && raw <= b.brightness && b.brightness < b.max { raw = b.brightness + 1 }
-    if delta < 0 && raw >= b.brightness && b.brightness > 1 { raw = b.brightness - 1 }
+    if delta < 0 && raw >= b.brightness { raw = std.num.max(b.brightness.saturating_sub(1), backlight_raw(b.max, 1)) }
     (std.num.max(backlight_percent(raw.to_u64(), max), 1i32), raw)
 }
 
@@ -184,6 +200,8 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
     let total_now = 0u64
     let total_full = 0u64
     let total_power = 0u64
+    let total_design = 0u64
+    let count = 0u64
     let cap_sum = 0u64
     let cap_count = 0u64
     let charging = false
@@ -197,6 +215,7 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
         let present = read_sys("$base/present")
         if present == "0" { continue }
         found = true
+        count += 1
 
         match read_sys("$base/status") {
             "Charging" => charging = true,
@@ -209,6 +228,7 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
             total_full += e_full
             total_now += std.num.min(read_sys_u64("$base/energy_now") ?? 0, e_full * 2)
             total_power += read_sys_u64("$base/power_now") ?? 0
+            total_design += read_sys_u64("$base/energy_full_design") ?? 0
             continue
         }
         let c_full = read_sys_u64("$base/charge_full") ?? 0
@@ -221,10 +241,12 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
                 total_full += (c_full / 1000) * vk
                 total_now += (c_now / 1000) * vk
                 total_power += (i_now / 1000) * vk
+                total_design += ((read_sys_u64("$base/charge_full_design") ?? 0) / 1000) * vk
             } else {
                 total_full += c_full
                 total_now += c_now
                 total_power += i_now
+                total_design += read_sys_u64("$base/charge_full_design") ?? 0
             }
             continue
         }
@@ -248,7 +270,7 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
         else { .Idle }
 
     let minutes = -1i32
-    if total_power > 0 {
+    if total_power > 0 && count > 0 {
         let rem = if state == .Discharging { total_now }
             else if state == .Charging && total_full > total_now { total_full - total_now }
             else { 0u64 }
@@ -258,7 +280,10 @@ fn read_battery(sysfs: str) -> Battery needs { std.sys.Fs } {
         }
     }
 
-    Battery { present: true, percent, state, minutes }
+    let health = if total_full > 0 && total_design > 0 {
+        std.num.clamp(((total_full * 100 + total_design / 2) / total_design).to_i32(), 0, 100)
+    } else { -1 }
+    Battery { present: true, percent, state, minutes, health, count }
 }
 
 fn battery_warning(mut b: Battery) -> str {
@@ -279,19 +304,12 @@ fn battery_warning(mut b: Battery) -> str {
     ""
 }
 
-fn format_duration(minutes: i32) -> str {
+fn format_battery(b: Battery) -> str { if b.present { "${b.percent}%" } else { "" } }
+
+fn spell_minutes(minutes: i32) -> str {
     let h = minutes / 60
     let m = minutes % 60
-    if h == 0 { "${m}m" } else if m < 10 { "${h}h0${m}m" } else { "${h}h${m}m" }
-}
-
-fn format_battery(b: Battery) -> str {
-    if !b.present { return "" }
-    match b.state {
-        .Charging => "${b.percent}%+",
-        .Discharging if b.minutes >= 0 => "${b.percent}% ${format_duration(b.minutes)}",
-        .Discharging | .Idle => "${b.percent}%",
-    }
+    if h == 0 { "$m min" } else if m == 0 { "$h h" } else { "$h h $m min" }
 }
 
 fn parse_session_path(reply: str) -> str {
@@ -310,6 +328,16 @@ priv fn query_session() needs { Bus } {
     ]))
 }
 
+// UPower follows batteries whose drivers never report a change. Where it runs, its signals replace our timer.
+priv fn ask_upower() needs { Bus } {
+    let _ = Bus.call(STATUS_ASK_UPOWER, bus_fields([
+        "org.freedesktop.UPower",
+        "/org/freedesktop/UPower",
+        "org.freedesktop.UPower",
+        "GetCriticalAction",
+    ]))
+}
+
 priv fn send_set_brightness(session: str, name: str, raw: u32) needs { Bus } {
     let _ = Bus.call(STATUS_SET_BRIGHTNESS, bus_fields([
         "org.freedesktop.login1",
@@ -323,12 +351,14 @@ priv fn send_set_brightness(session: str, name: str, raw: u32) needs { Bus } {
     ]))
 }
 
-fn Status.start(mut s: Status, now: u64) needs { Sound, Bus, std.sys.Fs } {
+fn Status.start(mut s: Status, now: u64) needs { Sound, Bus, std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var_non_empty("VAMPIRE_SYSFS") is .Some(root) { s.sysfs = root }
     s.backlight = pick_backlight(s.sysfs)
     let _ = s.refresh_battery()
-    s.battery_at = now + BATTERY_MS
+    s.battery_at = if s.battery.present { now + BATTERY_MS } else { 0 }
     let _ = Bus.watch(STATUS_SIG_UPOWER, UPOWER_MATCH)
-    if s.standalone && s.backlight.present { query_session() }
+    if s.battery.present { ask_upower() }
+    if s.backlight.present { query_session() }
     s.sound_active = Sound.start()
 }
 
@@ -434,6 +464,7 @@ priv fn Status.refresh_battery(mut s: Status) -> bool needs { std.sys.Fs } {
         || next.percent != s.battery.percent
         || next.state != s.battery.state
         || next.minutes != s.battery.minutes
+        || next.health != s.battery.health
     next.warned_10 = warned_10
     next.warned_5 = warned_5
     s.battery = next
@@ -453,12 +484,27 @@ fn Status.event(mut s: Status, id: u32, ok: bool, text: str) -> bool needs { Bus
             let path = if ok { parse_session_path(text) } else { "" }
             if !path.is_empty() {
                 s.backlight.session = path
-                if pending is .Some(raw) { send_set_brightness(s.backlight.session, s.backlight.name, raw) }
+                if pending is .Some(raw) { s.send_brightness(raw) }
+            } else if pending is .Some(_) {
+                s.message = "Could not change screen brightness."
+                s.backlight = read_backlight(s.sysfs, s.backlight)
+                return true
             }
+            false
+        },
+        STATUS_ASK_UPOWER => {
+            s.upower = ok
+            if ok { s.battery_at = 0 }
             false
         },
         STATUS_SET_BRIGHTNESS => {
             let prev = s.backlight.percent
+            s.backlight.sending = false
+            if ok && std.mem.take(mut s.backlight.pending) is .Some(raw) {
+                s.send_brightness(raw)
+                return false
+            }
+            s.backlight.pending = .None
             s.backlight = read_backlight(s.sysfs, s.backlight)
             if !ok {
                 s.message = "Could not change screen brightness."
@@ -476,7 +522,7 @@ fn Status.turn(mut s: Status, now: u64) -> bool needs { Sound, std.sys.Fs } {
         s.back_off(now)
         let _ = Sound.connect()
     }
-    if now >= s.battery_at {
+    if s.battery_at > 0 && now >= s.battery_at {
         s.battery_at = now + BATTERY_MS
         if s.refresh_battery() { changed = true }
     }
@@ -544,19 +590,60 @@ fn Status.mic(mut s: Status, now: u64) needs { Sound } {
 
 fn Status.brightness(mut s: Status, delta: i32, now: u64) needs { Bus } {
     if !s.backlight.present { return }
-    let (next_pct, next_raw) = step_backlight(s.backlight, delta)
-    s.backlight.percent = next_pct
-    s.backlight.brightness = next_raw
-    if !s.standalone {
-        s.message = "Brightness is simulated in this window."
-    } else if !s.backlight.session.is_empty() {
-        send_set_brightness(s.backlight.session, s.backlight.name, next_raw)
-    } else {
-        s.backlight.pending = .Some(next_raw)
-        query_session()
-    }
-    s.show_osd(.Brightness, "Brightness", next_pct, false, now)
+    let (percent, raw) = step_backlight(s.backlight, delta)
+    s.shine(percent, raw, now)
 }
+
+fn Status.set_brightness(mut s: Status, percent: i32, now: u64) needs { Bus } {
+    if !s.backlight.present { return }
+    let p = std.num.clamp(percent, 1, 100)
+    s.shine(p, backlight_raw(s.backlight.max, p), now)
+}
+
+priv fn Status.shine(mut s: Status, percent: i32, raw: u32, now: u64) needs { Bus } {
+    let same = raw == s.backlight.brightness
+    s.backlight.percent = percent
+    s.backlight.brightness = raw
+    if !same { s.send_brightness(raw) }
+    s.show_osd(.Brightness, "Brightness", percent, false, now)
+}
+
+// One request at a time. While it is on its way only the newest value waits, so a drag never queues up.
+priv fn Status.send_brightness(mut s: Status, raw: u32) needs { Bus } {
+    if s.backlight.session.is_empty() || s.backlight.sending {
+        if s.backlight.session.is_empty() && s.backlight.pending is .None { query_session() }
+        s.backlight.pending = .Some(raw)
+        return
+    }
+    s.backlight.sending = true
+    send_set_brightness(s.backlight.session, s.backlight.name, raw)
+}
+
+// The kernel reported a change that may have come from anywhere: a key the firmware handles, another program or a charger.
+fn Status.devices(mut s: Status, news: u32, now: u64) -> bool needs { Bus, std.sys.Fs } {
+    let changed = false
+    if news & DEVICE_BACKLIGHT != 0 && !s.backlight.sending && s.backlight.pending is .None {
+        let was = s.backlight.clone()
+        s.backlight = Backlight { session: was.session.clone(), ..pick_backlight(s.sysfs) }
+        if s.backlight.present && s.backlight.session.is_empty() { query_session() }
+        changed = was.percent != s.backlight.percent || was.present != s.backlight.present
+        if news & DEVICE_HOTKEY != 0 && s.backlight.present {
+            s.show_osd(.Brightness, "Brightness", s.backlight.percent, false, now)
+            changed = true
+        }
+    }
+    if news & DEVICE_SUPPLY != 0 {
+        let had = s.battery.present
+        if s.refresh_battery() { changed = true }
+        if s.battery.present && !had {
+            s.battery_at = now + BATTERY_MS
+            ask_upower()
+        }
+    }
+    changed
+}
+
+fn Status.current_brightness(s: Status) -> i32 { if s.backlight.present { s.backlight.percent } else { -1 } }
 
 fn Status.current_volume(s: Status) -> i32 {
     let .Some(i) = s.sink_index() else { return -1 }
@@ -573,10 +660,6 @@ fn Status.sound_summary(s: Status) -> str {
     if s.sinks[i].muted { "Muted" } else { "${s.sinks[i].volume}%" }
 }
 
-fn Status.battery_summary(s: Status) -> str {
-    format_battery(s.battery)
-}
-
 fn Status.take_message(mut s: Status) -> str {
     std.mem.take(mut s.message)
 }
@@ -590,17 +673,17 @@ fn Status.rows(s: Status) -> Vec<Row> {
     for d in s.sinks {
         out.push(Row {
             title: d.label.clone(),
-            detail: if d.muted { "Muted" } else { "${d.volume}%" },
+            detail: if d.name.starts_with("bluez") { "Bluetooth" } else { "" },
             on: d.name == s.default_sink,
-            level: d.volume,
+            icon: .Some(if d.name.starts_with("bluez") { .Bluetooth } else { .Sound }),
         })
     }
     for d in s.inputs() {
         out.push(Row {
             title: d.label.clone(),
-            detail: if d.muted { "Mic · Muted" } else { "Mic" },
+            detail: if d.muted { "Microphone, muted" } else { "Microphone" },
             on: d.name == s.default_source,
-            level: d.volume,
+            icon: .Some(.Mic),
         })
     }
     out
@@ -620,51 +703,4 @@ fn slider_percent(bar: Rect, x: i32) -> i32 {
     if bar.w <= 0 { return 0 }
     let rel = std.num.clamp(x - bar.x, 0, bar.w)
     (rel * 100 + bar.w / 2) / bar.w
-}
-
-// Uses only Canvas.fill so standalone smoke tests (tests/sound.sh) keep compiling with their minimal Canvas stub.
-priv fn fill_pill(c: Canvas, x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32) needs { Host } {
-    if w <= 0 || h <= 0 { return }
-    let rad = std.num.min(r, std.num.min(w, h) / 2)
-    if rad <= 0 { c.fill(x, y, w, h, rgb); return }
-    if h > 2 * rad { c.fill(x, y + rad, w, h - 2 * rad, rgb) }
-    let r2 = 4 * rad * rad
-    for i in 0..rad {
-        let dy2 = 2 * (rad - i) - 1
-        let cut = 0i32
-        while cut < rad {
-            let dx2 = 2 * (rad - cut) - 1
-            if dx2 * dx2 + dy2 * dy2 <= r2 { break }
-            cut += 1
-        }
-        let row_w = w - 2 * cut
-        if row_w > 0 {
-            c.fill(x + cut, y + i, row_w, 1, rgb)
-            c.fill(x + cut, y + h - 1 - i, row_w, 1, rgb)
-        }
-    }
-}
-
-fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
-    let t = c.t
-    let pw = std.num.min(c.px(280), w - c.px(40))
-    if pw < c.px(140) || h < c.px(120) { return }
-    let ph = c.px(64)
-    let px = (w - pw) / 2
-    let py = h - ph - c.px(58)
-    let edge = c.px(1)
-    let pad = c.px(18)
-    let ink = if osd.muted { t.muted } else { t.accent }
-    let r = c.px(12)
-    fill_pill(c, px - edge, py - edge, pw + 2 * edge, ph + 2 * edge, r + edge, t.line)
-    fill_pill(c, px, py, pw, ph, r, t.raised)
-    c.label_in(px + pad, py + c.px(12), pw - c.px(90), t.text, osd.label)
-    c.label_right(px + pw - pad, py + c.px(12), ink, "${osd.percent}%")
-    let bar = Rect { x: px + pad, y: py + c.px(42), w: pw - 2 * pad, h: c.px(6) }
-    let pct = std.num.clamp(osd.percent, 0, 100)
-    fill_pill(c, bar.x, bar.y, bar.w, bar.h, c.px(3), t.line)
-    let fill_w = bar.w * pct / 100
-    if fill_w > 0 {
-        fill_pill(c, bar.x, bar.y, std.num.min(bar.w, std.num.max(fill_w, c.px(6))), bar.h, c.px(3), ink)
-    }
 }

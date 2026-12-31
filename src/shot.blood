@@ -30,7 +30,7 @@ fn Desktop.frame_at(d: Desktop, x: i32, y: i32) -> Rect {
     let screen = Rect { x: 0, y: 0, w: d.width(), h: d.height() }
     let .Some(i) = ws.hit(area, x, y) else { return screen }
     let .Some(r) = ws.bounds(area, i) else { return screen }
-    inset(r, d.cfg.gap)
+    d.content(r)
 }
 
 fn Desktop.focused_frame(d: Desktop) -> Rect {
@@ -38,7 +38,7 @@ fn Desktop.focused_frame(d: Desktop) -> Rect {
     let screen = Rect { x: 0, y: 0, w: d.width(), h: d.height() }
     if ws.windows.is_empty() { return screen }
     let .Some(r) = ws.bounds(d.work(), ws.focus) else { return screen }
-    inset(r, d.cfg.gap)
+    d.content(r)
 }
 
 fn pictures(dirs: str, home: str) -> str {
@@ -113,18 +113,19 @@ fn Desktop.paint_framing(d: Desktop, c: Canvas, w: i32, h: i32) needs { Host, Sh
     Host.fill(c.r, 0, r.y + r.h, w, h - r.y - r.h, shade)
     Host.fill(c.r, 0, r.y, r.x, r.h, shade)
     Host.fill(c.r, r.x + r.w, r.y, w - r.x - r.w, r.h, shade)
-    c.fill(r.x, r.y, r.w, 1, c.t.accent)
-    c.fill(r.x, r.y + r.h - 1, r.w, 1, c.t.accent)
-    c.fill(r.x, r.y, 1, r.h, c.t.accent)
-    c.fill(r.x + r.w - 1, r.y, 1, r.h, c.t.accent)
+    let line = std.num.max(1, c.px(3) / 2)
+    c.ring(Rect { x: r.x - line, y: r.y - line, w: r.w + 2 * line, h: r.h + 2 * line }, 0, line, 0xFFFFFFFF)
+    let small = c.keycaps()
     let size = "${r.w} × ${r.h}"
-    let wide = c.width(size) + d.px(16)
-    let y = if r.y >= d.px(30) { r.y - d.px(30) } else { r.y + d.px(6) }
-    let x = std.num.min(r.x, w - wide)
-    c.fill(x, y, wide, d.px(26), c.t.background)
-    c.label(x + d.px(8), y + d.px(3), c.t.text, size)
-    let hint = "Drag an area or click a window        Enter  Whole screen        Esc  Cancel"
-    let room = std.num.min(c.width(hint) + d.px(40), w)
-    c.fill((w - room) / 2, h - d.px(88), room, d.px(36), c.t.background)
-    c.label_in((w - room) / 2 + d.px(20), h - d.px(80), room - d.px(40), c.t.text, hint)
+    let wide = small.width(size) + d.px(16)
+    let y = if r.y >= d.px(34) { r.y - d.px(28) } else { r.y + d.px(8) }
+    let tag = Rect { x: std.num.clamp(r.x, 0, std.num.max(0, w - wide)), y, w: wide, h: d.px(22) }
+    c.round(tag, 11, c.t.background)
+    small.words_mid(tag, c.t.text, size)
+
+    let does = "Drag over what to keep, or click a window"
+    let room = std.num.min(w - d.px(24), c.firm().width(does) + d.px(330))
+    let foot = Rect { x: (w - room) / 2, y: h - d.px(76), w: room, h: d.px(FOOTER) }
+    c.card(foot, R_CARD)
+    c.footer(foot, .Camera, does, [("Whole screen", "Return"), ("Cancel", "Esc")])
 }

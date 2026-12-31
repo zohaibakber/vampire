@@ -2,17 +2,17 @@ namespace vampire
 
 const KEPT: u64 = 512
 priv const PREVIEW_SCROLL: u64 = 23
-priv const LINE_HIGH: i32 = 20
+priv const LINE_HIGH: i32 = 18
 
 @derive(Copy)
-priv struct Small { texture: Option<Texture>, seen: u64 }
+priv struct Small { texture: Option<Texture>, seen: u64, items: u64 = 0, more: bool = false }
 
 priv const AT_ONCE: u64 = 2
 const STUCK_MS: u64 = 3000
 
 struct Busy { key: Vec<u8>, preview: bool, since: u64 }
 
-priv struct Shown {
+struct Shown {
     want: Want
     sight: Sight
     pixels: Option<(u32, u32)>
@@ -32,6 +32,7 @@ struct Peek {
     looking: Option<Want> = .None
     since: u64 = 0
     said: bool = false
+    used: bool = false
     mono: Option<(i32, Font)> = .None
 }
 
@@ -84,13 +85,26 @@ fn wrap(lines: Vec<str>, cols: u64) -> Vec<str> {
     out
 }
 
-fn Peek.begin(mut p: Peek, previewing: bool) needs { Host } {
+fn Peek.begin(mut p: Peek) {
     p.pass += 1
     p.wanted.clear()
-    if !previewing {
-        p.looking = .None
-        p.drop_shown()
+    p.used = false
+}
+
+// The file to show large in this frame.
+fn Peek.look(mut p: Peek, want: Want) needs { Host } {
+    p.used = true
+    if !(p.looking is .Some(before) && before.same_file(want)) {
+        p.since = Host.ticks()
+        p.said = false
     }
+    p.looking = .Some(want.dup())
+}
+
+fn Peek.settle(mut p: Peek) needs { Host } {
+    if p.used { return }
+    p.looking = .None
+    p.drop_shown()
 }
 
 fn Peek.send(mut p: Peek, wants: std.sync.Channel<Want>) needs { Host } {
@@ -104,7 +118,7 @@ fn Peek.send(mut p: Peek, wants: std.sync.Channel<Want>) needs { Host } {
     }
 }
 
-fn Peek.keep(mut p: Peek, move key: Vec<u8>, texture: Option<Texture>) -> Option<Texture> {
+fn Peek.keep(mut p: Peek, move key: Vec<u8>, texture: Option<Texture>, items: u64 = 0, more: bool = false) -> Option<Texture> {
     let gone: Option<Texture> = .None
     if p.rows.len() >= KEPT && !p.rows.contains(key) {
         let oldest: Vec<u8> = []
@@ -117,7 +131,7 @@ fn Peek.keep(mut p: Peek, move key: Vec<u8>, texture: Option<Texture>) -> Option
         }
         if p.rows.remove(oldest) is .Some(small) { gone = small.texture }
     }
-    p.rows.insert(move key, Small { texture, seen: p.pass })
+    p.rows.insert(move key, Small { texture, seen: p.pass, items, more })
     gone
 }
 
@@ -136,7 +150,9 @@ fn Peek.take(mut p: Peek, r: Renderer, move seen: Seen) -> str needs { Host } {
     }
     let name = readable(leaf_name(want.path))
     if !want.preview {
-        if p.keep(move key, texture) is .Some(old) { Host.free_texture(old) }
+        let held = if sight is .Folder { items, more, .. } { (items, more) } else { (0u64, false) }
+        if p.keep(move key, texture, held.0, held.1) is .Some(old) { Host.free_texture(old) }
+        if want.folder { return "" }
         return "thumbnail ${if texture is .Some(_) { "of" } else { "none for" }} $name"
     }
     let what = match sight {
@@ -190,8 +206,34 @@ fn Peek.row(mut p: Peek, u: Ui, at: Rect, move want: Want) -> bool needs { Host 
     }
     p.rows.insert(move key, Small { texture, seen: p.pass })
     let .Some(t) = texture else { return false }
-    draw_fitted(u, t, at)
+    draw_filling(u, t, at, 5)
     true
+}
+
+// How many items a folder holds, once it has been counted.
+fn Peek.holds(mut p: Peek, move want: Want) -> str {
+    let key = want.key()
+    let known: Option<(u64, bool)> = match p.rows.get_view(key) {
+        .Some(small) => .Some((small.items, small.more)),
+        .None => .None,
+    }
+    let .Some((items, more)) = known else {
+        p.wanted.push(move want)
+        return ""
+    }
+    p.rows.insert(move key, Small { texture: .None, seen: p.pass, items, more })
+    if more { "$items+ items" } else { items_text(items) }
+}
+
+// A picture that covers a square, cut evenly at its longer sides.
+fn draw_filling(u: Ui, t: Texture, at: Rect, radius: i32) needs { Host } {
+    let b = u.screen(at)
+    let w = 0.0f32
+    let h = 0.0f32
+    if !Host.texture_size(t, mut w, mut h) || b.w < 1 || b.h < 1 { return }
+    let scale = std.num.min(w / b.w.to_f32(), h / b.h.to_f32())
+    let from = BoxF { x: (w - b.w.to_f32() * scale) / 2.0, y: (h - b.h.to_f32() * scale) / 2.0, w: b.w.to_f32() * scale, h: b.h.to_f32() * scale }
+    Host.photo(u.s.canvas.r, t, from, BoxF { x: b.x.to_f32(), y: b.y.to_f32(), w: b.w.to_f32(), h: b.h.to_f32() }, u.s.canvas.px(radius))
 }
 
 priv fn draw_fitted(u: Ui, t: Texture, at: Rect) needs { Host } {
@@ -199,9 +241,15 @@ priv fn draw_fitted(u: Ui, t: Texture, at: Rect) needs { Host } {
     let w = 0.0f32
     let h = 0.0f32
     if !Host.texture_size(t, mut w, mut h) { return }
+    // A picture that nearly has the shape of its place fills it.
+    let shape = w * b.h.to_f32() / (h * std.num.max(1, b.w).to_f32())
+    if shape > 0.94 && shape < 1.06 && w >= b.w.to_f32() * 0.9 {
+        draw_filling(u, t, at, 10)
+        return
+    }
     let (cw, ch) = fit(w.to_i32(), h.to_i32(), b.w, b.h)
     let to = BoxF { x: (b.x + (b.w - cw) / 2).to_f32(), y: (b.y + (b.h - ch) / 2).to_f32(), w: cw.to_f32(), h: ch.to_f32() }
-    let _ = Host.draw_texture(u.s.canvas.r, t, BoxF { x: 0.0, y: 0.0, w, h }, to)
+    Host.photo(u.s.canvas.r, t, BoxF { x: 0.0, y: 0.0, w, h }, to, u.s.canvas.px(10))
 }
 
 priv fn centred(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
@@ -209,27 +257,26 @@ priv fn centred(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
     u.s.canvas.label_mid(b.x + b.w / 2, b.y + (b.h - pixels(u.s.size, LINE_HIGH)) / 2, rgb, s)
 }
 
-priv fn icon_and_words(u: Ui, body: Rect, kind: Kind, link: bool, first: str, second: str) needs { Host } {
-    let t = u.theme()
-    let top = body.y + std.num.max(0, (body.h - 128) / 2)
-    kind_icon(u, body.x + body.w / 2 - 36, top, kind, link, 4)
-    centred(u, Rect { y: top + 84, h: 22, ..body }, t.text, first)
-    centred(u, Rect { y: top + 108, h: 22, ..body }, t.muted, second)
+priv fn icon_and_words(u: Ui, body: Rect, picture: Picture, first: str) needs { Host } {
+    let words = !first.is_empty()
+    let top = body.y + std.num.max(0, (body.h - if words { 140 } else { 104 }) / 2)
+    u.picture(Rect { y: top, h: 104, ..body }, 104, picture)
+    if words { centred(u, Rect { y: top + 114, h: 22, ..body }, u.theme().muted, first) }
 }
 
-priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown) needs { Host } {
+priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown, keys: bool) needs { Host } {
     let t = u.theme()
     if !(p.mono is .Some(m) && m.0 == u.s.size) {
         if p.mono is .Some(old) { Host.close_font(old.1) }
         p.mono = .None
-        if Host.font("monospace\0", u.s.size.to_f32(), true) is .Some(font) { p.mono = .Some((u.s.size, font)) }
+        if Host.font("monospace\0", points(u.s.size, 12.0), true) is .Some(font) { p.mono = .Some((u.s.size, font)) }
         s.cols = 0
     }
     let .Some(mono) = p.mono else { return }
     let cell = 0i32
     let fitted = 0u64
     let _ = Host.measure(mono.1, "0", 0, mut cell, mut fitted)
-    let room = u.screen(body).w - pixels(u.s.size, 30)
+    let room = u.screen(body).w - pixels(u.s.size, 34)
     let cols = std.num.max(8, room / std.num.max(cell, 1)).to_u64()
     let .Text { lines, more } = s.sight else { return }
     if cols != s.cols {
@@ -238,7 +285,7 @@ priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown) needs {
         s.cols = cols
     }
     let page = std.num.max(LINE_HIGH, body.h - LINE_HIGH)
-    if u.kind == KEY_DOWN && u.mods == 0 {
+    if keys && u.kind == KEY_DOWN && u.mods == 0 {
         match u.key {
             KEY_PAGE_UP => s.at -= page,
             KEY_PAGE_DOWN => s.at += page,
@@ -247,62 +294,39 @@ priv fn Peek.draw_text(mut p: Peek, mut u: Ui, body: Rect, mut s: Shown) needs {
             _ => {},
         }
     }
-    u.fill(body, t.background)
-    u.scroll(PREVIEW_SCROLL, body, s.rows.len().to_i32() * LINE_HIGH + 12, mut s.at)
+    u.film(body, 10, t.veil(9, 7))
+    u.scroll(PREVIEW_SCROLL, body, s.rows.len().to_i32() * LINE_HIGH + 24, mut s.at)
     u.clip(Rect { w: body.w - 10, ..body })
     let first = (s.at / LINE_HIGH).to_u64()
     for k in first..std.num.min(s.rows.len(), first + (std.num.max(0, body.h) / LINE_HIGH).to_u64() + 2) {
         if s.rows[k].is_empty() { continue }
-        let line = u.screen(Rect { x: body.x + 10, y: body.y + 6 + k.to_i32() * LINE_HIGH - s.at, w: body.w - 20, h: LINE_HIGH })
+        let line = u.screen(Rect { x: body.x + 14, y: body.y + 12 + k.to_i32() * LINE_HIGH - s.at, w: body.w - 28, h: LINE_HIGH })
         Host.label(u.s.canvas.engine, mono.1, s.rows[k], line.x, line.y, t.text)
     }
     u.unclip()
 }
 
-priv fn Peek.draw_body(mut p: Peek, mut u: Ui, body: Rect, path: [u8], kind: Kind, link: bool) needs { Host } {
-    let t = u.theme()
+fn Peek.draw_body(mut p: Peek, mut u: Ui, body: Rect, path: [u8], picture: Picture, keys: bool) needs { Host } {
     let kept = std.mem.take(mut p.shown)
     if !(kept is .Some(s) && same_bytes(s.want.path, path)) {
         p.shown = move kept
-        if Host.ticks() - p.since >= LATE_MS { centred(u, body, t.muted, "Reading…") }
+        if Host.ticks() - p.since >= LATE_MS { icon_and_words(u, body, picture, "") }
         return
     }
     let .Some(s) = move kept else { return }
-    if s.texture is .Some(picture) { draw_fitted(u, picture, body) }
+    if s.texture is .Some(photo) { draw_fitted(u, photo, body) }
     else { match s.sight {
         .Picture { .. } => {},
-        .Text { .. } => p.draw_text(mut u, body, mut s),
-        .Folder { items, hidden, more } => {
-            let count = if items == 1 { "1 item" } else { "$items items" }
-            let held = if more { "More than $count" } else { count }
-            icon_and_words(u, body, kind, link, held, if hidden > 0 { "and $hidden hidden" } else { "" })
-        },
-        .Nothing { why } => icon_and_words(u, body, kind, link, why, ""),
+        .Text { .. } => p.draw_text(mut u, body, mut s, keys),
+        .Folder { .. } => icon_and_words(u, body, picture, ""),
+        .Nothing { why } => icon_and_words(u, body, picture, why),
     } }
     p.shown = .Some(move s)
 }
 
-priv fn Files.details(f: Files, i: u64) -> str needs { Posix } {
-    let kind: Kind = f.entries[i].kind
-    let out = if f.entries[i].link { "Link to a ${std.text.lower(kind_word(kind))}" } else { kind_word(kind) }
-    let pictured = false
-    if f.peek.shown is .Some(s) && same_bytes(s.want.path, f.path_of(i)) && s.pixels is .Some(size) {
-        out.push("  ·  ${size.0} × ${size.1} pixels")
-        pictured = true
-    }
-    if kind != .Folder {
-        let size = f.entries[i].size
-        out.push("  ·  ${size_text(size)}")
-        if pictured && size >= 1000 { out.push(" ($size bytes)") }
-    }
-    let when = if f.spot.trash { f.trashed[i].deleted.replace("T", " ") } else { date_text(local_time(f.entries[i].time)) }
-    out.push("  ·  $when")
-    out
-}
-
 priv fn Files.look_at(mut f: Files, k: u64, u: Ui) {
     f.only(k)
-    f.reveal(u.h - TOP - HEAD - STATUS)
+    f.reveal(list_tall(u.h))
 }
 
 fn Files.open_preview(mut f: Files, u: Ui) needs { std.sys.Stdio } {
@@ -313,15 +337,14 @@ fn Files.open_preview(mut f: Files, u: Ui) needs { std.sys.Stdio } {
             .None => f.only(std.num.min(f.cursor, f.shown.len() - 1)),
         }
     }
-    f.reveal(u.h - TOP - HEAD - STATUS)
+    f.reveal(list_tall(u.h))
     f.dialog = .Preview
     f.note("ask preview")
 }
 
 fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { Host, Posix, std.sys.Stdio } {
-    let side = side_width(u.w)
-    let over = Rect { x: side, y: TOP, w: u.w - side, h: u.h - TOP - STATUS }
-    let panel = inset(over, 12)
+    let over = Rect { x: 0, y: 0, w: u.w, h: u.h }
+    let panel = inset(over, 14)
     let away = (u.pressed || u.menu_pressed) && !panel.contains(u.x, u.y)
     if f.shown.is_empty() || away || escape || (u.kind == KEY_DOWN && u.mods == 0 && u.key == KEY_SPACE) {
         f.note("preview closed")
@@ -336,22 +359,26 @@ fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { H
     }
     let t = u.theme()
     let i = f.shown[f.cursor]
-    let body = Rect { x: panel.x + 12, y: panel.y + 44, w: panel.w - 24, h: panel.h - 84 }
-    u.fill(over, t.background)
-    u.s.canvas.floating(u.screen(panel))
-    u.title(Rect { x: panel.x + 16, y: panel.y + 10, w: panel.w - 32, h: 26 }, t.text, f.entries[i].label)
+    let body = Rect { x: panel.x + SPINE, y: panel.y + HEADER, w: panel.w - 2 * SPINE, h: panel.h - HEADER - FOOTER }
+    u.round_alpha(over, 0, 0x5E000000)
+    u.s.canvas.floating(u.screen(panel), R_FLOAT)
+    let where = "${f.cursor + 1} of ${f.shown.len()}"
+    let head = Rect { x: panel.x + SPINE, y: panel.y, w: panel.w - 2 * SPINE, h: HEADER }
+    u.firm_right(head, t.muted, where)
+    u.s.canvas.search().words(u.screen(Rect { w: head.w - u.firm_width(where) - 16, ..head }), t.title(), f.entries[i].label)
     let room = u.screen(body)
-    let path = f.path_of(i)
     let want = Want {
-        path: path.clone(), size: f.entries[i].size, time: f.entries[i].time, w: room.w, h: room.h
+        path: f.path_of(i), size: f.entries[i].size, time: f.entries[i].time, w: room.w, h: room.h
         folder: f.entries[i].kind == .Folder, preview: true
     }
-    if !(f.peek.looking is .Some(before) && before.same_file(want)) {
-        f.peek.since = Host.ticks()
-        f.peek.said = false
+    f.peek.look(want)
+    f.peek.draw_body(mut u, body, want.path, kind_picture(f.entries[i].name, f.entries[i].kind), true)
+    let about = ""
+    for line in f.about(i) {
+        if line.0 == "Where" { continue }
+        if !about.is_empty() { about.push("   ") }
+        about.push(line.1)
     }
-    f.peek.looking = .Some(move want)
-    f.peek.draw_body(mut u, body, path, f.entries[i].kind, f.entries[i].link)
-    u.caption(Rect { x: panel.x + 16, y: panel.y + panel.h - 32, w: panel.w - 32, h: 24 }, t.muted, f.details(i))
+    u.s.canvas.footer(u.screen(panel), .Info, about, [("Close", "Space")])
     true
 }

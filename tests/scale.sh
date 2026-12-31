@@ -51,7 +51,7 @@ export XDG_RUNTIME_DIR=$tmp HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 mkdir -p "$XDG_CONFIG_HOME/vampire"
 settings() {
-    printf '[theme]\nwallpaper = "none"\napp_scale = %s\n' "$1" >"$tmp/new"
+    printf '[theme]\nwallpaper = "none"\napp_scale = %s\n[panel]\nreduce_motion = true\n' "$1" >"$tmp/new"
     mv "$tmp/new" "$XDG_CONFIG_HOME/vampire/vampire.toml"
 }
 await() {
@@ -91,23 +91,24 @@ def check(x,y,expected):
     got = pixel(x,y)
     if got != expected: sys.exit(f"{x},{y}: {got:06x} != {expected:06x}")
 def px(x): return (x*s+60)//120
-for x in range(1016):
-    for y in (0,593):
-        check(x+12,y+54,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
-for y in range(594):
-    for x in (0,1015):
-        check(x+12,y+54,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
+# The tile has round corners and a hairline around it, so look just inside both.
+for x in range(20, 1004):
+    for y in (1,612):
+        check(x+8,y+38,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
+for y in range(20, 594):
+    for x in (1,1022):
+        check(x+8,y+38,0xff00ff if sys.argv[2] else 0xffffff*((x^y)&1))
 for x,y,w,h,color in [(40,32,32,16,0x00ff00),(120,80,40,24,0xff0000)]:
-    check(12+px(x),54+px(y),color)
-    check(11+px(x+w),53+px(y+h),color)
-    assert pixel(12+px(x+w),54+px(y)) != color
+    check(8+px(x),38+px(y),color)
+    check(7+px(x+w),37+px(y+h),color)
+    assert pixel(8+px(x+w),38+px(y)) != color
 check(1039,px(4),255)
 check(0,px(16)-1,255)
 assert pixel(0,px(16)) != 255
 ' "$1" "${2:-}" 2>"$tmp/pixels.log"
 }
 point() {
-    python3 - "$((left + 12 + $1))" "$((top + 54 + $2))" <<'PY'
+    python3 - "$((left + 8 + $1))" "$((top + 38 + $2))" <<'PY'
 import ctypes as c, sys
 x = c.CDLL("libX11.so.6")
 x.XOpenDisplay.restype = c.c_void_p
@@ -138,7 +139,7 @@ for pair in '1 120' '1.25 150' '2 240' '1.5 180'; do
     read -r factor scale <<<"$pair"
     if ((scale != 120)); then settings "$factor"; fi
     n=$(((scale+119)/120))
-    await has app "tile $scale $n $n $(logical 1016) $(logical 594)"
+    await has app "tile $scale $n $n $(logical 1024) $(logical 614)"
     await has app "output $(logical 1040) $(logical 660)"
     await has app "panel $(logical 1040) 12"
     await pixels "$scale"
@@ -147,7 +148,7 @@ for pair in '1 120' '1.25 150' '2 240' '1.5 180'; do
     point $((52*scale/120)) $((40*scale/120)) sub 12 8
     point $((132*scale/120)) $((88*scale/120)) menu 12 8
     await arrow hidden
-    point $((80*scale/120-12)) $((8*scale/120-54)) panel 80 4
+    point $((80*scale/120-8)) $((8*scale/120-38)) panel 80 4
     await arrow hidden
     if ((scale == 120)); then
         await color 75 3 FFFF00
@@ -161,7 +162,7 @@ wait "$app" || true
 "$tmp/probe" legacy >"$tmp/legacy.log" 2>&1 &
 legacy=$!
 pids+=("$legacy")
-await has legacy "tile 0 0 2 $(logical 1016) $(logical 594)"
+await has legacy "tile 0 0 2 $(logical 1024) $(logical 614)"
 await pixels 180 legacy
 kill "$legacy"
 wait "$legacy" || true
@@ -172,21 +173,21 @@ exec {client}<>"$tmp/client"
 "$tmp/dnd" client scaled <"$tmp/client" >"$tmp/drag.log" 2>&1 &
 drag=$!
 pids+=("$drag")
-await has drag 'ready 677 396'
+await has drag 'ready 683 409'
 echo attach >&"$touch"
 await has drag 'caps 7'
 echo 'down 1 0.15 0.35' >&"$touch"
-await has drag 'touch_down main 0 96 118'
+await has drag 'touch_down main 0 98 128'
 echo 'motion 1 0.30 0.35' >&"$touch"
-await has drag 'touch_motion 0 200 118'
+await has drag 'touch_motion 0 202 128'
 echo 'up 1 0.30 0.35' >&"$touch"
 echo 'arm_drag 3 text/plain scaled 1 -16 -16 normal' >&"$client"
 await grep -q '^did arm_drag' "$tmp/drag.log"
-"$tmp/dnd" down 162 204
+"$tmp/dnd" down 158 188
 await has drag 'dnd_enter main 1 3 100 100'
-"$tmp/dnd" move 312 204
+"$tmp/dnd" move 308 188
 await has drag 'dnd_motion 200 100'
-await color 290 182 FF00FF
+await color 286 166 FF00FF
 "$tmp/dnd" up
 kill "$drag"
 wait "$drag" || true
@@ -202,7 +203,7 @@ w.set_child(Gtk.Label(label="Scaled"))
 loop = GLib.MainLoop()
 def painted(clock):
     surface = w.get_surface()
-    if surface and surface.get_width() == 677 and surface.get_height() == 396:
+    if surface and surface.get_width() == 683 and surface.get_height() == 409:
         assert surface.get_scale() == 1.5
         loop.quit()
 w.present()
@@ -212,18 +213,18 @@ print("PASS: GTK4 at 150%")
 PY
 fi
 
-selected() { color "$1" "$2" 572733; }
+selected() { color "$1" "$2" 282829; }
 SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings_pid=$!
 pids+=("$settings_pid")
 await selected 30 150
 settings 2
-await selected 36 195
-if selected 36 162 || selected 36 226; then exit 1; fi
-"$tmp/dnd" down 132 226
+await selected 36 190
+if selected 36 262; then exit 1; fi
+"$tmp/dnd" down 60 262
 "$tmp/dnd" up
-await selected 36 226
-if selected 36 195; then exit 1; fi
+await selected 36 262
+if selected 36 190; then exit 1; fi
 kill "$settings_pid"
 wait "$settings_pid" || true
 echo 'PASS: Settings repainted at native density.'

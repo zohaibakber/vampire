@@ -14,6 +14,7 @@ shareable extern service Posix {
     fn localtime(mut time: i64, @ptr mut out: [i32]) -> u64 = "localtime_r"
     fn time(mut out: i64) -> i64 = "time"
     fn getpid() -> i32 = "getpid"
+    fn statvfs(@ptr path: [u8], @ptr mut out: [u64]) -> i32 = "statvfs"
 }
 
 const NOFOLLOW_AT: i32 = 0x100
@@ -454,6 +455,53 @@ fn two(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 fn date_text(t: [i32; 6]) -> str { "${t[0]}-${two(t[1])}-${two(t[2])} ${two(t[3])}:${two(t[4])}" }
 
+priv const MONTHS_SHORT: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+// A date as it is said, with the time of day.
+fn when_text(t: [i32; 6]) -> str {
+    let month = MONTHS_SHORT[std.num.clamp(t[1] - 1, 0, 11).to_u64()]
+    "${t[2]} $month ${t[0]}, ${two(t[3])}:${two(t[4])}"
+}
+
+fn ending(name: [u8]) -> str {
+    let stem = stem_len(name, false)
+    if stem >= name.len() { return "" }
+    let i = name.len()
+    while i > stem && name[i - 1] != '.' { i -= 1 }
+    let ext = std.text.lower(std.text.from_utf8_lossy(name[i..name.len()]))
+    if ext.contains(" ") { "" } else { ext }
+}
+
+// What a file is, in words.
+fn kind_text(name: [u8], kind: Kind) -> str {
+    let ext = ending(name)
+    let plain = kind_word(kind)
+    if ext.is_empty() || kind == .Folder || kind == .Program || kind == .Other { return plain }
+    let said = match ext {
+        "jpg" | "jpeg" => "JPEG",
+        "md" => "Markdown",
+        "txt" => "Plain text",
+        "blood" => "Blood",
+        _ => std.text.upper(ext),
+    }
+    "$said ${std.text.lower(plain)}"
+}
+
+fn kind_picture(name: [u8], kind: Kind) -> Picture {
+    let ext = ending(name)
+    match kind {
+        .Folder => .Folder,
+        .Image => .Image,
+        .Video => .Movie,
+        .Audio => .Sound,
+        .Archive => .Archive,
+        .Program => .App,
+        .Text => if ext == "pdf" { .Pdf } else if listed(ext, "csv") { .Sheet }
+            else if listed(ext, "conf ini toml yaml yml json xml html htm css js ts c h cc cpp hpp rs go py sh blood tex") { .Code } else { .Text },
+        .Other => .Page,
+    }
+}
+
 struct Spot { path: Vec<u8>, trash: bool }
 
 fn Spot.dup(s: Spot) -> Spot { Spot { path: s.path.clone(), trash: s.trash } }
@@ -539,7 +587,9 @@ priv fn mounts(table: [u8]) -> Vec<Vec<u8>> needs { std.os.Libc, std.os.FdAtSys 
 priv fn find_places(home: [u8], config: [u8], table: [u8]) -> Vec<Side> needs { std.os.Libc, std.os.FdAtSys } {
     let places: Vec<Side> = [Side { label: "Home", path: home.to_vec() }]
     let text = read_text(join_path(config, "user-dirs.dirs"), 65536)
-    for path in user_folders(text.view_of(), home) {
+    let own = user_folders(text.view_of(), home)
+    if own.is_empty() { for name in ["Documents", "Downloads", "Pictures", "Music", "Videos"] { own.push(join_path(home, name)) } }
+    for path in own {
         if look_path(path) is .Some(m) && m.folder() && places.find_index({ p => same_bytes(p.path, path) }) is .None {
             places.push(Side { label: readable(leaf_name(path)), path: path.clone() })
         }
@@ -577,7 +627,15 @@ struct Listing {
     trashed: Vec<Trashed> = []
     stamp: Vec<i64> = []
     select: Vec<Vec<u8>> = []
+    free: Option<u64> = .None
     ms: u64 = 0
+}
+
+// How much more the disk under a folder can hold.
+priv fn room_left(path: [u8]) -> Option<u64> needs { Posix } {
+    let st = Vec.filled<u64>(32, 0u64)
+    if Posix.statvfs(z(path), mut st) != 0 { return .None }
+    .Some(st[1] * st[4])
 }
 
 priv fn watched(spot: Spot, data: [u8], table: [u8]) -> Vec<Vec<u8>> needs { Posix, std.os.Libc, std.os.FdAtSys } {
@@ -629,6 +687,7 @@ priv fn read_spot(spot: Spot, data: [u8], table: [u8]) -> std.Result<Listing, st
             .Err(e) => return .Err(reason(e)),
         }
     }
+    out.free = room_left(if spot.trash { data } else { out.spot.path.view_of() })
     out.ms = (std.perf.now_ns() - began) / 1000000
     .Ok(out)
 }

@@ -1,5 +1,7 @@
 #include <SDL3/SDL.h>
 #include <linux/input-event-codes.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 #include <spawn.h>
@@ -123,6 +125,13 @@ static int touch_claim(SDL_TouchID tid, SDL_FingerID fid) {
         return i;
     }
     return -1;
+}
+
+// Tells the programs started from here what text size the screen has by itself, so Settings can show the size relative to it.
+void vp_usual_text(int size) {
+    char text[16];
+    snprintf(text, sizeof text, "%d", size);
+    setenv("VAMPIRE_TEXT", text, 1);
 }
 
 bool vp_has_touch(void) {
@@ -281,6 +290,14 @@ int vp_minutes(void) {
     struct tm tm;
     localtime_r(&now, &tm);
     return tm.tm_hour * 60 + tm.tm_min;
+}
+
+// The day of the week, the month and the day of the month, as one number.
+int vp_today(void) {
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    return tm.tm_wday * 10000 + tm.tm_mon * 100 + tm.tm_mday;
 }
 
 #define APP_LIMIT 512

@@ -485,7 +485,7 @@ priv fn Network.settle(mut x: Network, move ended: Option<NetEnd>, mut ops: Vec<
             }
             x.error_msg = "Wrong password"
             if p.target.security.has_password() {
-                x.asked = .Some(NetAsk { target: p.target.clone(), detail: "Wrong password — try again" })
+                x.asked = .Some(NetAsk { target: p.target.clone(), detail: "Wrong password. Try again." })
             }
         },
         .Failed { error } => if !error.is_empty() { x.error_msg = error.clone() },

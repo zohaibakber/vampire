@@ -42,7 +42,7 @@ test "mistakes are reported one by one and cost only themselves" {
     "##, ALT)?
     assert l.problems.len() == 5
     assert l.config.theme == Theme { text: 0xFFFFFF }
-    assert l.config.gap == 5
+    assert l.config.gap == Config {}.gap
     assert l.config.lookup(ALT, 'y') == .Terminal
 }
 
@@ -157,7 +157,7 @@ test "appearance actions parse and map to Moon icon" {
     assert parse_action("appearance sepia") == .None
     assert parse_action("dark") == .None
     assert parse_action("light") == .None
-    assert command_icon("appearance") == .Moon
-    assert command_icon("appearance dark") == .Moon
-    assert command_icon("appearance light") == .Moon
+    assert command_badge("appearance") == .Disc { icon: .Moon }
+    assert command_badge("appearance dark") == .Disc { icon: .Moon }
+    assert command_badge("appearance light") == .Disc { icon: .Moon }
 }

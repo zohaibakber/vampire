@@ -2,38 +2,32 @@ namespace vampire
 
 priv fn busy_desk() -> Desktop {
     let d = Desktop { screens: [Screen { w: 1040, h: 660 }], gauges: Gauges { network: "Wi-Fi", sound: "50%", volume: 50, bluetooth: "BT" } }
-    d.bar.widths = [52, 64, 36, 20, 44]
+    d.bar.widths = [40, 70, 30]
     d.screens[0].items = d.bar_items(1040)
     d
 }
 
-test "status popovers hang under their bar item and stay on screen" {
+test "status panels sit in the corner under the bar" {
     let d = busy_desk()
     let area = d.work()
-    for overlay in [Overlay.Network, Overlay.Sound, Overlay.Bluetooth, Overlay.Notices] {
+    for overlay in [Overlay.Network, Overlay.Quick, Overlay.Bluetooth, Overlay.Notices] {
         d.show(overlay)
-        let .Some(item) = d.anchor() else { assert false; return }
         let p = panel(d, area)
-        assert p.y == 42 && p.x >= area.x && p.x + p.w <= area.x + area.w
-        assert p.x + p.w == item.x + item.w
+        assert p.y == BAR_HEIGHT + 8 && p.x + p.w == 1040 - 8
     }
-    d.screens[0].items = [BarItem { at: Rect { x: 60, y: 3, w: 30, h: 30 }, text: "Wi-Fi", panel: .Network }]
-    d.show(.Network)
-    assert panel(d, area).x == area.x
 }
 
-test "popovers without a bar item or a bar fall back to the right edge" {
+test "panels without a bar sit in the corner itself" {
     let d = busy_desk()
     d.screens[0].items = []
-    d.show(.Sound)
+    d.show(.Quick)
     let area = d.work()
-    assert panel(d, area).x + panel(d, area).w == area.x + area.w
+    assert panel(d, area).x + panel(d, area).w == 1040 - 8
     d = busy_desk()
     d.configure(Config { bar: false })
-    d.show(.Sound)
+    d.show(.Quick)
     let hidden = d.work()
-    assert d.anchor() is .None
-    assert panel(d, hidden).y == hidden.y && panel(d, hidden).x + panel(d, hidden).w == hidden.x + hidden.w
+    assert panel(d, hidden).y == 8 && panel(d, hidden).x + panel(d, hidden).w == 1040 - 8
     assert d.shell_hit(1020, 10) == overlay_click(d, hidden, 1020, 10, 272)
 }
 
@@ -45,7 +39,7 @@ test "a popover grows with its rows and the launcher and power menu stay centred
     assert d.visible_rows(empty) == 1
     for i in 0..12u64 { d.rows.push(Row { title: "Note $i" }) }
     let full = panel(d, area)
-    assert d.visible_rows(full) == 8 && full.y == empty.y && full.h == empty.h + 7 * 40
+    assert d.visible_rows(full) == 8 && full.y == empty.y && full.h == empty.h + 7 * d.row_height()
     for overlay in [Overlay.Apps, Overlay.Power, Overlay.Ask { act: .Restart }] {
         d.show(overlay)
         let p = panel(d, area)
@@ -56,15 +50,15 @@ test "a popover grows with its rows and the launcher and power menu stay centred
 test "another status icon switches popovers in one click and the same icon dismisses" {
     let d = busy_desk()
     let area = d.work()
-    d.show(.Sound)
+    d.show(.Quick)
     for item in d.screens[0].items {
         if item.panel == .None { continue }
-        let next = if item.panel == .Sound { Overlay.None } else { item.panel }
+        let next = if item.panel == .Quick { Overlay.None } else { item.panel }
         assert overlay_click(d, area, item.at.x + 5, item.at.y + 5, 272) == .Show { overlay: next }
     }
     let network = d.screens[0].items[0].at
     d.show(.Network)
-    d.show(.Sound)
+    d.show(.Quick)
     d.prompt = .Some(Prompt { title: "Password", detail: "", entry: true, secret: true })
     assert overlay_click(d, area, network.x + 5, network.y + 5, 272) == .Respond { accept: false }
     for overlay in [Overlay.Apps, Overlay.Power] {
@@ -98,8 +92,9 @@ test "a second click or tap cannot confirm, cancel or close again straight away"
     d.show(.None)
     d.open(1)
     d.open(2)
-    let .Some(zoom) = d.window_buttons(0) else { assert false; return }
-    let close = beside(zoom)
+    d.screens[0].name_w = 60
+    let .Some(zoom) = d.window_name(0) else { assert false; return }
+    let close = d.close_button(zoom)
     d.close_after = 1000
     assert d.settling(close.x + 5, close.y + 5, 999) && !d.settling(close.x + 5, close.y + 5, 1000)
     assert !d.settling(zoom.x + 5, zoom.y + 5, 999)
@@ -146,7 +141,7 @@ test "locking and reduced motion leave nothing fading behind" {
     d.show(.None)
     d.configure(Config { reduce_motion: true })
     let closed = d.moment()
-    d.show(.Sound)
+    d.show(.Quick)
     d.transition(closed, 20)
     assert !d.fade.running && d.fade.level == 255
     let open = d.moment()
@@ -155,13 +150,40 @@ test "locking and reduced motion leave nothing fading behind" {
     assert d.face() == .None
 }
 
-test "apps get a recognisable badge or their initials" {
+test "apps get a picture of their kind or their initials" {
     let plain = App { name: "Gnu Image Editor", exec: "gimp", terminal: false }
-    assert app_icon(BUILTINS_COUNT, plain) is .None && monogram(plain.name) == "GI"
-    assert monogram("élan") == "É" && monogram("") == ""
-    assert app_icon(BUILTINS_COUNT, App { name: "Football", exec: "f", terminal: false }) is .None
-    assert app_icon(BUILTINS_COUNT, App { name: "Vim", exec: "vim", terminal: true }) is .Some(.Terminal)
-    for i in 0..BUILTINS_COUNT {
-        assert app_icon(i, command_apps()[i]) is .Some(icon) && icon != .Apps
-    }
+    assert app_badge(BUILTINS_COUNT, App { kinds: "Graphics;", ..plain.clone() }) == .Picture { of: .Photos }
+    assert app_badge(BUILTINS_COUNT, App { name: "Football", exec: "f", terminal: false }) == .Initials
+    assert app_badge(BUILTINS_COUNT, App { name: "Vim", exec: "vim", terminal: true }) == .Picture { of: .Terminal }
+    assert monogram(plain.name) == "GI" && monogram("élan") == "É" && monogram("") == ""
+    for i in 0..BUILTINS_COUNT { assert app_badge(i, command_apps()[i]) != .Disc { icon: .Apps } }
+}
+
+test "a window goes by its app's name and falls back to its title" {
+    let d = Desktop { apps: command_apps() }
+    d.apps.push(App { name: "Web Browser", exec: "b", terminal: false, kinds: "Network;WebBrowser;", id: "org.example.browser" })
+    assert d.owner("org.example.browser", "A page") == Owner { name: "Web Browser", badge: .Picture { of: .Web } }
+    assert d.owner("foot", "~") == Owner { name: "Terminal", badge: .Picture { of: .Terminal } }
+    assert d.owner("", "Untitled") == Owner { name: "Untitled", badge: .Initials }
+    assert d.owner("vampire-files", "Pictures").name == "Files"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lay_out_once(d: Desktop, area: Rect) -> i32 {
+    let p = panel(d, area)
+    let sum = (Theme {}.selection() & 1).to_i32()
+    for i in 0..d.visible_rows(p) { sum += d.row_at(p, i).y }
+    for i in 0..d.desks.len() { sum += d.desk_button(i, area.w).x }
+    if d.shown_at(0, 1) is .Some(r) { sum += r.x }
+    sum + d.clock(area.w).x + d.first_row(p).to_i32()
+}
+
+test "laying out a frame allocates nothing" {
+    let d = busy_desk()
+    let area = d.work()
+    d.open(1)
+    let _ = d.arrange(0, 5)
+    d.show(.Notices)
+    for i in 0..12u64 { d.rows.push(Row { title: "Note $i" }) }
+    assert lay_out_once(d, area) > 0
 }

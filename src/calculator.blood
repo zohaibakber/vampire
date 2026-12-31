@@ -221,7 +221,7 @@ priv fn button_code(i: u64) -> u8 {
 priv fn button_name(code: u8) -> str {
     match code {
         'c' => "C",
-        '_' => "+/-",
+        '_' => "±",
         8 => "Del",
         '/' => "÷",
         '*' => "×",
@@ -234,93 +234,67 @@ priv fn button_name(code: u8) -> str {
     }
 }
 
-priv fn Calculator.display_rect(calc: Calculator, area: Rect) -> Rect {
-    let line = pixels(calc.size, 20)
-    let height = if area.h < 7 * line { std.num.min(area.h / 4, pixels(calc.size, 26)) } else { area.h / 4 }
-    Rect { h: height, ..area }
+// The keys keep the shape of a hand however large the tile is, and the figures stand right above them.
+priv const WIDE: i32 = 340
+priv const KEY_TALL: i32 = 54
+priv const FIGURES_TALL: i32 = 112
+
+priv fn Calculator.body(calc: Calculator, area: Rect) -> (Rect, i32) {
+    let edge = std.num.min(pixels(calc.size, SPINE), std.num.min(area.w, area.h) / 16)
+    let w = std.num.min(area.w - 2 * edge, pixels(calc.size, WIDE))
+    let room = area.h - 2 * edge
+    let h = std.num.min(room, pixels(calc.size, FIGURES_TALL + 5 * KEY_TALL))
+    let top = std.num.min(pixels(calc.size, FIGURES_TALL), h / 4)
+    (Rect { x: area.x + (area.w - w) / 2, y: area.y + edge + (room - h) / 2, w, h }, top)
 }
 
 fn Calculator.button_rect(calc: Calculator, area: Rect, i: u64) -> Rect {
-    let display = calc.display_rect(area)
-    let top = area.y + display.h
-    let height = area.h - display.h
+    let (body, top) = calc.body(area)
+    let height = body.h - top
     let cell = if i > 16 { i + 1 } else { i }
     let column = (cell % 4).to_i32()
     let row = (cell / 4).to_i32()
     let span = if i == 16 { 2 } else { 1 }
-    let left = area.x + area.w * column / 4
-    let right = area.x + area.w * (column + span) / 4
-    let upper = top + height * row / 5
-    let lower = top + height * (row + 1) / 5
-    let gap = if right - left >= pixels(calc.size, 24) && lower - upper >= pixels(calc.size, 26) { pixels(calc.size, 3) } else { 0 }
+    let left = body.x + body.w * column / 4
+    let right = body.x + body.w * (column + span) / 4
+    let upper = body.y + top + height * row / 5
+    let lower = body.y + top + height * (row + 1) / 5
+    let gap = if lower - upper >= pixels(calc.size, 26) { pixels(calc.size, 3) } else { 1 }
     inset(Rect { x: left, y: upper, w: right - left, h: lower - upper }, gap)
 }
 
 fn Calculator.paint(calc: Calculator, c: Canvas, area: Rect) needs { Host } {
-    c.box(area, c.t.background)
-
-    let display = calc.display_rect(area)
-    let pad = if display.h >= c.px(30) { c.px(3) } else { 0 }
-    let screen = inset(display, pad)
-    let radius = if screen.h >= c.px(32) { 12 } else { 6 }
-    if pad > 0 { c.round(screen, radius, c.t.line) }
-    let face = if pad > 0 { inset(screen, 1) } else { screen }
-    let inner_r = if pad > 0 && radius > 1 { radius - 1 } else { radius }
-    c.round(face, inner_r, blend(c.t.background, c.t.surface, 210))
-
-    let text = if calc.error.is_empty() { calc.entry } else { calc.error }
-    let margin = c.px(14)
-    let room = face.w - 2 * margin
-    if face.h >= c.px(22) && room > 0 {
-        let show_op = calc.op != 0 && face.h >= c.px(48)
-        if show_op {
-            let expr = "${format_fixed(calc.total)} ${button_name(calc.op)}"
-            c.caption().label_right(face.x + face.w - margin, face.y + c.px(10), c.t.muted, expr)
-        }
-        let (font_c, line_h) = if calc.error.is_empty() && face.h >= c.px(110) && c.big is .Some(f) {
-            let hero = Canvas { font: f, ..c }
-            if hero.width(text) <= room { (hero, c.px(92)) }
-            else if c.title().width(text) <= room { (c.title(), c.px(22)) }
-            else if c.width(text) <= room { (Canvas { ..c }, c.px(19)) }
-            else { (c.caption(), c.px(16)) }
-        } else if c.title().width(text) <= room { (c.title(), c.px(22)) }
-        else if c.width(text) <= room { (Canvas { ..c }, c.px(19)) }
-        else { (c.caption(), c.px(16)) }
-        if font_c.width(text) > room { text = if calc.error.is_empty() { "…" } else { "Error" } }
-        let ty = if show_op && face.h >= c.px(88) {
-            face.y + face.h - line_h - c.px(10)
-        } else if show_op {
-            face.y + face.h - line_h - c.px(6)
-        } else {
-            face.y + (face.h - line_h) / 2
-        }
-        if font_c.width(text) <= room {
-            let ink = if calc.error.is_empty() { c.t.text } else { c.t.accent }
-            font_c.label_right(face.x + face.w - margin, std.num.max(face.y + c.px(2), ty), ink, text)
-        }
-    }
+    let t = c.t
+    let (body, top) = calc.body(area)
+    let end = body.x + body.w - c.px(6)
+    let room = body.w - c.px(12)
+    let broken = !calc.error.is_empty()
+    let text = if broken { calc.error.clone() } else { calc.entry.replace("-", "−") }
+    let figures = Canvas { font: c.light ?? c.font, ..c }
+    let tight = c.px(1)
+    let wide = figures.figures_width(text, tight)
+    let large = !broken && top >= c.px(56) && wide <= room && text.len() == calc.entry.len()
+    let said = if calc.op != 0 { "${format_fixed(calc.total)} ${button_name(calc.op)}" } else { "" }
+    if top >= c.px(88) { c.search().words_right(Rect { x: body.x, y: body.y + c.px(6), w: end - body.x, h: c.px(28) }, t.muted, said) }
+    let line = Rect { x: body.x + c.px(6), y: body.y + if top >= c.px(88) { c.px(30) } else { 0 }, w: room, h: top - if top >= c.px(88) { c.px(34) } else { c.px(4) } }
+    if large { figures.figures(end - wide, line.y + (line.h - Host.tall(figures.font)) / 2, t.title(), text, tight) }
+    else if !broken && c.light is .Some(_) && top >= c.px(56) && figures.width(text) <= room { figures.words_right(line, t.title(), text) }
+    else if c.search().width(text) <= room { c.search().words_right(line, if broken { t.warm() } else { t.title() }, text) }
+    else { c.caption().words_right(line, if broken { t.warm() } else { t.title() }, text) }
 
     for i in 0..BUTTONS {
         let b = calc.button_rect(area, i)
         let code = button_code(i)
-        let is_op = code == '+' || code == '-' || code == '*' || code == '/'
-        let active_op = is_op && calc.op == code
-        let fill: u32 = match code {
-            '=' => c.t.accent,
-            '+' | '-' | '*' | '/' => if active_op { blend(c.t.surface, c.t.accent, 118) } else { blend(c.t.surface, c.t.accent, 68) },
-            'c' | '_' | 8 => blend(c.t.raised, c.t.line, 180),
-            _ => c.t.raised,
-        }
-        let b_radius = if b.h >= c.px(36) { 10 } else if b.h >= c.px(22) { 7 } else { 4 }
-        c.round(b, b_radius, fill)
+        let sum = code == '+' || code == '-' || code == '*' || code == '/'
+        let waiting = sum && calc.op == code && calc.fresh
+        let radius = std.num.min(R_ROW, b.h * 14 / (3 * std.num.max(1, calc.size)))
+        if code == '=' || waiting { c.round(b, radius, t.fill()) }
+        else if sum { c.film(b, radius, t.veil(46, 30)) }
+        else if code == 'c' || code == '_' || code == 8 { c.film(b, radius, t.veil(30, 20)) }
+        else { c.film(b, radius, t.veil(17, 11)) }
+        let ink = if code == '=' || waiting { t.background } else if code == 'c' || code == '_' || code == 8 { t.text } else { t.title() }
         let name = button_name(code)
-        let is_util = code == 'c' || code == '_' || code == 8
-        let (label_c, lh) = if !is_util && b.h >= c.px(34) && b.w >= c.px(34) { (c.title(), c.px(22)) }
-            else if b.h < c.px(26) || b.w < c.px(32) { (c.caption(), c.px(16)) }
-            else { (Canvas { ..c }, c.px(19)) }
-        if b.h >= c.px(18) && b.w >= label_c.width(name) + c.px(4) {
-            let ink: u32 = if code == '=' { c.t.background } else { c.t.text }
-            label_c.label_mid(b.x + b.w / 2, b.y + (b.h - lh) / 2, ink, name)
-        }
+        let words = if b.h >= c.px(30) && name.len() < 3 { c.search() } else if b.h >= c.px(20) { c.firm() } else { c.keycaps() }
+        words.words_mid(b, ink, name)
     }
 }

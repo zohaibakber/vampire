@@ -4,13 +4,16 @@ namespace vampire
 @derive(Copy, Eq, Show)
 enum Press { None, Click, Double, Menu }
 
-struct Menu { id: u64, at: Rect, names: Vec<str>, choice: u64, first: u64, rows: u64, armed: Option<u64> = .None }
+struct Menu { id: u64, at: Rect, names: Vec<str>, choice: u64, first: u64, rows: u64, armed: Option<u64> = .None, deeds: Vec<Deed> = [] }
 
-priv const MENU_ROW: i32 = 32
-priv const MENU_ROWS: u64 = 12
+// A row of a menu of actions: what it does, the keys that do it too, and whether a line stands above it.
+struct Deed { name: str, keys: str = "", rule: bool = false }
+
+priv const MENU_ROW: i32 = 30
+priv const MENU_ROWS: u64 = 20
 priv const TEXT_INPUT: i32 = 26
 priv const TEXT_EDIT: i32 = 27
-const LINE: i32 = 36
+const LINE: i32 = 32
 
 struct Ui {
     win: Window
@@ -40,10 +43,13 @@ struct Ui {
     pick: u64 = 0
     wake: i32 = -1
     blocked: bool = false
+    active: bool = true
     priv order: Vec<u64> = []
     priv again: bool = true
     priv clip: Rect
     priv pressed_at: Option<u32> = .None
+    priv pressed_x: i32 = 0
+    priv pressed_y: i32 = 0
     priv later: Option<(i32, Event)> = .None
     priv preedit: str = ""
     priv field_rect: Option<(Rect, i32)> = .None
@@ -60,6 +66,8 @@ fn Ui.screen(u: Ui, r: Rect) -> Rect {
 
 fn units(size: i32, pixel: i32) -> i32 { (pixel * 28 + 13) / (size * 2) }
 
+fn Ui.firm_width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.firm().width(s) * 14 + u.s.size - 1) / u.s.size }
+fn Ui.caption_width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.caption().width(s) * 14 + u.s.size - 1) / u.s.size }
 fn Ui.width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.width(s) * 14 + u.s.size - 1) / u.s.size }
 
 fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.sys.Fs, std.sys.Env } {
@@ -79,7 +87,7 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.
     let normal = density_size(Host.display_scale(win))
     if !loaded.explicit_size { cfg.font_size = normal }
     let .Some(engine) = Host.engine(r) else { return .None }
-    let .Some(font) = Host.font("${cfg.font}\0", cfg.font_size.to_f32(), true) else { return .None }
+    let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, TEXT), true) else { return .None }
     let canvas = Canvas { size: cfg.font_size, r, font, engine, t: cfg.theme }
     canvas.styles(cfg.font)
     let s = Look { normal, canvas, stamp: config_stamp(paths), family: cfg.font.clone(), size: cfg.font_size, wallpaper: cfg.wallpaper.clone() }
@@ -104,8 +112,7 @@ fn Ui.next(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
     u.unclip()
     if u.kind == EXPOSED { u.menu = .None }
     if u.menu is .Some(_) && u.kind != 0 && u.kind != DRAGGED { u.menu_input() }
-    let t = u.theme()
-    u.fill(Rect { x: 0, y: 0, w: u.w, h: u.h }, t.background)
+    u.fill(Rect { x: 0, y: 0, w: u.w, h: u.h }, u.ground())
     true
 }
 
@@ -154,7 +161,11 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
             if u.kind == BUTTON_DOWN && e.code == 272 {
                 u.armed = 0
                 u.pressed = true
-                u.double = u.pressed_at is .Some(before) && e.ms.wrapping_sub(before) < 400
+                // Two presses are one double press only where they fall on the same thing.
+                let near = inset(Rect { x: u.pressed_x, y: u.pressed_y, w: 1, h: 1 }, -4).contains(u.x, u.y)
+                u.pressed_x = u.x
+                u.pressed_y = u.y
+                u.double = near && u.pressed_at is .Some(before) && e.ms.wrapping_sub(before) < 400
                 u.pressed_at = if u.double { .None } else { .Some(e.ms) }
                 u.held = true
             }
@@ -163,12 +174,17 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
         },
         WHEEL => u.wheel = e.y,
         BLURRED => {
+            u.active = false
             u.armed = 0
             u.held = false
             u.preedit = ""
             Host.forget_keys()
         },
-        FOCUSED | DISPLAYS => u.restyle(),
+        FOCUSED => {
+            u.active = true
+            u.restyle()
+        },
+        DISPLAYS => u.restyle(),
         LEFT => {
             u.x = -1
             u.y = -1
@@ -229,6 +245,9 @@ fn Ui.close(mut u: Ui) needs { Host } {
 
 fn Ui.theme(u: Ui) -> Theme { u.s.canvas.t }
 
+// What the window stands on. It is a shade further away while another window has the keyboard.
+fn Ui.ground(u: Ui) -> u32 { if u.active { u.theme().background } else { u.theme().far() } }
+
 fn Ui.refresh(mut u: Ui) { u.again = true }
 
 fn Ui.shortcut(u: Ui, mods: i32, key: i32) -> bool { u.kind == KEY_DOWN && !u.blocked && u.mods == mods && u.key == key }
@@ -255,8 +274,6 @@ fn is_light_rgb(rgb: u32) -> bool {
     r * 299 + g * 587 + b * 114 > 135000
 }
 
-fn ink_on(rgb: u32) -> u32 { if is_light_rgb(rgb) { 0x110F15 } else { 0xFFFFFF } }
-
 fn Ui.fill(u: Ui, r: Rect, rgb: u32) needs { Host } { u.s.canvas.box(u.screen(r), rgb) }
 
 fn Ui.round_alpha(u: Ui, r: Rect, radius: i32, argb: u32) needs { Host } {
@@ -264,15 +281,70 @@ fn Ui.round_alpha(u: Ui, r: Rect, radius: i32, argb: u32) needs { Host } {
     Host.round_box(u.s.canvas.r, b.x, b.y, b.w, b.h, u.s.canvas.px(radius), argb)
 }
 
-fn Ui.card(u: Ui, r: Rect, radius: i32, fill: u32, border: u32) needs { Host } {
-    u.round(r, radius, border)
-    u.round(inset(r, 1), std.num.max(0, radius - 1), fill)
+fn Ui.wash(u: Ui, r: Rect, radius: i32, strength: u32) needs { Host } { u.s.canvas.wash(u.screen(r), radius, strength) }
+
+fn Ui.ring(u: Ui, r: Rect, radius: i32, thick: i32, argb: u32) needs { Host } {
+    let c = u.s.canvas
+    c.ring(u.screen(r), c.px(radius), std.num.max(1, c.px(thick)), argb)
+}
+
+fn Ui.film(u: Ui, r: Rect, radius: i32, argb: u32) needs { Host } { u.s.canvas.film(u.screen(r), radius, argb) }
+
+fn Ui.rule(u: Ui, x: i32, y: i32, w: i32) needs { Host } {
+    let b = u.screen(Rect { x, y, w, h: 1 })
+    u.s.canvas.rule(b.x, b.y, b.w)
+}
+
+fn Ui.upright(u: Ui, x: i32, y: i32, h: i32) needs { Host } {
+    let b = u.screen(Rect { x, y, w: 1, h })
+    u.s.canvas.upright(b.x, b.y, b.h)
+}
+
+fn Ui.disc(u: Ui, r: Rect, size: i32, icon: Icon) needs { Host } { u.s.canvas.disc(u.screen(r), size, icon) }
+fn Ui.picture(u: Ui, r: Rect, size: i32, which: Picture) needs { Host } { u.s.canvas.picture(u.screen(r), size, which) }
+
+fn Ui.selected(u: Ui, r: Rect) needs { Host } { u.s.canvas.selection(u.screen(r)) }
+
+// A row under the pointer, or chosen.
+fn Ui.row_ground(u: Ui, r: Rect, chosen: bool) needs { Host } {
+    let t = u.theme()
+    if chosen { u.selected(r) } else if u.over(r) { u.film(r, R_ROW, t.veil(9, 6)) }
+}
+
+// The foot of a window. Its acts can be pressed as well as typed: gives back the one that was.
+fn Ui.footer(mut u: Ui, id: u64, icon: Icon, label: str, acts: [(str, str)]) -> Option<u64> needs { Host } {
+    let c = u.s.canvas
+    let p = u.screen(Rect { x: 0, y: 0, w: u.w, h: u.h })
+    c.footer(p, icon, label, acts)
+    if u.blocked || u.menu is .Some(_) { return .None }
+    let .Some(i) = c.footer_at(p, label, acts, pixels(u.s.size, u.x), pixels(u.s.size, u.y)) else { return .None }
+    if u.pressed { u.armed = id + i }
+    if u.released && u.armed == id + i { .Some(i) } else { .None }
+}
+
+// Ways to look at a list, side by side. One of them is chosen. Gives back the one that was pressed.
+fn Ui.chips(mut u: Ui, id: u64, x: i32, y: i32, w: i32, names: [str], chosen: u64) -> Option<u64> needs { Host } {
+    let t = u.theme()
+    let words = u.s.canvas.firm()
+    let at = x
+    let out: Option<u64> = .None
+    for i in 0..names.len() {
+        let wide = (words.width(names[i]) * 14 + u.s.size - 1) / u.s.size + 22
+        if at + wide > x + w { break }
+        let r = Rect { x: at, y, w: wide, h: 24 }
+        let over = u.over(r)
+        if u.pressed && over { u.armed = id + i }
+        if u.released && over && u.armed == id + i { out = .Some(i) }
+        if i == chosen { u.round(r, 12, t.chip()) } else if over { u.film(r, 12, t.veil(16, 11)) }
+        u.firm_mid(r, if i == chosen { t.title() } else { t.muted }, names[i])
+        at += wide + 6
+    }
+    out
 }
 
 fn Ui.focus_ring(u: Ui, r: Rect, radius: i32) needs { Host } {
-    let t = u.theme()
-    u.round_alpha(inset(r, -3), radius + 3, 0x48000000 | t.accent)
-    u.round(inset(r, -1), radius + 1, t.accent)
+    let c = u.s.canvas
+    c.ring(u.screen(inset(r, -3)), c.px(radius + 3), std.num.max(1, c.px(3) / 2), 0xFF000000 | u.theme().accent)
 }
 
 fn Ui.icon(u: Ui, r: Rect, size: i32, rgb: u32, icon: Icon) needs { Host } {
@@ -281,37 +353,19 @@ fn Ui.icon(u: Ui, r: Rect, size: i32, rgb: u32, icon: Icon) needs { Host } {
 
 fn Ui.dot(u: Ui, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } { u.fill(Rect { x, y, w, h }, rgb) }
 
-fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
-    let b = u.screen(r)
-    u.s.canvas.label_in(b.x, u.baseline(b), b.w, rgb, s)
-}
+fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words(u.screen(r), rgb, s) }
+fn Ui.text_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words_right(u.screen(r), rgb, s) }
+fn Ui.firm(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words(u.screen(r), rgb, s) }
+fn Ui.firm_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_right(u.screen(r), rgb, s) }
+fn Ui.firm_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_mid(u.screen(r), rgb, s) }
+// Words that end the same at the right, at the size of the label beside them.
+fn Ui.label_line(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words_right(u.screen(r), rgb, s) }
+fn Ui.title(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.title().words(u.screen(r), rgb, s) }
+fn Ui.caption(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words(u.screen(r), rgb, s) }
+fn Ui.caption_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words_right(u.screen(r), rgb, s) }
+fn Ui.caption_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words_mid(u.screen(r), rgb, s) }
 
-fn Ui.text_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
-    let b = u.screen(r)
-    u.s.canvas.label_right(b.x + b.w, u.baseline(b), rgb, s)
-}
-
-fn Ui.title(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
-    let b = u.screen(r)
-    u.s.canvas.title().label_in(b.x, b.y + (b.h - pixels(u.s.size, 23)) / 2, b.w, rgb, s)
-}
-
-fn Ui.caption(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
-    let b = u.screen(r)
-    u.s.canvas.caption().label_in(b.x, b.y + (b.h - pixels(u.s.size, 17)) / 2, b.w, rgb, s)
-}
-
-fn Ui.caption_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
-    let b = u.screen(r)
-    u.s.canvas.caption().label_right(b.x + b.w, b.y + (b.h - pixels(u.s.size, 17)) / 2, rgb, s)
-}
-
-fn Ui.caption_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } {
-    let b = u.screen(r)
-    u.s.canvas.caption().label_mid(b.x + b.w / 2, b.y + (b.h - pixels(u.s.size, 17)) / 2, rgb, s)
-}
-
-priv fn Ui.baseline(u: Ui, b: Rect) -> i32 { b.y + (b.h - pixels(u.s.size, 20)) / 2 }
+priv fn Canvas.baseline(c: Canvas, b: Rect) -> i32 needs { Host } { b.y + (b.h - Host.tall(c.font)) / 2 }
 
 fn Ui.pressed_on(u: Ui, focused: bool, r: Rect) -> bool {
     u.held && focused && u.armed != 0 && u.armed == u.focus && u.over(r)
@@ -343,24 +397,11 @@ fn Ui.button(mut u: Ui, id: u64, r: Rect, label: str, strong: bool) -> bool need
     let focused = u.reach(id, r)
     let over = u.over(r)
     let down = u.pressed_on(focused, r)
-    let radius = std.num.min(8, r.h / 2)
-    let fill = if strong {
-        if down { blend(t.accent, 0x000000, 48) }
-        else if over { blend(t.accent, t.text, 28) }
-        else { t.accent }
-    } else if down { blend(t.raised, t.background, 56) }
-      else if over { blend(t.raised, t.text, 22) }
-      else { t.raised }
-    let border = if strong { blend(fill, 0x000000, 26) }
-        else if over { blend(t.line, t.text, 28) }
-        else { t.line }
+    let radius = std.num.min(R_CONTROL, r.h / 2)
     if focused { u.focus_ring(r, radius) }
-    u.card(r, radius, fill, border)
-    if !label.is_empty() {
-        let b = u.screen(r)
-        let ink = if strong { ink_on(fill) } else { t.text }
-        u.s.canvas.label_mid(b.x + b.w / 2, u.baseline(b), ink, label)
-    }
+    let rest = if strong { t.veil(36, 24) } else { t.veil(18, 12) }
+    u.film(r, radius, if down { t.veil(60, 42) } else if over { t.veil(48, 32) } else { rest })
+    if !label.is_empty() { u.firm_mid(Rect { x: r.x + 6, w: r.w - 12, ..r }, if strong { t.title() } else { t.text }, label) }
     u.activated(focused, r)
 }
 
@@ -369,48 +410,26 @@ fn Ui.icon_button(mut u: Ui, id: u64, r: Rect, icon: Icon, size: i32, active: bo
     let focused = u.reach(id, r)
     let over = u.over(r)
     let down = u.pressed_on(focused, r)
-    let radius = std.num.min(8, r.h / 2)
-    if focused {
-        u.focus_ring(r, radius)
-        u.round(r, radius, t.surface)
-    }
-    if active || over || down {
-        let amount = if down { 52u32 } else if active { 34u32 } else { 20u32 }
-        u.round_alpha(r, radius, (amount << 24) | t.text)
-    }
-    u.icon(r, size, if active { t.accent } else if over || down { t.text } else { t.muted }, icon)
+    let radius = std.num.min(R_CONTROL, r.h / 2)
+    if focused { u.focus_ring(r, radius) }
+    if active || over || down { u.film(r, radius, if down { t.veil(50, 34) } else if active { t.veil(33, 22) } else { t.veil(18, 12) }) }
+    u.icon(r, size, if active || over || down { t.text } else { t.icon() }, icon)
     u.activated(focused, r)
 }
 
 fn Ui.toggle(mut u: Ui, id: u64, r: Rect, mut on: bool) -> bool needs { Host } {
-    let t = u.theme()
-    let b = Rect { x: r.x, y: r.y + (r.h - 22) / 2, w: 42, h: 22 }
+    let b = Rect { x: r.x + r.w - 32, y: r.y + (r.h - 19) / 2, w: 32, h: 19 }
     let focused = u.reach(id, b)
-    let over = u.over(b)
-    let down = u.pressed_on(focused, b)
     let flipped = u.activated(focused, b)
     if flipped { on = !on }
-    let radius = b.h / 2
-    if focused { u.focus_ring(b, radius) }
-    let fill = if on {
-        if down { blend(t.accent, 0x000000, 40) }
-        else if over { blend(t.accent, t.text, 22) }
-        else { t.accent }
-    } else if down { blend(t.raised, t.line, 165) }
-      else if over { blend(t.raised, t.line, 135) }
-      else { blend(t.raised, t.line, 100) }
-    let border = if on { blend(fill, 0x000000, 20) } else { t.line }
-    u.card(b, radius, fill, border)
-    let kw = if down { 19 } else { 16 }
-    let kx = if on { b.x + b.w - kw - 3 } else { b.x + 3 }
-    u.round_alpha(Rect { x: kx, y: b.y + 4, w: kw, h: 16 }, 8, 0x30000000)
-    u.round(Rect { x: kx, y: b.y + 3, w: kw, h: 16 }, 8, if on || is_light_rgb(t.background) { 0xFFFFFF } else { blend(t.muted, 0xFFFFFF, 160) })
+    if focused { u.focus_ring(b, 10) }
+    u.s.canvas.toggle(u.screen(b), on, if u.pressed_on(focused, b) { u.s.canvas.px(3) } else { 0 })
     flipped
 }
 
 fn Ui.slider(mut u: Ui, id: u64, r: Rect, mut value: i32, lo: i32, hi: i32, step: i32) -> bool needs { Host } {
     let t = u.theme()
-    let track = Rect { x: r.x + 12, y: r.y + r.h / 2 - 3, w: std.num.max(0, r.w - 24), h: 6 }
+    let track = Rect { x: r.x + 12, y: r.y + r.h / 2 - 2, w: std.num.max(0, r.w - 24), h: 4 }
     let focused = u.reach(id, r)
     if u.pressed && u.over(r) { u.drag = id }
     let next = value
@@ -426,14 +445,13 @@ fn Ui.slider(mut u: Ui, id: u64, r: Rect, mut value: i32, lo: i32, hi: i32, step
     let changed = next != value
     value = next
     let at = if hi > lo { track.w * (value - lo) / (hi - lo) } else { 0 }
-    u.round(track, 3, t.line)
-    if at > 0 { u.round(Rect { w: std.num.max(6, at), ..track }, 3, t.accent) }
-    let active = u.drag == id
-    let ksize = if active { 20 } else { 18 }
-    let kr = Rect { x: track.x + at - ksize / 2, y: r.y + (r.h - ksize) / 2, w: ksize, h: ksize }
-    u.round_alpha(Rect { y: kr.y + 2, ..kr }, ksize / 2, 0x40000000)
-    if focused || active { u.focus_ring(kr, ksize / 2) }
-    u.card(kr, ksize / 2, 0xFFFFFF, if active || focused { t.accent } else { blend(t.line, 0x000000, 28) })
+    let c = u.s.canvas
+    let bar = u.screen(track)
+    let to = u.screen(Rect { w: std.num.max(1, at), ..track }).w
+    c.pill(bar, t.track())
+    if at > 0 { c.pill(Rect { w: std.num.max(bar.h, to), ..bar }, 0xFF000000 | t.fill()) }
+    if focused { u.focus_ring(Rect { x: track.x + at - 8, y: r.y + (r.h - 16) / 2, w: 16, h: 16 }, 8) }
+    c.knob(bar.x + if at > 0 { to } else { 0 }, bar.y + bar.h / 2, 16)
     changed
 }
 
@@ -441,19 +459,32 @@ fn Ui.show_menu(mut u: Ui, id: u64, at: Rect, names: Vec<str>, choice: u64) need
     let wide = at.w
     for name in names { wide = std.num.max(wide, u.width(name) + 32) }
     wide = std.num.min(wide, u.w)
-    let fit = std.num.max(1, (u.h - 8) / MENU_ROW).to_u64()
+    let fit = std.num.max(1, (u.h - 10) / MENU_ROW).to_u64()
     let rows = std.num.min(std.num.min(names.len(), MENU_ROWS), fit)
-    let tall = rows.to_i32() * MENU_ROW + 8
+    let tall = rows.to_i32() * MENU_ROW + 10
     let x = std.num.max(0, std.num.min(at.x, u.w - wide))
     let y = std.num.max(0, if at.y + tall > u.h { std.num.min(at.y, u.h) - tall } else { at.y })
     let first = if choice < rows { 0 } else { std.num.min(choice, names.len() - 1) + 1 - rows }
     u.menu = .Some(Menu { id, at: Rect { x, y, w: wide, h: tall }, names: names.clone(), choice, first, rows })
 }
 
+fn Ui.show_deeds(mut u: Ui, id: u64, at: Rect, move deeds: Vec<Deed>, choice: u64) needs { Host } {
+    let names: Vec<str> = []
+    let wide = at.w
+    let small = u.s.canvas.caption()
+    for d in deeds {
+        names.push(d.name.clone())
+        let keys = if d.keys.is_empty() { 0 } else { (small.width(d.keys) * 14 + u.s.size - 1) / u.s.size + 28 }
+        wide = std.num.max(wide, u.width(d.name) + 34 + keys)
+    }
+    u.show_menu(id, Rect { w: wide, ..at }, names, choice)
+    if std.mem.take(mut u.menu) is .Some(m) { u.menu = .Some(Menu { deeds, ..m }) }
+}
+
 fn Ui.chosen(u: Ui, id: u64) -> Option<u64> { if u.picked == id && id != 0 { .Some(u.pick) } else { .None } }
 
 priv fn Ui.menu_row(u: Ui, m: Menu, i: u64) -> Rect {
-    Rect { x: m.at.x + 4, y: m.at.y + 4 + i.to_i32() * MENU_ROW, w: m.at.w - 8, h: MENU_ROW }
+    Rect { x: m.at.x + 5, y: m.at.y + 5 + i.to_i32() * MENU_ROW, w: m.at.w - 10, h: MENU_ROW }
 }
 
 priv fn Ui.menu_input(mut u: Ui) {
@@ -505,13 +536,21 @@ priv fn Ui.menu_input(mut u: Ui) {
 priv fn Ui.draw_menu(u: Ui) needs { Host } {
     let .Some(m) = u.menu else { return }
     let t = u.theme()
-    u.s.canvas.floating(u.screen(m.at))
+    let c = u.s.canvas
+    c.shadow(u.screen(m.at), R_ROW, 8, 28, if t.light() { 41 } else { 128 })
+    c.round(u.screen(m.at), R_ROW, if t.light() { t.surface } else { t.raised })
+    c.rim(u.screen(m.at), R_ROW, !t.light())
     let rows = m.rows
     for i in 0..rows {
         let r = u.menu_row(m, i)
         let active = m.first + i == m.choice
-        if active { u.round(Rect { x: r.x + 2, w: r.w - 4, ..r }, 8, t.accent) }
-        u.text(Rect { x: r.x + 12, w: r.w - 24, ..r }, if active { ink_on(t.accent) } else { t.text }, m.names[m.first + i])
+        if active { u.film(r, 7, t.veil(33, 20)) }
+        u.text(Rect { x: r.x + 10, w: r.w - 20, ..r }, if active { t.title() } else { t.text }, m.names[m.first + i])
+        if m.first + i >= m.deeds.len() { continue }
+        let keys = m.deeds[m.first + i].keys.clone()
+        let end = Rect { x: r.x + 10, w: r.w - 20, ..r }
+        if keys == "Check" { u.icon(Rect { x: r.x + r.w - 26, w: 16, ..r }, 13, t.icon(), .Check) } else { u.caption_right(end, t.muted, keys) }
+        if m.deeds[m.first + i].rule && i > 0 { u.rule(m.at.x + 14, r.y, m.at.w - 28) }
     }
     if m.names.len() > rows {
         let inner_h = m.at.h - 16
@@ -522,11 +561,8 @@ priv fn Ui.draw_menu(u: Ui) needs { Host } {
 }
 
 fn Ui.item(u: Ui, r: Rect, chosen: bool) -> Press needs { Host } {
-    let t = u.theme()
-    let over = u.over(r)
-    if chosen { u.round(r, 6, t.tint(68)) }
-    else if over { u.round_alpha(r, 6, 0x16000000 | t.text) }
-    if !over { return .None }
+    u.row_ground(r, chosen)
+    if !u.over(r) { return .None }
     if u.menu_pressed { return .Menu }
     if !u.pressed { return .None }
     if u.double { .Double } else { .Click }
@@ -549,20 +585,20 @@ fn Ui.scroll(mut u: Ui, id: u64, area: Rect, total: i32, mut at: i32) needs { Ho
         let tw = if active || over_bar { 6 } else { 4 }
         let tx = area.x + area.w - tw - 2
         if active { u.round_alpha(Rect { x: tx, y: area.y + 2, w: tw, h: std.num.max(0, area.h - 4) }, tw / 2, 0x16000000 | t.text) }
-        let color = if active { t.accent } else if over_bar { blend(t.line, t.muted, 90) } else { t.line }
-        u.round(Rect { x: tx, y, w: tw, h: thumb }, tw / 2, color)
+        u.wash(Rect { x: tx, y, w: tw, h: thumb }, tw / 2, if active { 130 } else if over_bar { 100 } else { 56 })
     } else { at = 0 }
 }
 
 fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
-    u.field_in(id, r, mut text, empty, .None)
+    u.typed_into(id, r, mut text, empty, false)
 }
 
-fn Ui.search_field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
-    u.field_in(id, r, mut text, empty, .Some(.Search))
+// What a window filters or searches with: large words at its top with no box around them.
+fn Ui.header_field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
+    u.typed_into(id, r, mut text, empty, true)
 }
 
-priv fn Ui.field_in(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, icon: Option<Icon>) -> bool needs { Host } {
+priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, large: bool) -> bool needs { Host } {
     let t = u.theme()
     let had = u.focus == id
     let focused = u.reach(id, r)
@@ -575,28 +611,18 @@ priv fn Ui.field_in(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, icon
     u.caret = if focused { text.floor_char_boundary(std.num.min(u.caret, text.len())) } else { u.caret }
     u.anchor = if focused { text.floor_char_boundary(std.num.min(u.anchor, text.len())) } else { u.anchor }
     let changed = focused && u.menu is .None && (u.kind == KEY_DOWN || u.kind == TEXT_INPUT) && u.edit(mut text)
-    let radius = std.num.min(8, r.h / 2)
-    if focused {
-        u.focus_ring(r, radius)
-        u.round(r, radius, t.surface)
+    let radius = std.num.min(R_CONTROL, r.h / 2)
+    let c = if large { u.s.canvas.search() } else { Canvas { ..u.s.canvas } }
+    if !large {
+        u.film(r, radius, if over || focused { t.veil(26, 16) } else { t.veil(18, 12) })
+        if focused { u.focus_ring(inset(r, 3), radius - 3) }
     }
-    let fill = blend(t.background, t.surface, 60)
-    let border = if focused { t.accent } else if over { blend(t.line, t.text, 28) } else { t.line }
-    u.card(r, radius, fill, border)
-    let pad_l = if icon is .Some(ic) {
-        u.icon(Rect { x: r.x + 8, y: r.y, w: 18, h: r.h }, 15, if focused { t.accent } else { t.muted }, ic)
-        30
-    } else { 11 }
-    let room = Rect { x: r.x + pad_l, y: r.y + 1, w: std.num.max(8, r.w - pad_l - 11), h: r.h - 2 }
-    if text.is_empty() && !focused {
-        u.text(room, t.muted, empty)
+    let room = if large { r } else { Rect { x: r.x + 11, y: r.y + 1, w: std.num.max(8, r.w - 22), h: r.h - 2 } }
+    if text.is_empty() { c.words(u.screen(room), t.muted, empty) }
+    if !focused || !u.active {
+        if !text.is_empty() { c.words(u.screen(room), t.text, text) }
         return changed
     }
-    if !focused {
-        u.text(room, t.text, text)
-        return changed
-    }
-    let c = u.s.canvas
     let box = u.screen(room)
     let pointer = pixels(u.s.size, u.x)
     let before = c.width_to(text, u.caret)
@@ -609,23 +635,23 @@ priv fn Ui.field_in(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, icon
     } else if u.drag == id { u.caret = c.caret_at(text, pointer - left) }
     if u.pressed && u.over(r) { u.drag = id }
     let outer = u.clip
-    u.clip(room)
+    u.clip(Rect { x: room.x - 4, w: room.w + 8, ..room })
     let from = std.num.min(u.caret, u.anchor)
     let to = std.num.max(u.caret, u.anchor)
-    let gap = c.px(5)
+    let gap = if large { c.px(15) } else { c.px(5) }
     if from != to {
         let x = c.width_to(text, from)
         Host.round_box(c.r, left + x, box.y + gap, c.width_to(text, to) - x, box.h - gap * 2, c.px(3), 0xFF000000 | t.tint(120))
     }
     if pre.is_empty() {
-        c.label(left, u.baseline(box), t.text, text)
+        c.label(left, c.baseline(box), t.text, text)
     } else {
-        c.label(left, u.baseline(box), t.text, text[0..u.caret].clone())
-        c.label(left + before, u.baseline(box), t.text, pre)
+        c.label(left, c.baseline(box), t.text, text[0..u.caret].clone())
+        c.label(left + before, c.baseline(box), t.text, pre)
         c.box(Rect { x: left + before, y: box.y + box.h - c.px(6), w: pre_w, h: c.px(1) }, t.accent)
-        c.label(left + before + pre_w, u.baseline(box), t.text, text[u.caret..].clone())
+        c.label(left + before + pre_w, c.baseline(box), t.text, text[u.caret..].clone())
     }
-    Host.round_box(c.r, left + before + pre_w, box.y + c.px(7), std.num.max(1, c.px(2)), box.h - c.px(14), 1, 0xFF000000 | t.accent)
+    c.caret(left + before + pre_w - if text.is_empty() { c.px(3) } else { 0 }, box, if large { 22 } else { 17 })
     u.field_rect = .Some((box, std.num.clamp(left + before + pre_w - box.x, 0, box.w)))
     u.clip(outer)
     changed
@@ -708,7 +734,7 @@ fn Ui.dialog(mut u: Ui, w: i32, h: i32, title: str) -> Rect needs { Host } {
     let wide = std.num.min(w, u.w - 24)
     let tall = std.num.min(h, u.h - 24)
     let r = Rect { x: (u.w - wide) / 2, y: std.num.max(12, (u.h - tall) / 3), w: wide, h: tall }
-    u.s.canvas.floating(u.screen(r))
-    u.title(Rect { x: r.x + 20, y: r.y + 14, w: r.w - 40, h: 28 }, t.text, title)
-    Rect { x: r.x + 20, y: r.y + 52, w: r.w - 40, h: tall - 72 }
+    u.s.canvas.floating(u.screen(r), R_FLOAT)
+    u.s.canvas.search().words(u.screen(Rect { x: r.x + SPINE, y: r.y, w: r.w - 2 * SPINE, h: HEADER }), t.title(), title)
+    Rect { x: r.x + SPINE, y: r.y + HEADER, w: r.w - 2 * SPINE, h: tall - HEADER - SPINE }
 }

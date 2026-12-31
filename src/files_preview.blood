@@ -185,7 +185,7 @@ fn peek(wants: std.sync.Channel<Want>, seen: std.sync.Channel<Seen>, cache: [u8]
 {
     loop {
         let .Ok(want) = try wants.recv() else { break }
-        let found = if want.preview { look_into(want, cache) } else { Seen { want: want.dup(), sight: row_sight(want, cache) } }
+        let found = if want.preview || want.folder { look_into(want, cache) } else { Seen { want: want.dup(), sight: row_sight(want, cache) } }
         let _ = seen.try_send(move found)
     }
 }

@@ -34,7 +34,7 @@ test "touch activates panel controls and reaches the top right of a tile" {
     let area = d.work()
     let apps = d.apps_button()
     assert touch_shell_down(mut d, apps.x + 10, apps.y + 10) == (.Shell, .Show { overlay: .Apps })
-    let pwr = d.power_button(1040)
+    let pwr = d.clock(1040)
     assert touch_shell_down(mut d, pwr.x + 10, pwr.y + 10) == (.Shell, .Show { overlay: .Power })
     let desk2 = d.desk_button(1, 1040)
     assert touch_shell_down(mut d, desk2.x + 10, desk2.y + 10) == (.Shell, .Select { desk: 1, send: false })
@@ -50,8 +50,9 @@ test "touch activates panel controls and reaches the top right of a tile" {
     d.show(.Power)
     let row0 = d.row_at(panel(d, area), 0)
     assert touch_shell_down(mut d, row0.x + 10, row0.y + 10) == (.Shell, .Power { act: .Lock })
-    d.show(.Sound)
-    let bar = d.sound_slider(panel(d, area))
+    d.gauges.volume = 40
+    d.show(.Quick)
+    let bar = d.dial_track(panel(d, area), 0)
     let (role, act) = touch_shell_down(mut d, bar.x + bar.w / 2, bar.y + 2)
     assert role == .Slider && act is .SetVolume { .. }
 }

@@ -211,35 +211,31 @@ priv fn SettingsApp.sync_selected_display(mut app: SettingsApp) {
     }
 }
 
-fn SettingsApp.poll_displays(mut app: SettingsApp, mut u: Ui) needs { Host, Ctl } {
+// The displays are read when the page opens and when something about them changes. A change takes a moment to land,
+// so they are read a few more times after one, and then left alone.
+priv const DISPLAYS_SETTLE_MS: u64 = 2000
+
+fn SettingsApp.poll_displays(mut app: SettingsApp, mut u: Ui) needs { Host, Ctl, std.sys.Fs, std.sys.Env } {
     let now = Host.ticks()
-    u.wake = if u.wake < 0 { 500 } else { std.num.min(u.wake, 500) }
-    if app.displays_at > 0 && now < app.displays_at && u.kind != FOCUSED && u.kind != DISPLAYS { return }
-    app.displays_at = now + 500
-    if Ctl.query("displays") == 0 {
-        let raw = Ctl.reply().to_str() ?? ""
-        if !app.displays_connected || raw != app.displays_raw {
-            app.displays_connected = true
-            app.displays_raw = raw.clone()
-            app.displays = parse_displays(raw)
-            app.sync_selected_display()
-            if !app.drag_display.name.is_empty()
-                && app.displays.find_index({ d => d.name == app.drag_display.name && d.on }) is .None
-            {
-                app.drag_display = DisplayDrag {}
-            }
-            u.menu = .None
-            u.refresh()
-        }
-    } else if app.displays_connected {
-        app.displays_connected = false
-        app.displays_raw = ""
-        app.displays = []
-        app.selected_display = ""
-        app.drag_display = DisplayDrag {}
-        u.menu = .None
-        u.refresh()
+    if app.displays_until == 0 || u.kind == FOCUSED || u.kind == DISPLAYS {
+        app.displays_until = now + DISPLAYS_SETTLE_MS
+        app.displays_at = 0
+        app.backlight = pick_backlight(std.sys.Env.var_non_empty("VAMPIRE_SYSFS") ?? "/sys")
     }
+    if now > app.displays_until { return }
+    u.wake = if u.wake < 0 { 200 } else { std.num.min(u.wake, 200) }
+    if now < app.displays_at { return }
+    app.displays_at = now + 200
+    let raw = if Ctl.query("displays") == 0 { Ctl.reply().to_str() ?? "" } else { "" }
+    let connected = !raw.is_empty()
+    if connected == app.displays_connected && raw == app.displays_raw { return }
+    app.displays_connected = connected
+    app.displays_raw = raw.clone()
+    app.displays = if connected { parse_displays(raw) } else { [] }
+    app.sync_selected_display()
+    if app.displays.find_index({ d => d.name == app.drag_display.name && d.on }) is .None { app.drag_display = DisplayDrag {} }
+    u.menu = .None
+    u.refresh()
 }
 
 fn SettingsApp.revert_displays(mut app: SettingsApp, mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
@@ -257,9 +253,9 @@ fn SettingsApp.revert_displays(mut app: SettingsApp, mut u: Ui) needs { Host, st
         }
         app.reload()
         u.restyle()
-        app.status = "Reverted display settings."
+        app.status = "Put back"
         app.status_error = false
-        app.displays_at = 0
+        app.displays_until = 0
         u.refresh()
     } catch {
         std.sys.IoError { .. } => {
@@ -281,17 +277,17 @@ fn SettingsApp.draw_display_revert(mut app: SettingsApp, mut u: Ui) needs { Host
         app.revert.just_opened = false
     }
     let t = u.theme()
-    let body = u.dialog(440, 176, "Keep these settings?")
-    u.text(Rect { y: body.y + 2, h: 28, ..body }, t.text, app.revert.summary)
+    let body = u.dialog(440, 150, "Keep this?")
+    u.text(Rect { y: body.y - 6, h: 24, ..body }, t.text, app.revert.summary)
     let secs = revert_seconds_left(app.revert, now)
-    let unit = if secs == 1 { "second" } else { "seconds" }
-    u.text(Rect { y: body.y + 32, h: 26, ..body }, t.muted, "Reverting in $secs $unit.")
-    if u.button(9810, Rect { x: body.x, y: body.y + 70, w: 112, h: 34 }, "Revert", false) || u.shortcut(0, KEY_ESCAPE) {
+    u.text(Rect { y: body.y + 16, h: 24, ..body }, t.muted, "It goes back in $secs ${if secs == 1 { "second" } else { "seconds" }}.")
+    let foot = Rect { y: body.y + body.h - 32, h: 32, ..body }
+    if u.button(9810, Rect { x: foot.x + foot.w - 236, w: 110, ..foot }, "Go back", false) || u.shortcut(0, KEY_ESCAPE) {
         u.kind = 0
         app.revert_displays(mut u)
         return
     }
-    if u.button(9811, Rect { x: body.x + 124, y: body.y + 70, w: 136, h: 34 }, "Keep settings", true) {
+    if u.button(9811, Rect { x: foot.x + foot.w - 116, w: 116, ..foot }, "Keep", true) {
         app.revert = DisplayRevert {}
         app.status = ""
         app.status_error = false
@@ -299,30 +295,17 @@ fn SettingsApp.draw_display_revert(mut app: SettingsApp, mut u: Ui) needs { Host
     }
 }
 
-priv fn draw_tile_box(u: Ui, r: Rect, d: DisplayInfo, selected: bool, focused: bool, floating: bool) needs { Host } {
+// A display is drawn as the desktop it shows.
+priv fn SettingsApp.draw_display(app: SettingsApp, u: Ui, r: Rect, d: DisplayInfo, chosen: bool, focused: bool) needs { Host } {
     let t = u.theme()
-    let bg = if floating { t.tint(90) }
-        else if selected { t.tint(65) }
-        else if u.over(r) { blend(t.raised, t.text, 14) }
-        else { t.background }
-    if focused { u.focus_ring(r, 8) }
-    else if selected || floating { u.round_alpha(inset(r, -2), 10, 0x55000000 | t.accent) }
-    let border = if floating || selected { t.accent } else { t.line }
-    u.card(r, 8, bg, border)
-    if selected { u.round(Rect { x: r.x + 8, y: r.y + 4, w: std.num.max(8, r.w - 16), h: 3 }, 2, t.accent) }
-
-    let show_res = r.h >= 56
-    let show_prim = d.primary && r.h >= 82
-    let block_h = 22 + (if show_res { 18 } else { 0 }) + (if show_prim { 18 } else { 0 })
-    let y = r.y + std.num.max(8, (r.h - block_h) / 2)
-    let inner = Rect { x: r.x + 8, y, w: std.num.max(8, r.w - 16), h: 22 }
-    u.text(inner, t.text, d.name)
-    if show_res {
-        u.caption(Rect { y: y + 20, h: 18, ..inner }, t.muted, "${d.w} × ${d.h}")
-    }
-    if show_prim {
-        u.caption(Rect { y: y + 38, h: 18, ..inner }, t.accent, "Primary")
-    }
+    u.round(r, 8, t.far())
+    if app.minis[if t.light() { 1u64 } else { 0 }].0 is .Some(tex) { draw_filling(u, tex, r, 8) }
+    u.ring(r, 8, 1, t.veil(if u.over(r) { 60 } else { 28 }, if u.over(r) { 60 } else { 28 }))
+    if chosen || focused { u.ring(inset(r, -3), 11, 2, if chosen { 0xFF000000 | t.accent } else { t.veil(90, 80) }) }
+    let two_lines = r.h >= 56
+    let y = r.y + (r.h - if two_lines { 38 } else { 20 }) / 2
+    u.firm_mid(Rect { x: r.x + 6, y, w: r.w - 12, h: 20 }, t.title(), d.name)
+    if two_lines { u.caption_mid(Rect { x: r.x + 6, y: y + 19, w: r.w - 12, h: 18 }, t.muted, "${d.w} × ${d.h}") }
 }
 
 priv fn SettingsApp.commit_order(mut app: SettingsApp, from_slot: u64, to_slot: u64) {
@@ -332,13 +315,14 @@ priv fn SettingsApp.commit_order(mut app: SettingsApp, from_slot: u64, to_slot: 
 }
 
 priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    let .Some(canvas) = c.row(196) else { return }
-    c.gap(8)
+    c.gap(4)
+    let .Some(canvas) = c.row(176) else { return }
+    c.gap(12)
     let t = u.theme()
-    u.card(canvas, 12, t.surface, t.line)
+    u.film(canvas, 14, t.veil(9, 7))
     let tiles = layout_display_tiles(app.displays, canvas)
     if tiles.is_empty() {
-        u.text(Rect { x: canvas.x + 16, y: canvas.y + 80, w: canvas.w - 32, h: 28 }, t.muted, "No active displays.")
+        u.caption_mid(Rect { y: canvas.y + 76, h: 24, ..canvas }, t.muted, "Every display is off")
         return
     }
 
@@ -377,13 +361,13 @@ priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Col
         let shifted = layout_display_tiles(preview, canvas)
         for i in 0..shifted.len() {
             if i == target {
-                u.card(shifted[i].r, 8, t.tint(30), t.accent)
+                u.round(shifted[i].r, 8, t.chip())
             } else {
                 let d = preview[shifted[i].index]
-                draw_tile_box(u, shifted[i].r, d, false, false, false)
+                app.draw_display(u, shifted[i].r, d, false, false)
             }
         }
-        draw_tile_box(u, Rect { x: drag_x, ..drag_r }, dragged, true, false, true)
+        app.draw_display(u, Rect { x: drag_x, ..drag_r }, dragged, true, false)
         return
     }
 
@@ -422,257 +406,131 @@ priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Col
                 }
             }
         }
-        draw_tile_box(u, r, d, d.name == app.selected_display, focused, false)
+        app.draw_display(u, r, d, tiles.len() > 1 && d.name == app.selected_display, focused)
     }
-}
-
-priv fn SettingsApp.draw_arrangement_bar(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    let lit: Vec<u64> = []
-    for i in 0..app.displays.len() { if app.displays[i].on { lit.push(i) } }
-    let sel_slot: Option<u64> = .None
-    for k in 0..lit.len() {
-        if app.displays[lit[k]].name == app.selected_display { sel_slot = .Some(k) }
-    }
-    let has_order = false
-    for d in app.displays {
-        if app.user_has(TomlKey { section: display_section(d.name), key: "order" }) { has_order = true }
-    }
-    let can_left = lit.len() > 1 && sel_slot is .Some(s) && s > 0
-    let can_right = lit.len() > 1 && sel_slot is .Some(s) && s + 1 < lit.len()
-    let hint = if lit.len() > 1 { "Drag or use Move to arrange. Leftmost is primary." } else { "Leftmost display is primary." }
-    let right_w = (if has_order { 72i32 } else { 0 })
-        + (if can_right { 104 } else { 0 })
-        + (if can_left { 98 } else { 0 })
-    let stacked = c.w < 430 && right_w > 0
-    if stacked {
-        if c.row(22) is .Some(hr) { u.caption(hr, u.theme().muted, hint) }
-    }
-    if c.row(34) is .Some(r) {
-        if !stacked { u.caption(Rect { w: std.num.max(60, r.w - right_w - 8), ..r }, u.theme().muted, hint) }
-        let rx = r.x + r.w
-        if has_order {
-            rx -= 64
-            if u.button(3045, Rect { x: rx, y: r.y + 3, w: 64, h: 28 }, "Reset", false) {
-                for d in app.displays {
-                    let at = TomlKey { section: display_section(d.name), key: "order" }
-                    if app.user_has(at) { app.reset(at) }
-                }
-            }
-            rx -= 8
-        }
-        if sel_slot is .Some(slot) {
-            if can_right {
-                rx -= 96
-                if u.button(3031, Rect { x: rx, y: r.y + 3, w: 96, h: 28 }, "Move right", false) {
-                    app.commit_order(slot, slot + 1)
-                }
-                rx -= 8
-            }
-            if can_left {
-                rx -= 90
-                if u.button(3030, Rect { x: rx, y: r.y + 3, w: 90, h: 28 }, "Move left", false) {
-                    app.commit_order(slot, slot - 1)
-                }
-            }
-        }
-    }
-    c.gap(6)
-}
-
-priv fn SettingsApp.draw_off_strip(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    let off: Vec<u64> = []
-    for i in 0..app.displays.len() { if !app.displays[i].on { off.push(i) } }
-    if off.is_empty() { return }
-    if c.row(38) is .Some(r) {
-        u.text(Rect { w: 84, h: 32, ..r }, u.theme().muted, "Turned off")
-        let x = r.x + 88
-        for k in 0..off.len() {
-            let d = app.displays[off[k]]
-            let bw = std.num.min(160, std.num.max(88, u.width(d.name) + 28))
-            if x + bw > r.x + r.w { break }
-            if u.button(3020 + k, Rect { x, y: r.y + 1, w: bw, h: 30 }, d.name, d.name == app.selected_display) {
-                app.selected_display = d.name.clone()
-            }
-            x += bw + 8
-        }
-    }
-    c.gap(6)
 }
 
 priv fn SettingsApp.draw_selected_display(mut app: SettingsApp, mut u: Ui, mut c: Column, d: DisplayInfo) needs { Host } {
     let t = u.theme()
-    if c.row(12) is .Some(r) { u.fill(Rect { y: r.y + 4, h: 1, ..r }, t.line) }
-    if c.row(30) is .Some(r) {
-        let title = if !d.about.is_empty() && d.about != d.name { "${d.name}  —  ${d.about}" } else { d.name.clone() }
-        let badge = if d.primary { "Primary" } else if d.on { "Active" } else { "Off" }
-        u.title(Rect { w: std.num.max(80, r.w - 84), ..r }, t.text, title)
-        let br = Rect { x: r.x + r.w - 72, y: r.y + 4, w: 72, h: 22 }
-        u.round(br, 11, if d.primary { t.tint(70) } else { t.raised })
-        u.caption_mid(br, if d.primary { t.accent } else { t.muted }, badge)
-    }
-    if c.row(24) is .Some(r) {
-        let parts: Vec<str> = []
-        if d.on {
-            parts.push("${d.w} × ${d.h} at ${format_hz(d.mhz)}")
-            parts.push("Position ${d.x}, ${d.y}")
-        } else {
-            parts.push("Display is turned off")
+    let section = display_section(d.name)
+    let none = TomlKey { section: "", key: "" }
+    let lit = lit_display_count(app.displays)
+    if app.line(mut u, mut c, "Display", none, 0) is .Some(r) {
+        let names: Vec<str> = []
+        let now = 0u64
+        for i in 0..app.displays.len() {
+            if app.displays[i].name == d.name { now = i }
+            names.push(app.displays[i].name.clone())
         }
-        if d.mm_w > 0 && d.mm_h > 0 { parts.push("${d.mm_w} × ${d.mm_h} mm") }
-        u.caption(r, t.muted, std.text.join(parts, "  ·  "))
+        let said = if d.about.is_empty() || d.about == d.name { d.name.clone() } else { "${d.about} (${d.name})" }
+        if names.len() < 2 { u.caption_right(Rect { x: r.x + 100, w: r.w - 100, ..r }, t.muted, said) }
+        else if menu_choice(mut u, 3020, r, names, now, said) is .Some(i) { app.selected_display = names[i].clone() }
     }
-    c.gap(12)
-
-    let sec = display_section(d.name)
-    let off_at = TomlKey { section: sec.clone(), key: "off" }
-    let locked_on = d.on && !can_turn_off(app.displays, d.name)
-    if c.row(64) is .Some(r) {
-        u.card(r, 10, t.surface, t.line)
-        let mod = app.user_has(off_at)
-        let lx = r.x + 14 + if mod { 12 } else { 0 }
-        if mod { u.round(Rect { x: r.x + 14, y: r.y + 20, w: 6, h: 6 }, 3, t.accent) }
-        let reset_w = if mod && !locked_on { 64 } else { 0 }
-        let tw = std.num.max(80, r.w - 72 - reset_w - (lx - r.x))
-        u.text(Rect { x: lx, y: r.y + 8, w: tw, h: 24 }, t.text, "Enabled")
-        let desc = if locked_on { "The only active display cannot be turned off." }
-            else if d.on { "Turn off to stop sending output to this display." }
-            else { "Turn on to use this display." }
-        u.caption(Rect { x: lx, y: r.y + 34, w: tw, h: 22 }, t.muted, desc)
-        if mod && !locked_on && u.button(3041, Rect { x: r.x + r.w - reset_w - 68, y: r.y + 19, w: reset_w, h: 26 }, "Reset", false) {
-            app.reset(off_at)
-        }
-        let tr = Rect { x: r.x + r.w - 56, y: r.y + 15, w: 44, h: 34 }
-        if locked_on {
-            let b = Rect { x: tr.x, y: tr.y + (tr.h - 22) / 2, w: 42, h: 22 }
-            u.card(b, 11, blend(t.raised, t.line, 80), t.line)
-            u.round(Rect { x: b.x + 23, y: b.y + 3, w: 16, h: 16 }, 8, t.muted)
-        } else {
-            let enabled = d.on
-            if u.toggle(3040, tr, mut enabled) {
-                if !enabled {
-                    if plan_display_turn_off(app.displays, d.name) is .Some(edits) {
-                        app.due.append_move(move edits)
-                        app.confirm_next = .Some("${d.name} turned off")
-                    }
-                } else {
-                    app.due.append_move(move plan_display_turn_on(app.base_cfg, mod, d.name))
+    let off_at = TomlKey { section: section.clone(), key: "off" }
+    if app.displays.len() > 1 {
+        if app.line(mut u, mut c, "In use", off_at, 3040) is .Some(r) {
+            let on = d.on
+            if d.on && !can_turn_off(app.displays, d.name) { u.caption_right(r, t.muted, "The only one that is on") }
+            else if u.toggle(3040, r, mut on) {
+                if on { app.due.append_move(move plan_display_turn_on(app.base_cfg, app.user_has(off_at), d.name)) }
+                else if plan_display_turn_off(app.displays, d.name) is .Some(edits) {
+                    app.due.append_move(move edits)
+                    app.confirm_next = .Some("${d.name} is off.")
                 }
             }
         }
     }
     if !d.on { return }
-
-    let mode_at = TomlKey { section: sec, key: "mode" }
+    if lit > 1 && app.line(mut u, mut c, "Place, from the left", TomlKey { section: section.clone(), key: "order" }, 3030) is .Some(r) {
+        let names: Vec<str> = []
+        let slot = 0u64
+        for x in app.displays {
+            if !x.on { continue }
+            if x.name == d.name { slot = names.len() }
+            names.push(if names.is_empty() { "First, with the bar's own things" } else { "Number ${names.len() + 1}" })
+        }
+        if menu_choice(mut u, 3030, r, names, slot, if slot == 0 { "First" } else { "Number ${slot + 1}" }) is .Some(to) { app.commit_order(slot, to) }
+    }
+    let mode_at = TomlKey { section, key: "mode" }
     let resolutions = unique_resolutions(d.modes)
     let rates = rates_for_resolution(d.modes, d.w, d.h)
-
-    if u.chosen(3042) is .Some(idx) && idx < resolutions.len() {
-        let res = resolutions[idx]
-        if res.w != d.w || res.h != d.h {
-            if pick_rate_for_resolution(d.modes, res.w, res.h, d.mhz) is .Some(mhz) {
+    if app.line(mut u, mut c, "Resolution", mode_at, 3042) is .Some(r) {
+        let names: Vec<str> = []
+        let now = 0u64
+        for i in 0..resolutions.len() {
+            let res = resolutions[i]
+            if res.w == d.w && res.h == d.h { now = i }
+            names.push("${res.w} × ${res.h}${if res.preferred { ", its own" } else { "" }}")
+        }
+        if names.len() < 2 { u.caption_right(r, t.muted, "${d.w} × ${d.h}") }
+        else if menu_choice(mut u, 3042, r, names, now, "${d.w} × ${d.h}") is .Some(i) {
+            let res = resolutions[i]
+            if (res.w != d.w || res.h != d.h) && pick_rate_for_resolution(d.modes, res.w, res.h, d.mhz) is .Some(mhz) {
                 app.due.append_move(move plan_display_mode(d.name, res.w, res.h, mhz))
-                app.confirm_next = .Some("${d.name}: ${res.w} × ${res.h} at ${format_hz(mhz)}")
+                app.confirm_next = .Some("${res.w} × ${res.h} at ${format_hz(mhz)} on ${d.name}.")
             }
         }
     }
-    if u.chosen(3044) is .Some(idx) && idx < rates.len() {
-        let mhz = rates[idx]
-        if hz_centi(mhz) != hz_centi(d.mhz) {
-            app.due.append_move(move plan_display_mode(d.name, d.w, d.h, mhz))
-            app.confirm_next = .Some("${d.name}: ${d.w} × ${d.h} at ${format_hz(mhz)}")
+    if app.line(mut u, mut c, "Refresh rate", none, 3044) is .Some(r) {
+        let names: Vec<str> = []
+        let now = 0u64
+        for i in 0..rates.len() {
+            if hz_centi(rates[i]) == hz_centi(d.mhz) { now = i }
+            names.push(format_hz(rates[i]))
+        }
+        if names.len() < 2 { u.caption_right(r, t.muted, if d.mhz > 0 { format_hz(d.mhz) } else { "Set by the display" }) }
+        else if menu_choice(mut u, 3044, r, names, now, format_hz(d.mhz)) is .Some(i) && hz_centi(rates[i]) != hz_centi(d.mhz) {
+            app.due.append_move(move plan_display_mode(d.name, d.w, d.h, rates[i]))
+            app.confirm_next = .Some("${format_hz(rates[i])} on ${d.name}.")
         }
     }
-
-    c.gap(4)
-    let side_by_side = c.w >= 420
-    let res_w = if side_by_side { (c.w - 16) * 55 / 100 } else { c.w }
-    let rate_x_off = res_w + 16
-    let rate_w = c.w - rate_x_off
-    if c.row(28) is .Some(r) {
-        let mod = app.user_has(mode_at)
-        let lx = r.x + if mod { 12 } else { 0 }
-        if mod { u.fill(Rect { x: r.x, y: r.y + 11, w: 6, h: 6 }, t.accent) }
-        let reset_w = if mod { 64 } else { 0 }
-        let label_end = if side_by_side { res_w } else { r.w - reset_w - 8 }
-        u.text(Rect { x: lx, w: std.num.max(60, label_end - (lx - r.x)), ..r }, t.text, "Resolution")
-        if side_by_side {
-            u.text(Rect { x: r.x + rate_x_off, w: std.num.max(60, rate_w - reset_w - 8), ..r }, t.text, "Refresh rate")
-        }
-        if mod && u.button(3043, Rect { x: r.x + r.w - reset_w, y: r.y + 1, w: reset_w, h: 26 }, "Reset", false) {
-            app.reset(mode_at)
-            app.confirm_next = .Some("${d.name}: preferred mode")
-        }
-    }
-    if c.row(42) is .Some(r) {
-        let res_btn = Rect { w: res_w, h: LINE, ..r }
-        if draw_choice_box(mut u, 3042, res_btn, "${d.w} × ${d.h}", resolutions.len() > 1) {
-            let names: Vec<str> = []
-            let cur = 0u64
-            for i in 0..resolutions.len() {
-                let res = resolutions[i]
-                if res.w == d.w && res.h == d.h { cur = i }
-                let tag = if res.preferred { " (preferred)" } else { "" }
-                names.push("${res.w} × ${res.h}$tag")
-            }
-            u.show_menu(3042, Rect { x: res_btn.x, y: res_btn.y + res_btn.h + 2, w: res_btn.w, h: 0 }, names, cur)
-        }
-        if side_by_side {
-            draw_rates(mut u, Rect { x: r.x + rate_x_off, y: r.y, w: rate_w, h: LINE }, rates, d.mhz)
-        }
-    }
-    if !side_by_side {
-        c.gap(6)
-        if c.row(28) is .Some(r) { u.text(r, t.text, "Refresh rate") }
-        if c.row(42) is .Some(r) { draw_rates(mut u, Rect { w: std.num.min(220, r.w), h: LINE, ..r }, rates, d.mhz) }
+    if d.mm_w > 0 && d.mm_h > 0 && app.line(mut u, mut c, "Size", none, 0) is .Some(r) {
+        let across = std.f64.sqrt((d.mm_w * d.mm_w + d.mm_h * d.mm_h).to_f64()) / 25.4
+        u.caption_right(r, t.muted, "${tenths(across)} inches")
     }
 }
 
-priv fn draw_rates(mut u: Ui, r: Rect, rates: Vec<i32>, now: i32) needs { Host } {
-    if !draw_choice_box(mut u, 3044, r, format_hz(now), rates.len() > 1) { return }
-    let names: Vec<str> = []
-    let cur = 0u64
-    for i in 0..rates.len() {
-        if hz_centi(rates[i]) == hz_centi(now) { cur = i }
-        names.push(format_hz(rates[i]))
-    }
-    u.show_menu(3044, Rect { x: r.x, y: r.y + r.h + 2, w: r.w, h: 0 }, names, cur)
+priv fn tenths(x: f64) -> str {
+    let n = (x * 10.0 + 0.5).to_i64()
+    "${n / 10}.${n % 10}"
 }
 
-priv fn draw_choice_box(mut u: Ui, id: u64, r: Rect, label: str, openable: bool) -> bool needs { Host } {
-    let t = u.theme()
-    if !openable {
-        u.card(r, 8, t.surface, t.line)
-        u.text(Rect { x: r.x + 12, w: std.num.max(20, r.w - 24), ..r }, t.muted, label)
-        return false
-    }
-    let clicked = u.button(id, r, "", false)
-    u.text(Rect { x: r.x + 12, w: std.num.max(20, r.w - 36), ..r }, t.text, label)
-    u.caption_right(Rect { x: r.x + r.w - 26, w: 14, ..r }, t.muted, "▾")
-    clicked
-}
-
-fn SettingsApp.draw_displays(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    if !app.displays_connected {
-        if c.row(44) is .Some(r) {
-            u.card(Rect { h: 36, ..r }, 8, u.theme().surface, u.theme().line)
-            u.caption(Rect { x: r.x + 12, w: r.w - 24, h: 36, ..r }, u.theme().muted,
-                "Open Settings inside a Vampire desktop to see and arrange displays.")
-        }
+// Not every computer lets its screen be dimmed. One that doesn't is told so, and gets no slider that does nothing.
+priv fn SettingsApp.draw_brightness(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ctl } {
+    let none = TomlKey { section: "", key: "" }
+    let .Some(r) = app.line(mut u, mut c, "Brightness", none, 3050) else { return }
+    if !app.backlight.present {
+        u.caption_right(r, u.theme().muted, "This computer has no control for it")
         return
     }
-    if app.displays.is_empty() {
-        if c.row(44) is .Some(r) {
-            u.card(Rect { h: 36, ..r }, 8, u.theme().surface, u.theme().line)
-            u.caption(Rect { x: r.x + 12, w: r.w - 24, h: 36, ..r }, u.theme().muted, "No displays connected.")
+    let now = app.backlight.percent
+    let long = std.num.min(130, r.w * 38 / 100)
+    if u.slider(3050, Rect { x: r.x + r.w - 58 - long - 12, y: r.y, w: long + 24, h: r.h }, mut now, 1, 100, 1) {
+        app.backlight.percent = now
+        if Ctl.send("brightness $now") != 0 {
+            app.status = "The brightness could not be changed."
+            app.status_error = true
         }
+    }
+    u.caption_right(r, u.theme().muted, "$now%")
+}
+
+fn SettingsApp.draw_displays(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ctl } {
+    if !app.displays_connected || app.displays.is_empty() {
+        c.gap(4)
+        remark(u, mut c, if app.displays_connected { "There is no display to show here." } else { "Displays can be changed from inside a Vampire desktop." })
         return
     }
     app.sync_selected_display()
     app.draw_arrangement(mut u, mut c)
-    app.draw_arrangement_bar(mut u, mut c)
-    app.draw_off_strip(mut u, mut c)
     if app.displays.find_index({ d => d.name == app.selected_display }) is .Some(i) {
         let chosen = app.displays[i].clone()
         app.draw_selected_display(mut u, mut c, chosen)
+    }
+    app.draw_brightness(mut u, mut c)
+    u.rule(c.x, c.y, c.w)
+    if lit_display_count(app.displays) > 1 {
+        c.gap(6)
+        remark(u, mut c, "Drag a display to where it stands on your desk.")
     }
 }

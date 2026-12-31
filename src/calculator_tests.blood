@@ -64,12 +64,13 @@ test "shifted and keypad keys" {
 test "clicks press the button under the pointer and gaps do nothing" {
     let area = Rect { x: 10, y: 20, w: 400, h: 400 }
     let calc = Calculator {}
-    calc.click(area, 60, 210)
-    calc.click(area, 360, 330)
-    calc.click(area, 190, 390)
-    calc.click(area, 360, 390)
-    assert calc.entry == "7"
-    calc.click(area, 210, 390)
-    calc.click(area, 60, 60)
-    assert calc.entry == "7"
+    for i in [4u64, 15, 13, 18] {
+        let b = calc.button_rect(area, i)
+        calc.click(area, b.x + b.w / 2, b.y + b.h / 2)
+    }
+    assert calc.entry == "9"
+    let two = calc.button_rect(area, 13)
+    calc.click(area, two.x + two.w + 1, two.y + two.h / 2)
+    calc.click(area, area.x + 4, area.y + 4)
+    assert calc.entry == "9"
 }

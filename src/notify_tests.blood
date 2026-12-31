@@ -127,10 +127,9 @@ test "rows have quiet toggle, clear all, and history" {
     assert r.len() == 3
     assert r[0].title == "Do not disturb" && !r[0].on
     assert r[1].title == "Clear all" && r[1].detail == "1"
-    assert r[2].title == "Hello — world" && r[2].on
+    assert r[2].title == "Hello" && r[2].about == "world"
     n.mark_read()
     assert !n.has_unread()
-    assert !n.rows()[2].on
     n.clear()
     assert n.rows().len() == 2
 }

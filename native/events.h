@@ -30,4 +30,5 @@ enum {
     EVENT_TEXT_INPUT = 26,
     EVENT_TEXT_EDIT = 27,
     EVENT_DRAGGED = 30,
+    EVENT_DEVICE = 31,
 };

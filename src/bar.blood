@@ -1,0 +1,233 @@
+namespace vampire
+
+// The bar has no ground of its own: it is words and icons on the wallpaper.
+const BAR_HEIGHT: i32 = 36
+
+struct Bar {
+    desks: u64 = 0
+    labels: [str; 3] = ["", "", ""]
+    widths: [i32; 3] = [0, 0, 0]
+    family: str = ""
+    size: i32 = 0
+}
+
+struct BarItem {
+    at: Rect
+    panel: Overlay = .None
+    icon: Icon = .Bell
+    quiet: bool = false
+}
+
+fn Desktop.apps_button(d: Desktop) -> Rect { Rect { x: d.px(6), y: d.px(5), w: d.px(30), h: d.px(28) } }
+
+fn Desktop.desk_button(d: Desktop, i: u64, w: i32) -> Rect {
+    let x = d.px(44) + i.to_i32() * d.px(29)
+    let visible = x + d.px(29) <= d.bar_end(w)
+    Rect { x, y: d.px(8), w: if visible { d.px(26) } else { 0 }, h: d.px(22) }
+}
+
+// Where the status icons end and the date and time begin.
+fn Desktop.bar_end(d: Desktop, w: i32) -> i32 { d.clock(w).x - d.px(4) }
+
+// The date and the time open the power menu.
+fn Desktop.clock(d: Desktop, w: i32) -> Rect {
+    let date = if w >= d.px(760) { d.bar.widths[1] + d.px(14) } else { 0 }
+    let wide = d.bar.widths[0] + date + d.px(16)
+    Rect { x: w - d.px(11) - wide, y: d.px(6), w: wide, h: d.px(26) }
+}
+
+fn Desktop.measure_bar(mut d: Desktop, c: Canvas, at: u64) needs { Host } {
+    let changed = d.bar.size != c.size || d.bar.family != d.cfg.font
+    if changed {
+        d.bar.family = d.cfg.font.clone()
+        d.bar.size = c.size
+    }
+    let pack = changed || d.bar.desks != d.desks.len()
+    let labels = [time_text(d.minutes, d.cfg.clock_24h), day_text(d.today), d.gauges.battery.clone()]
+    for i in 0..labels.len {
+        if changed || d.bar.labels[i] != labels[i] {
+            pack = true
+            d.bar.widths[i] = c.firm().width(labels[i])
+            d.bar.labels[i] = labels[i].clone()
+        }
+    }
+    if pack {
+        d.bar.desks = d.desks.len()
+        for s in mut d.screens { s.packed = -1 }
+    }
+    let wide = d.screens[at].w
+    let g = d.gauges
+    let shown = "${g.volume >= 0 || !g.sound.is_empty()} ${g.brightness >= 0} ${g.network} ${g.bluetooth} ${g.muted || g.volume == 0} ${g.quiet}"
+    if d.screens[at].packed != wide || d.screens[at].shown != shown {
+        d.screens[at].items = d.bar_items(wide)
+        d.screens[at].packed = wide
+        d.screens[at].shown = shown
+    }
+}
+
+// From the battery leftwards. An item with nothing to report is not there at all.
+fn Desktop.bar_items(d: Desktop, w: i32) -> Vec<BarItem> {
+    let items: Vec<BarItem> = []
+    let g = d.gauges
+    let left = d.desk_button(d.desks.len(), w).x + d.px(4)
+    let right = d.bar_end(w)
+    if !g.battery.is_empty() {
+        let wide = d.bar.widths[2] + d.px(48)
+        if right - wide >= left { items.push(BarItem { at: Rect { x: right - wide, y: d.px(6), w: wide, h: d.px(26) }, panel: .Quick }) }
+        right -= wide
+    }
+    let radio_off = g.bluetooth == "Bluetooth off" || g.bluetooth == "Bluetooth blocked"
+    let offered = [
+        (!g.sound.is_empty(), BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Quick, icon: if g.muted || g.volume == 0 { .Mute } else { .Sound } }),
+        (g.brightness >= 0, BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Quick, icon: .Sun }),
+        (!g.network.is_empty(), BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Network, icon: .Network, quiet: g.network == "Offline" }),
+        (!g.bluetooth.is_empty(), BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Bluetooth, icon: .Bluetooth, quiet: radio_off }),
+        (true, BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Notices, icon: .Bell, quiet: g.quiet }),
+    ]
+    for (there, item) in offered {
+        let wide = d.px(32)
+        if !there || right - wide < left { continue }
+        items.push(BarItem { at: Rect { x: right - wide, y: d.px(6), w: wide, h: d.px(26) }, panel: item.panel, icon: item.icon, quiet: item.quiet })
+        right -= wide
+    }
+    items
+}
+
+fn BarItem.battery(i: BarItem) -> bool { i.panel == .Quick && i.icon == .Bell }
+
+// The name of what has the keyboard. Pressing it fills the screen with that window or puts it back, and the space
+// after it closes the window.
+fn Desktop.window_name(d: Desktop, at: u64) -> Option<Rect> {
+    let screen = d.screens[at]
+    if d.desks[screen.desk].windows.is_empty() || screen.name_w == 0 { return .None }
+    let start = d.desk_button(d.desks.len(), screen.w).x + d.px(4)
+    let end = if screen.items.is_empty() { d.bar_end(screen.w) } else { screen.items[screen.items.len() - 1].at.x }
+    let wide = std.num.min(screen.name_w + d.px(38), end - start - d.px(34))
+    if wide < d.px(40) { return .None }
+    .Some(Rect { x: start, y: d.px(6), w: wide, h: d.px(26) })
+}
+
+fn Desktop.close_button(d: Desktop, name: Rect) -> Rect { Rect { x: name.x + name.w, w: d.px(26), ..name } }
+
+fn Desktop.name_window(mut d: Desktop, c: Canvas, at: u64, serve: bool) needs { Host, Wayland } {
+    let id = d.desks[d.screens[at].desk].focused() ?? 0
+    if id == 0 { return }
+    let owner = d.focused_owner(id, serve)
+    if owner == d.screens[at].owner && d.screens[at].name_size == c.size { return }
+    d.screens[at].name_w = std.num.min(c.firm().width(owner.name), c.px(260)) + 1
+    d.screens[at].name_size = c.size
+    d.screens[at].owner = owner
+}
+
+fn Canvas.feedback(c: Canvas, d: Desktop, b: Rect, action: Action, active: bool) needs { Host } {
+    let reachable = d.overlay == .None || (popover(d.overlay) && action is .Show { overlay } && popover(overlay))
+    let over = reachable && d.hover == action && action != .Ignore
+    if !over && !active { return }
+    let t = c.t
+    c.film(b, R_CONTROL, if over && d.pressed == action { t.veil(46, 34) } else if active { t.veil(36, 23) } else { t.veil(20, 14) })
+}
+
+fn first_line(s: str) -> str {
+    let lines = s.lines()
+    for line in lines { return line.clone() }
+    ""
+}
+
+priv fn Desktop.focused_owner(d: Desktop, id: u64, serve: bool) -> Owner needs { Wayland } {
+    if id == CALC { return Owner { name: "Calculator", badge: .Picture { of: .Calculator } } }
+    if id == SYSTEM { return Owner { name: "System Monitor", badge: .Picture { of: .Monitor } } }
+    if !serve { return Owner { name: "Window $id", badge: .Picture { of: .App } } }
+    d.owner(Wayland.app(id).to_str() ?? "", first_line(Wayland.title(id).to_str() ?? ""))
+}
+
+fn top_bar(c: Canvas, d: Desktop, at: u64, here: bool, serve: bool) needs { Host, Wayland } {
+    let t = c.t
+    let screen = d.screens[at]
+    let w = screen.w
+    let ws = d.desks[screen.desk]
+    // On a picture of one's own the words need a little help.
+    if d.cfg.wallpaper != FOLDS {
+        let ground = if t.light() { 0xFFFFFFu32 } else { 0u32 }
+        Host.slope(c.r, 0, 0, w, c.px(BAR_HEIGHT + 24), 0, 0x90000000 | ground, ground)
+    }
+    let status = blend(t.muted, t.text, 128)
+    let mark = d.apps_button()
+    if here { c.feedback(d, mark, .Show { overlay: .Apps }, d.overlay == .Apps) }
+    c.icon(mark, 18, t.text, .Mark)
+    let words = c.firm()
+    for i in 0..d.desks.len() {
+        let b = d.desk_button(i, w)
+        if b.w == 0 { break }
+        let showing = screen.desk == i
+        let over = here && d.overlay == .None && d.hover == (.Select { desk: i, send: false })
+        if showing { c.pill(b, t.veil(41, 26)) } else if over { c.pill(b, t.veil(18, 13)) }
+        let busy = !d.desks[i].windows.is_empty()
+        words.words_mid(b, if showing { t.title() } else if busy { t.muted } else { t.faint() }, "${i + 1}")
+    }
+    // The volume, brightness and battery open one panel, so they light up as one.
+    let quick: Option<Rect> = .None
+    for item in screen.items {
+        if item.panel != .Quick { continue }
+        quick = .Some(if quick is .Some(q) { Rect { x: item.at.x, w: q.x + q.w - item.at.x, ..q } } else { item.at })
+    }
+    if here && quick is .Some(b) { c.feedback(d, b, .Show { overlay: .Quick }, d.overlay == .Quick) }
+    let clock = d.clock(w)
+    if here { c.feedback(d, clock, .Show { overlay: .Power }, d.overlay == .Power) }
+    words.words_right(Rect { w: clock.w - c.px(8), ..clock }, t.text, d.bar.labels[0])
+    if w >= d.px(760) { words.words_right(Rect { w: clock.w - c.px(22) - d.bar.widths[0], ..clock }, t.muted, d.bar.labels[1]) }
+    for item in screen.items {
+        let b = item.at
+        if here && item.panel != .Quick { c.feedback(d, b, .Show { overlay: item.panel }, d.overlay == item.panel) }
+        if item.battery() {
+            c.battery(b.x + b.w - c.px(32), b, d.gauges.charge, d.gauges.charging, status)
+            words.words(Rect { x: b.x + c.px(8), w: b.w - c.px(40), ..b }, status, d.bar.labels[2])
+            continue
+        }
+        c.icon(b, 16, if item.quiet { t.faint() } else { status }, item.icon)
+        if item.icon == .Bell && d.gauges.unread {
+            let dot = c.px(6)
+            c.pill(Rect { x: b.x + b.w / 2 + c.px(4), y: b.y + c.px(5), w: dot, h: dot }, 0xFF000000 | t.accent)
+        }
+    }
+    if d.window_name(at) is .Some(b) {
+        let close = d.close_button(b)
+        let action = if d.hover == .Close { Action.Close } else { Action.Zoom }
+        if here {
+            c.feedback(d, b, .Zoom, ws.zoom)
+            c.feedback(d, close, .Close, false)
+        }
+        c.badge(Rect { x: b.x + c.px(6), w: c.px(18), ..b }, 16, screen.owner.badge, screen.owner.name)
+        words.words(Rect { x: b.x + c.px(30), w: b.w - c.px(38), ..b }, t.text, screen.owner.name)
+        if here && d.overlay == .None && d.hover == action { c.icon(close, 13, if action == .Close { t.text } else { t.muted }, .Close) }
+    }
+}
+
+fn inset_x(r: Rect, by: i32) -> Rect { Rect { x: r.x + by, w: r.w - 2 * by, ..r } }
+
+fn time_text(minutes: i32, full_day: bool) -> str {
+    let hour = minutes / 60
+    let minute = minutes % 60
+    let m = if minute < 10 { "0$minute" } else { "$minute" }
+    if !full_day { return "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$m ${if hour < 12 { "AM" } else { "PM" }}" }
+    if hour < 10 { "0$hour:$m" } else { "$hour:$m" }
+}
+
+priv const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+// Host.today packs the day of the week, the month and the day of the month.
+priv fn day_parts(today: i32) -> (str, str, i32) {
+    let day = DAYS[std.num.clamp(today / 10000, 0, 6).to_u64()]
+    let month = MONTHS[std.num.clamp(today / 100 % 100, 0, 11).to_u64()]
+    (day.clone(), month.clone(), today % 100)
+}
+
+fn day_text(today: i32) -> str {
+    let (day, month, n) = day_parts(today)
+    "${day[0..3]} $n ${month[0..3]}"
+}
+
+fn long_date(today: i32) -> str {
+    let (day, month, n) = day_parts(today)
+    "$day $n $month"
+}

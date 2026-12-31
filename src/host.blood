@@ -82,6 +82,7 @@ extern service Host {
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn minutes() -> i32 = "vp_minutes"
+    fn today() -> i32 = "vp_today"
     fn ticks() -> u64 = "SDL_GetTicks"
     fn launch(cmd: [u8]) -> bool = "vp_launch"
     fn failed() -> bool = "vp_child_failed"
@@ -111,9 +112,13 @@ extern service Host {
     fn heading(family: [u8], size: f32) -> Option<Font> = "font_heading"
     fn medium(family: [u8], size: f32) -> Option<Font> = "font_medium"
     fn display(family: [u8], size: f32) -> Option<Font> = "font_display"
-    fn night(r: Renderer, w: i32, h: i32, ground: u32, accent: u32, light: bool) -> Option<Texture> = "picture_night"
+    fn figures(family: [u8], size: f32) -> Option<Font> = "font_figures"
+    fn keycaps(family: [u8], size: f32) -> Option<Font> = "font_keys"
+    fn folds(r: Renderer, w: i32, h: i32, light: bool) -> Option<Texture> = "picture_folds"
     fn shadow(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, spread: i32, argb: u32) = "scene_shadow"
-    fn ring(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, thick: i32, argb: u32) = "scene_ring"
+    fn rim(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, thick: i32, reach: i32, top: u32, low: u32) = "scene_rim"
+    fn slope(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, low: u32) = "scene_slope"
+    fn badge(r: Renderer, which: i32, x: i32, y: i32, side: i32) = "scene_badge"
     fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
     fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"
     fn opacity(alpha: u32) = "scene_opacity"
@@ -122,7 +127,21 @@ extern service Host {
     fn destroy_engine(e: Engine) = "scene_destroy_engine"
 }
 
-struct Canvas { size: i32 = 14, r: Renderer, font: Font, big: Option<Font> = .None, heading: Option<Font> = .None, strong: Option<Font> = .None, lead: Option<Font> = .None, small: Option<Font> = .None, engine: Engine, t: Theme, wallpaper: Option<Texture> = .None }
+struct Canvas {
+    size: i32 = 14
+    r: Renderer
+    engine: Engine
+    t: Theme
+    font: Font
+    heading: Option<Font> = .None
+    strong: Option<Font> = .None
+    lead: Option<Font> = .None
+    small: Option<Font> = .None
+    caps: Option<Font> = .None
+    big: Option<Font> = .None
+    light: Option<Font> = .None
+    wallpaper: Option<Texture> = .None
+}
 
 fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } {
     Host.fill(c.r, x, y, w, h, 0xFF000000 | rgb)
@@ -222,6 +241,8 @@ extern service Wayland {
     fn fullscreen(id: u64) -> bool = "vp_fullscreen"
     fn close(id: u64) = "vp_close"
     fn title(id: u64) -> std.ffi.CStr = "vp_title"
+    fn app(id: u64) -> std.ffi.CStr = "vp_app"
+    fn fixed(id: u64, mut w: i32, mut h: i32) -> bool = "vp_fixed"
     fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, radius: i32, active: bool) = "vp_draw"
     fn look(x: i32, y: i32, w: i32, h: i32) = "vp_look"
     fn draw_popups() = "vp_draw_popups"

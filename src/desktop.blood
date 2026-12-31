@@ -58,7 +58,6 @@ struct Desktop {
     fade: Fade = Fade {}
     now: u64 = 0
     newborn: u64 = 0
-    halo: Place = Place {}
     desks: Vec<Workspace> = [Workspace {}, Workspace {}, Workspace {}, Workspace {}]
     screens: Vec<Screen> = [Screen {}]
     on: u64 = 0
@@ -75,6 +74,7 @@ struct Desktop {
     notice: str = ""
     hints: str = ""
     minutes: i32 = 0
+    today: i32 = 0
     cfg: Config = Config {}
     rows: Vec<Row> = []
     prompt: Option<Prompt> = .None
@@ -136,16 +136,18 @@ fn Desktop.area(d: Desktop, s: Screen) -> Rect {
     let e = s.edges
     let w = s.w
     let h = s.h
-    let top = std.num.max(if d.cfg.bar { d.px(BAR_HEIGHT) } else { d.px(4) }, e.y + d.px(4))
-    let bottom = std.num.max(if d.show_hints(h) { d.px(40) } else { d.px(4) }, e.h + d.px(4))
-    Rect { x: d.px(4) + e.x, y: top, w: w - d.px(8) - e.x - e.w, h: h - top - bottom }
+    let half = d.half_gap()
+    let top = std.num.max(if d.cfg.bar { d.px(BAR_HEIGHT + 2) - half } else { half }, e.y + half)
+    let bottom = std.num.max(if d.show_hints(h) { d.px(40) } else { half }, e.h + half)
+    Rect { x: half + e.x, y: top, w: w - 2 * half - e.x - e.w, h: h - top - bottom }
 }
 
 fn Desktop.work(d: Desktop) -> Rect { d.area(d.screens[d.on]) }
 
-fn Desktop.content(d: Desktop, r: Rect) -> Rect {
-    inset(r, d.cfg.gap + 1)
-}
+// Half the space between tiles belongs to each of them.
+fn Desktop.half_gap(d: Desktop) -> i32 { d.px(d.cfg.gap) / 2 }
+
+fn Desktop.content(d: Desktop, r: Rect) -> Rect { inset(r, d.half_gap()) }
 
 fn Desktop.open(mut d: Desktop, id: u64) {
     d.newborn = id

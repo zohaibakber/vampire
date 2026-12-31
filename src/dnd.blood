@@ -85,7 +85,7 @@ fn touch_shell_down(mut d: Desktop, x: i32, y: i32) -> (TouchRole, Action) {
     let fullscreen = d.screens[d.on].fullscreen
     if d.overlay != .None {
         let action = overlay_click(d, area, x, y, 272)
-        return (if action is .SetVolume { .. } { TouchRole.Slider } else { TouchRole.Shell }, action)
+        return (if d.slides(action) { TouchRole.Slider } else { TouchRole.Shell }, action)
     }
     if !fullscreen && d.cfg.bar && y >= 0 && y < d.px(BAR_HEIGHT) {
         let action = d.bar_click(x, y)
@@ -177,7 +177,7 @@ fn Touch.motion(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i
     }
     if t.slots[idx].armed { d.point(d.shell_hit(x, y)) }
     match t.slots[idx].role {
-        .Slider if d.overlay == .Sound || d.overlay == .Display => d.slid(slider_percent(d.sound_slider(panel(d, d.work())), x)),
+        .Slider if d.overlay == .Quick => d.slid(panel(d, d.work()), x),
         .Client if serve => {
             Wayland.touch_motion(id, d.screens[screen].slot, x, y)
             .Ignore

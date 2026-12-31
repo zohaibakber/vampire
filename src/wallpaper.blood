@@ -6,10 +6,6 @@ fn blend(a: u32, b: u32, t: u32) -> u32 {
     (rb & 0xff00ff) | (g & 0xff00)
 }
 
-fn Canvas.night_sheet(c: Canvas, w: i32, h: i32) -> Option<Texture> needs { Host } {
-    Host.night(c.r, w, h, c.t.background, c.t.accent, c.t.light())
-}
-
 fn Canvas.backdrop(c: Canvas, w: i32, h: i32) needs { Host } {
     let .Some(t) = c.wallpaper else { return }
     let tw = 0.0f32

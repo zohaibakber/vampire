@@ -1,92 +1,5 @@
 namespace vampire
 
-const BAR_HEIGHT: i32 = 34
-
-fn Desktop.apps_button(d: Desktop) -> Rect {
-    Rect { x: d.px(8), y: d.px(4), w: d.px(30), h: d.px(26) }
-}
-
-fn Desktop.power_button(d: Desktop, w: i32) -> Rect {
-    Rect { x: w - d.px(38), y: d.px(4), w: d.px(30), h: d.px(26) }
-}
-
-fn Desktop.desk_button(d: Desktop, i: u64, w: i32) -> Rect {
-    let x = d.px(44) + i.to_i32() * d.px(28)
-    let visible = x + d.px(28) <= d.bar_end(w)
-    Rect { x, y: d.px(4), w: if visible { d.px(26) } else { 0 }, h: d.px(26) }
-}
-
-struct Bar {
-    desks: u64 = 0
-    labels: [str; 5] = ["", "", "", "", ""]
-    widths: [i32; 5] = [0, 0, 0, 0, 0]
-    family: str = ""
-    size: i32 = 0
-}
-
-fn Desktop.bar_end(d: Desktop, w: i32) -> i32 {
-    w - std.num.max(d.px(98), d.px(58) + d.bar.widths[4])
-}
-
-fn Desktop.measure_bar(mut d: Desktop, c: Canvas, at: u64) needs { Host } {
-    let changed = d.bar.size != c.size || d.bar.family != d.cfg.font
-    if changed {
-        d.bar.family = d.cfg.font.clone()
-        d.bar.size = c.size
-    }
-    let pack = changed || d.bar.desks != d.desks.len()
-    let g = d.gauges
-    let screen = if g.brightness >= 0 { "Display" } else { "" }
-    let power = if g.charging { "${g.battery}+" } else { g.battery.clone() }
-    let labels = [g.network.clone(), "${d.sound_label()}$screen", power, g.bluetooth.clone(), time_text(d.minutes, d.cfg.clock_24h)]
-    for i in 0..labels.len {
-        if changed || d.bar.labels[i] != labels[i] {
-            pack = true
-            d.bar.widths[i] = c.firm().width(labels[i])
-            d.bar.labels[i] = labels[i].clone()
-        }
-    }
-    if pack {
-        d.bar.desks = d.desks.len()
-        for s in mut d.screens { s.packed = -1 }
-    }
-    let wide = d.screens[at].w
-    if d.screens[at].packed != wide {
-        d.screens[at].items = d.bar_items(wide)
-        d.screens[at].packed = wide
-    }
-}
-
-fn Desktop.sound_label(d: Desktop) -> str {
-    let g = d.gauges
-    if g.volume >= 0 && !g.muted { "Vol ${g.sound}" } else { g.sound.clone() }
-}
-
-struct BarItem {
-    at: Rect
-    text: str
-    panel: Overlay = .None
-}
-
-// From the clock leftwards. An item with nothing to report is not there at all.
-fn Desktop.bar_items(d: Desktop, w: i32) -> Vec<BarItem> {
-    let items: Vec<BarItem> = []
-    let g = d.gauges
-    let left = d.desk_button(d.desks.len(), w).x + d.px(4)
-    let right = d.bar_end(w)
-    let offered: [(Overlay, str); 6] = [
-        (.Battery, g.battery.clone()), (.Sound, d.sound_label()), (.Display, if g.brightness >= 0 { "Display" } else { "" }),
-        (.Network, g.network.clone()), (.Bluetooth, g.bluetooth.clone()), (.Notices, ""),
-    ]
-    for (panel, text) in offered {
-        let wide = if panel == .Battery { d.bar.widths[2] + d.px(if g.charging { 54 } else { 46 }) } else { d.px(30) }
-        if (text.is_empty() && panel != .Notices) || right - wide < left { continue }
-        items.push(BarItem { at: Rect { x: right - wide, y: d.px(4), w: wide, h: d.px(26) }, text: text.clone(), panel })
-        right -= wide + d.px(2)
-    }
-    items
-}
-
 fn Desktop.hint(d: Desktop) -> str {
     let shown = [
         ("apps", "Apps"), ("power", "Power"), ("terminal", "Terminal"), ("focus next", "Focus"),
@@ -99,98 +12,6 @@ fn Desktop.hint(d: Desktop) -> str {
         if !chord.is_empty() { hint.push("$chord  ${pair.1}      ") }
     }
     hint
-}
-
-fn Desktop.window_buttons(d: Desktop, at: u64) -> Option<Rect> {
-    let screen = d.screens[at]
-    if d.desks[screen.desk].windows.is_empty() { return .None }
-    let start = d.desk_button(d.desks.len(), screen.w).x + d.px(14)
-    let end = if screen.items.is_empty() { d.bar_end(screen.w) } else { screen.items[screen.items.len() - 1].at.x }
-    if end - start < d.px(60) { return .None }
-    .Some(Rect { x: start, y: d.px(4), w: d.px(26), h: d.px(26) })
-}
-
-fn beside(b: Rect) -> Rect { Rect { x: b.x + b.w, ..b } }
-
-fn Canvas.feedback(c: Canvas, d: Desktop, b: Rect, action: Action, active: bool) needs { Host } {
-    let reachable = d.overlay == .None || (popover(d.overlay) && action is .Show { overlay } && popover(overlay))
-    let over = reachable && d.hover == action && action != .Ignore
-    if !over && !active { return }
-    c.wash(b, R_CONTROL, if over && d.pressed == action { 52 } else if active { 36 } else { 22 })
-}
-
-priv fn first_line(s: str) -> str {
-    let lines = s.lines()
-    for line in lines { return line.clone() }
-    ""
-}
-
-priv fn Desktop.title(d: Desktop, id: u64, serve: bool) -> str needs { Wayland } {
-    if id == CALC { return "Calculator" }
-    if id == SYSTEM { return "System Monitor" }
-    let title = if serve { first_line(Wayland.title(id).to_str() ?? "") } else { "" }
-    if title.is_empty() { "Window" } else { title }
-}
-
-priv fn top_bar(c: Canvas, d: Desktop, at: u64, here: bool, serve: bool) needs { Host, Wayland } {
-    let t = c.t
-    let screen = d.screens[at]
-    let w = screen.w
-    let ws = d.desks[screen.desk]
-    Host.fill(c.r, 0, 0, w, c.px(BAR_HEIGHT), 0xD0000000 | t.background)
-    let mark = d.apps_button()
-    if here { c.feedback(d, mark, .Show { overlay: .Apps }, d.overlay == .Apps) }
-    c.icon(mark, 19, t.text, .Mark)
-    for i in 0..d.desks.len() {
-        let b = d.desk_button(i, w)
-        if b.w == 0 { break }
-        let showing = screen.desk == i
-        if here { c.feedback(d, b, .Select { desk: i, send: false }, showing) }
-        else if showing { c.wash(b, R_CONTROL, 36) }
-        let busy = !d.desks[i].windows.is_empty()
-        let words = if showing { c.firm() } else { Canvas { ..c } }
-        words.words_mid(b, if showing { t.text } else if busy { t.muted } else { blend(t.background, t.muted, 130) }, "${i + 1}")
-    }
-    let power = d.power_button(w)
-    if here { c.feedback(d, power, .Show { overlay: .Power }, d.overlay == .Power) }
-    c.icon(power, 17, t.text, .Power)
-    c.firm().words_right(Rect { x: 0, w: power.x - c.px(10), ..power }, t.text, d.bar.labels[4])
-    let right = d.bar_end(w)
-    for item in screen.items {
-        let b = item.at
-        right = b.x
-        if here { c.feedback(d, b, .Show { overlay: item.panel }, d.overlay == item.panel) }
-        if item.panel == .Battery {
-            let glyph = c.px(if d.gauges.charging { 40 } else { 32 })
-            c.battery(Rect { x: b.x + c.px(if d.gauges.charging { 8 } else { 3 }), w: glyph, ..b }, d.gauges.charge, d.gauges.charging, t.text)
-            c.words_right(Rect { w: b.w - c.px(8), ..b }, t.text, item.text)
-            continue
-        }
-        let icon = match item.panel {
-            .Network => Icon.Network,
-            .Sound => if d.gauges.muted || d.gauges.volume == 0 { Icon.Mute } else { Icon.Sound },
-            .Display => Icon.Sun,
-            .Bluetooth => Icon.Bluetooth,
-            _ => Icon.Bell,
-        }
-        let quiet = item.text == "Offline" || item.text == "Bluetooth off" || item.text == "Bluetooth blocked"
-            || (item.panel == .Notices && d.gauges.quiet)
-        c.icon(b, 18, if quiet { t.muted } else { t.text }, icon)
-        if item.panel == .Notices && d.gauges.unread {
-            c.round(Rect { x: b.x + c.px(18), y: b.y + c.px(4), w: c.px(6), h: c.px(6) }, 3, t.accent)
-        }
-    }
-    if d.window_buttons(at) is .Some(zoom) {
-        let close = beside(zoom)
-        if here {
-            c.feedback(d, zoom, .Zoom, ws.zoom)
-            c.feedback(d, close, .Close, false)
-        }
-        c.icon(zoom, 14, t.muted, if ws.zoom { .Restore } else { .Zoom })
-        c.icon(close, 14, if here && d.overlay == .None && d.hover == .Close { t.accent } else { t.muted }, .Close)
-        let x = close.x + close.w + c.px(8)
-        c.firm().words(Rect { x, w: right - x - c.px(10), ..close }, t.text, d.title(ws.focused() ?? 0, serve))
-    }
 }
 
 fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Shots } {
@@ -210,7 +31,7 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
             .Ask { act } => confirm(c, d, d.work(), act),
             _ => {},
         }
-        if d.overlay == .Locked && d.gauges.osd.kind != .None { paint_osd(c, d.gauges.osd, w) }
+        if d.overlay == .Locked && d.gauges.osd.kind != .None { paint_osd(c, d.gauges.osd, w, h) }
         return
     }
     let ws = d.desks[d.screens[at].desk]
@@ -226,29 +47,35 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
     c.fill(0, 0, w, h, t.background)
     if serve { c.backdrop(w, h) }
     if serve { Wayland.draw_layers(false) }
-    let expanded = here && d.face() != .None && panel(d, area).h > area.h
-    if d.cfg.bar && !expanded { top_bar(c, d, at, here, serve) }
-    for i in 0..ws.windows.len() {
+    if d.cfg.bar { top_bar(c, d, at, here, serve) }
+    let count = ws.windows.len()
+    // Every shadow lies under every tile, so none falls on a neighbour.
+    for i in 0..count {
+        let .Some(r) = ws.bounds(area, i) else { continue }
+        let body = d.shown_at(at, ws.windows[i]) ?? d.content(r)
+        let strong = here && ws.focus == i
+        if t.light() { c.shadow(body, R_TILE, if strong { 10 } else { 3 }, if strong { 34 } else { 12 }, if strong { 41 } else { 18 }) }
+        else { c.shadow(body, R_TILE, if strong { 10 } else { 4 }, if strong { 34 } else { 14 }, if strong { 140 } else { 90 }) }
+    }
+    for i in 0..count {
         let .Some(r) = ws.bounds(area, i) else { continue }
         let id = ws.windows[i]
         let to = d.content(r)
         let body = d.shown_at(at, id) ?? to
-        c.round(body, R_TILE, t.surface)
+        let strong = here && ws.focus == i
+        c.round(body, R_TILE, if strong { t.background } else { t.far() })
         if id == CALC {
             d.calc.paint(c, body)
         } else if id == SYSTEM {
             d.monitor.paint(c, body)
         } else if serve {
             Wayland.look(body.x, body.y, body.w, body.h)
-            Wayland.draw(id, to.x, to.y, to.w, to.h, c.px(R_TILE), here && ws.focus == i)
-        } else {
-            preview(c, body, id)
+            Wayland.draw(id, to.x, to.y, to.w, to.h, c.px(R_TILE), strong)
         }
-        c.ring(inset(body, -1), c.px(R_TILE) + 1, 1, if t.light() { 0x24000000 } else { 0x24000000 | t.text })
+        c.rim(body, R_TILE, strong)
     }
-    if here && ws.windows.len() > 1 && !ws.zoom { d.halo(c, at) }
-    if here && !d.notice.is_empty() && !expanded { toast(c, d, w, h) }
-    else if !expanded && d.show_hints(h) {
+    if here && !d.notice.is_empty() { toast(c, d, w, h) }
+    else if d.show_hints(h) {
         let words = if serve { d.hints.clone() } else { "N  New      Tab  Focus      X  Close      1-4  Switch      Shift+1-4  Move      Esc  Exit" }
         c.caption().words_mid(Rect { x: c.px(18), y: h - c.px(34), w: w - c.px(36), h: c.px(28) }, t.muted, words)
     }
@@ -267,232 +94,186 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
         match d.face() {
             .Apps => launcher(c, d, area),
             .Power => power_menu(c, d, area),
-            .Network | .Bluetooth | .Sound | .Display | .Battery | .Notices => settings(c, d, area),
+            .Quick => quick(c, d, area),
+            .Network | .Bluetooth | .Notices => popup(c, d, area),
             .Ask { act } => confirm(c, d, area, act),
             _ => {},
         }
         Host.opacity(255)
     }
-    if d.gauges.osd.kind != .None && d.overlay != .Sound && d.overlay != .Display { paint_osd(c, d.gauges.osd, w) }
+    if d.gauges.osd.kind != .None && d.overlay != .Quick { paint_osd(c, d.gauges.osd, w, h) }
     if serve { Wayland.draw_drag_icon() }
 }
 
-priv fn preview(c: Canvas, b: Rect, id: u64) needs { Host } {
-    let warm = id % 2 == 1
-    let bg = if warm { 0x23131E } else { 0x191825 }
-    let grid = if warm { 0x34202A } else { 0x272638 }
-    c.box(b, bg)
-    for i in 1..(b.w / 32) { c.fill(b.x + 32 * i, b.y, 1, b.h, grid) }
-    for i in 1..(b.h / 32) { c.fill(b.x, b.y + 32 * i, b.w, 1, grid) }
-    if b.w < c.px(160) || b.h < c.px(64) { return }
-    let x = b.x + b.w / 2
-    let y = b.y + b.h / 2
-    let accent = if warm { c.t.accent } else { 0xB6A1FF }
-    c.fill(x - c.px(72), y - c.px(20), c.px(144), c.px(40), c.t.background)
-    c.fill(x - c.px(72), y - c.px(20), c.px(3), c.px(40), accent)
-    c.label(x - c.px(47), y - c.px(10), c.t.text, "${b.w} x ${b.h}")
-}
-
-// The one thing on screen in the accent colour: a ring around the tile that has the keyboard.
-priv fn Desktop.halo(d: Desktop, c: Canvas, at: u64) needs { Host } {
-    let .Some(goal) = d.shown_at(at, d.halo.id) else { return }
-    let b = if d.halo.since == 0 { goal } else { Place { to: goal, ..d.halo }.at(d.now, HALO_MS) }
-    let thick = std.num.max(2, c.px(2))
-    c.ring(inset(b, -thick), c.px(R_TILE) + thick, thick, 0xFF000000 | c.t.accent)
-}
-
 priv fn toast(c: Canvas, d: Desktop, w: i32, h: i32) needs { Host } {
-    let wide = std.num.min(c.width(d.notice) + c.px(40), w - c.px(40))
-    let p = Rect { x: (w - wide) / 2, y: h - c.px(62), w: wide, h: c.px(38) }
-    c.floating(p, 19)
-    c.words(inset(p, 0).pad(c.px(20)), c.t.text, d.notice)
+    let wide = std.num.min(c.width(d.notice) + c.px(44), w - c.px(40))
+    let p = Rect { x: (w - wide) / 2, y: h - c.px(64), w: wide, h: c.px(40) }
+    c.card(p, 14)
+    c.words(p.pad(c.px(22)), c.t.text, d.notice)
 }
 
 fn Rect.pad(r: Rect, side: i32) -> Rect { Rect { x: r.x + side, w: std.num.max(0, r.w - 2 * side), ..r } }
 
+// Where the rows of the open surface begin.
 fn Desktop.header(d: Desktop) -> i32 {
     match d.face() {
-        .Apps => d.px(60),
-        .Sound => d.px(88),
-        .Display => d.px(if d.gauges.brightness >= 0 { 88 } else { 48 }),
-        .Battery => d.px(88),
-        _ => d.px(46),
+        .Quick => {
+            let below = d.power_room() + d.dials().len().to_i32() * d.px(58)
+            if d.rows.is_empty() { below + d.px(10) } else { below + d.px(56) }
+        },
+        .Apps => d.px(HEADER + 34),
+        _ => d.px(HEADER + 6),
     }
 }
 
-fn Desktop.row_height(d: Desktop) -> i32 { d.px(if d.face() == .Apps { 44 } else { 36 }) }
+// The battery's part of the quick panel.
+priv fn Desktop.power_room(d: Desktop) -> i32 { if d.gauges.charge >= 0 { d.px(98) } else { 0 } }
 
-// The strip of keys under the rows.
-fn Desktop.footing(d: Desktop) -> i32 { d.px(if d.face() == .Apps { 44 } else if d.face() == .Battery { 8 } else { 38 }) }
+fn Desktop.row_height(d: Desktop) -> i32 { d.px(if d.face() == .Quick { 38 } else { 40 }) }
+
+fn Desktop.footing(d: Desktop) -> i32 { d.px(FOOTER + 8) }
+
+// Rows of the choice that are not drawn in the list: the quick panel's sliders.
+fn Desktop.above(d: Desktop) -> u64 { if d.face() == .Quick { d.dials().len() } else { 0 } }
+
+fn Desktop.shown_rows(d: Desktop) -> u64 {
+    match d.face() {
+        .Apps => d.hits.len(),
+        .Power => d.acts().len(),
+        _ => d.rows.len(),
+    }
+}
 
 fn Desktop.visible_rows(d: Desktop, p: Rect) -> u64 {
+    if d.face() == .Quick && d.rows.is_empty() { return 0 }
     let room = std.num.max(0, p.h - d.header() - d.footing())
     std.num.min(8u64, (room / d.row_height()).to_u64())
 }
 
-fn popover(o: Overlay) -> bool {
-    o == .Network || o == .Bluetooth || o == .Sound || o == .Display || o == .Battery || o == .Notices
-}
+fn popover(o: Overlay) -> bool { o == .Network || o == .Bluetooth || o == .Quick || o == .Notices }
 
 fn Desktop.anchor(d: Desktop) -> Option<Rect> {
     if !d.cfg.bar { return .None }
     let face = d.face()
-    for item in d.screens[d.on].items {
-        if item.panel == face { return .Some(item.at) }
-    }
+    for item in d.screens[d.on].items { if item.panel == face { return .Some(item.at) } }
     .None
 }
+
+priv const LAUNCHER_ROWS: u64 = 8
 
 fn panel(d: Desktop, area: Rect) -> Rect {
     let face = d.face()
     let drops = popover(face)
-    let w = std.num.min(d.px(if drops { 340 } else if face == .Apps { 640 } else { 360 }), area.w)
-    let lines = match face {
-        .Apps => std.num.clamp(d.hits.len(), 1u64, 8u64),
-        .Power => d.acts().len(),
-        _ => std.num.max(1u64, std.num.min(8u64, d.rows.len())),
-    }
-    let asking = d.prompt is .Some(_) || face is .Ask { .. }
+    let room = Rect { x: 0, y: 0, w: d.width(), h: d.height() }
+    let edge = d.px(8)
+    if d.width() == 0 { room = area }
+    let w = std.num.min(d.px(if face == .Apps { 750 } else { 360 }), room.w - 2 * edge)
     let step = d.row_height()
-    let wanted = if d.prompt is .Some(_) { d.px(190) } else if face is .Ask { .. } { d.px(158) }
+    let lines = match face {
+        // The launcher keeps its size while its results change.
+        .Apps => LAUNCHER_ROWS,
+        .Power => d.acts().len(),
+        .Quick => std.num.min(d.rows.len(), 6u64),
+        _ => std.num.clamp(d.rows.len(), 1u64, 8u64),
+    }
+    let wanted = if d.prompt is .Some(_) { d.px(204) } else if face is .Ask { .. } { d.px(164) }
         else { d.header() + lines.to_i32() * step + d.footing() }
-    let top = if !drops || !d.cfg.bar { area.y } else { std.num.max(d.px(BAR_HEIGHT + 6), d.screens[d.on].edges.y + d.px(4)) }
-    let below = Rect { y: top, h: std.num.max(0, area.y + area.h - top), ..area }
-    let tall = d.height()
-    let room = if wanted > below.h && tall > below.h { Rect { y: 0, h: tall, ..area } } else { below }
-    let h = std.num.min(wanted, room.h)
-    let x = if drops {
-        let right = if d.anchor() is .Some(a) { a.x + a.w } else { area.x + area.w }
-        std.num.max(area.x, std.num.min(right, area.x + area.w) - w)
-    } else { area.x + (area.w - w) / 2 }
-    let p = Rect { x, y: d.lift(room, h, drops), w, h }
-    if wanted <= h || asking { return p }
-    let fit = std.num.min(d.header() + d.visible_rows(p).to_i32() * step + d.footing(), room.h)
-    Rect { y: d.lift(room, fit, drops), h: fit, ..p }
-}
-
-// The launcher keeps its top edge while its results change, as if they hang from the search field.
-priv fn Desktop.lift(d: Desktop, room: Rect, h: i32, drops: bool) -> i32 {
-    if drops { return room.y }
-    let spare = std.num.max(0, room.h - h)
-    if d.face() != .Apps { return room.y + spare * 2 / 5 }
-    let most = d.header() + 8 * d.row_height() + d.footing()
-    room.y + std.num.min(spare, std.num.max(0, room.h - most) * 2 / 5)
+    let top = if drops && d.cfg.bar { std.num.max(d.px(BAR_HEIGHT + 8), d.screens[d.on].edges.y + edge) } else { edge }
+    let most = room.h - top - edge
+    let h = std.num.min(wanted, most)
+    if wanted > h && !(d.prompt is .Some(_)) && !(face is .Ask { .. }) {
+        let fit = std.num.max(1, (h - d.header() - d.footing()) / step)
+        h = std.num.min(h, d.header() + fit * step + d.footing())
+    }
+    let y = if drops { top } else if face == .Apps { top + (most - h) * 43 / 100 } else { top + (most - h) * 2 / 5 }
+    let x = if drops { room.x + room.w - edge - w } else { room.x + (room.w - w) / 2 }
+    Rect { x, y, w, h }
 }
 
 fn Desktop.row_at(d: Desktop, p: Rect, i: u64) -> Rect {
     let step = d.row_height()
-    Rect { x: p.x + d.px(6), y: p.y + d.header() + i.to_i32() * step, w: p.w - d.px(12), h: step }
+    let gap = if d.face() == .Quick { d.px(2) } else { 0 }
+    Rect { x: p.x + d.px(INSET), y: p.y + d.header() + i.to_i32() * step, w: p.w - 2 * d.px(INSET), h: step - gap }
 }
 
-fn Desktop.sound_slider(d: Desktop, p: Rect) -> Rect {
-    Rect { x: p.x + d.px(48), y: p.y + d.px(59), w: p.w - d.px(48) - d.px(62), h: d.px(6) }
+fn Desktop.dial_track(d: Desktop, p: Rect, i: u64) -> Rect {
+    let middle = p.y + d.power_room() + d.px(49) + i.to_i32() * d.px(58)
+    let thick = std.num.max(2, d.px(9) / 2)
+    Rect { x: p.x + d.px(27), y: middle - thick / 2, w: p.w - 2 * d.px(27), h: thick }
 }
 
-fn Desktop.sound_mute(d: Desktop, p: Rect) -> Rect {
-    Rect { x: p.x + d.px(8), y: p.y + d.px(47), w: d.px(30), h: d.px(30) }
+fn Desktop.dial_icon(d: Desktop, p: Rect, i: u64) -> Rect {
+    Rect { x: p.x + d.px(13), y: p.y + d.power_room() + d.px(10) + i.to_i32() * d.px(58), w: d.px(28), h: d.px(28) }
+}
+
+// What the words at the foot of a panel do when they are pressed.
+fn Desktop.footer_button(d: Desktop, p: Rect) -> Option<(Rect, Action)> {
+    if d.face() != .Quick { return .None }
+    let b = Rect { x: p.x + d.px(INSET), y: p.y + p.h - d.px(FOOTER - 8), w: p.w / 2 - d.px(INSET), h: d.px(28) }
+    .Some((b, .Show { overlay: .Power }))
 }
 
 fn Desktop.ask_button(d: Desktop, p: Rect, i: u64) -> Rect {
     let gap = d.px(8)
-    let w = (p.w - d.px(32) - gap) / 2
-    Rect { x: p.x + d.px(16) + i.to_i32() * (w + gap), y: p.y + p.h - d.px(16) - d.px(34), w, h: d.px(34) }
+    let w = (p.w - 2 * d.px(SPINE) - gap) / 2
+    Rect { x: p.x + d.px(SPINE) + i.to_i32() * (w + gap), y: p.y + p.h - d.px(SPINE) - d.px(36), w, h: d.px(36) }
 }
 
 fn Desktop.first_row(d: Desktop, p: Rect) -> u64 {
     let rows = d.visible_rows(p)
-    let choice = if d.overlay == .None { d.fade.choice } else { d.choice }
+    let choice = (if d.overlay == .None { d.fade.choice } else { d.choice }).saturating_sub(d.above())
     if choice < rows || rows == 0 { 0 } else { choice + 1 - rows }
 }
 
-priv fn heading(c: Canvas, d: Desktop, p: Rect, title: str) needs { Host } {
-    c.floating(p, R_PANEL)
-    c.title().words(Rect { x: p.x + c.px(16), y: p.y + c.px(8), w: p.w - c.px(32), h: c.px(30) }, c.t.text, title)
+// The heading of a surface you do not type into.
+priv fn heading(c: Canvas, p: Rect, title: str, aside: str) needs { Host } {
+    c.floating(p, R_FLOAT)
+    let b = Rect { x: p.x + c.px(SPINE), y: p.y, w: p.w - 2 * c.px(SPINE), h: c.px(HEADER) }
+    let small = c.firm()
+    let wide = small.width(aside)
+    c.search().words(Rect { w: b.w - wide - c.px(12), ..b }, c.t.title(), title)
+    small.words_right(b, c.t.muted, aside)
 }
-
-priv fn divider(c: Canvas, p: Rect, y: i32) needs { Host } { c.fill(p.x, y, p.w, 1, c.t.line) }
 
 priv fn row(c: Canvas, d: Desktop, b: Rect, action: Action, chosen: bool) needs { Host } {
     let over = d.hover == action && action != .Ignore
-    if over && d.pressed == action { c.wash(b, R_ROW, PRESS) }
-    else if chosen { c.wash(b, R_ROW, CHOSEN) }
-    else if over { c.wash(b, R_ROW, HOVER) }
+    if over && d.pressed == action { c.round(b, R_ROW, c.t.chip()) }
+    else if chosen { c.selection(b) }
+    else if over { c.film(b, R_ROW, c.t.veil(13, 9)) }
 }
 
-priv fn button(c: Canvas, d: Desktop, b: Rect, action: Action, fill: u32, ink: u32, label: str) needs { Host } {
+priv fn button(c: Canvas, d: Desktop, b: Rect, action: Action, main: bool, label: str, key: str) needs { Host } {
+    let t = c.t
     let over = d.hover == action && action != .Ignore
-    let shade = if over && d.pressed == action { blend(fill, 0x000000, 56) } else if over { blend(fill, 0xFFFFFF, 22) } else { fill }
-    c.round(b, 9, shade)
-    c.firm().words_mid(b.pad(c.px(8)), ink, label)
-}
-
-// One key and what it does. Gives back where the next one goes.
-priv fn hint(c: Canvas, x: i32, y: i32, key: str, does: str) -> i32 needs { Host } {
-    let small = c.caption()
-    let tall = c.px(20)
-    let wide = std.num.max(tall, small.width(key) + c.px(12))
-    c.key(Rect { x, y, w: wide, h: tall }, key)
-    let from = x + wide + c.px(6)
-    let words = small.width(does)
-    small.words(Rect { x: from, y, w: words, h: tall }, c.t.muted, does)
-    from + words + c.px(14)
-}
-
-fn Canvas.key(c: Canvas, b: Rect, key: str) needs { Host } {
-    c.round(b, 5, blend(c.t.surface, c.t.text, 26))
-    c.caption().words_mid(b, c.t.muted, key)
-}
-
-priv fn keys(c: Canvas, p: Rect, pairs: [(str, str)]) needs { Host } {
-    let x = p.x + c.px(16)
-    let y = p.y + p.h - c.px(29)
-    for pair in pairs {
-        if x + c.caption().width(pair.1) + c.px(50) > p.x + p.w { return }
-        x = hint(c, x, y, pair.0, pair.1)
-    }
+    let rest = if main { t.veil(33, 20) } else { t.veil(18, 11) }
+    c.film(b, 10, if over && d.pressed == action { t.veil(56, 38) } else if over { t.veil(44, 28) } else { rest })
+    let left = c.keys(b.x + b.w - c.px(8), b, key)
+    c.firm().words(Rect { x: b.x + c.px(14), w: left - b.x - c.px(18), ..b }, if main { t.title() } else { t.text }, label)
 }
 
 priv fn launcher(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     let t = c.t
     let p = panel(d, area)
-    c.floating(p, 20)
-    let field = Rect { x: p.x + c.px(16), y: p.y, w: p.w - c.px(32), h: c.px(54) }
-    c.icon(Rect { w: c.px(24), ..field }, 20, t.muted, .Search)
-    let big = c.search()
-    let at = Rect { x: field.x + c.px(36), w: field.w - c.px(36), ..field }
-    let typed = std.num.min(at.w, big.width(d.query))
-    if d.query.is_empty() { big.words(at, blend(t.surface, t.muted, 170), "Search apps and actions") }
-    else { big.label_tail(at.x, at.y + (at.h - Host.tall(big.font)) / 2, at.w, t.text, d.query) }
-    if d.overlay == .Apps { c.round(Rect { x: at.x + typed, y: at.y + (at.h - c.px(24)) / 2, w: std.num.max(1, c.px(2)), h: c.px(24) }, 1, t.accent) }
-    divider(c, p, p.y + field.h)
+    c.floating(p, R_FLOAT)
+    let head = Rect { h: c.px(HEADER), ..p }
+    c.header(p.x + c.px(SPINE), head, p.w - 2 * c.px(SPINE), d.query, "Search apps and commands…", d.overlay == .Apps)
     let first = d.first_row(p)
-    if d.hits.is_empty() { c.words(d.row_at(p, 0).pad(c.px(12)), t.muted, "No results for “${d.query}”") }
-    for i in 0..std.num.min(d.visible_rows(p), d.hits.len() - std.num.min(first, d.hits.len())) {
+    let n = d.hits.len()
+    let label = if d.query.is_empty() { "Suggestions" } else if n == 0 { "" } else if n == 1 { "1 result" } else { "$n results" }
+    c.keycaps().words(Rect { x: p.x + c.px(SPINE), y: p.y + c.px(HEADER + 4), w: p.w - 2 * c.px(SPINE), h: c.px(24) }, t.muted, label)
+    if n == 0 { c.words(d.row_at(p, 0).pad(c.px(7)), t.muted, "Nothing is called “${d.query}”") }
+    for i in 0..std.num.min(d.visible_rows(p), n - std.num.min(first, n)) {
         let app = d.hits[first + i]
         let b = d.row_at(p, i)
-        let chosen = d.overlay == .Apps && d.choice == first + i
-        row(c, d, b, d.pick(first + i), chosen)
-        badge(c, Rect { x: b.x + c.px(10), y: b.y + (b.h - c.px(28)) / 2, w: c.px(28), h: c.px(28) }, app, d.apps[app], chosen)
-        let words = if chosen { c.firm() } else { Canvas { ..c } }
-        words.words(Rect { x: b.x + c.px(50), w: b.w - c.px(if b.w < c.px(300) { 60 } else { 170 }), ..b }, t.text, d.apps[app].name)
-        if app < BUILTINS_COUNT && b.w >= c.px(300) {
-            c.caption().words_right(Rect { w: b.w - c.px(14), ..b }, t.muted, d.cfg.chord(parse_action(COMMANDS[app].1) ?? .Ignore))
-        }
+        row(c, d, b, d.pick(first + i), d.overlay == .Apps && d.choice == first + i)
+        let badge = app_badge(app, d.apps[app])
+        c.badge(Rect { x: b.x + c.px(7), w: c.px(25), ..b }, 24, badge, d.apps[app].name)
+        let chord = if app < BUILTINS_COUNT { d.cfg.chord(parse_action(COMMANDS[app].1) ?? .Ignore) } else { "" }
+        let right = b.x + b.w - c.px(7)
+        if !chord.is_empty() && b.w >= c.px(300) { right = c.keys(right, b, chord) - c.px(12) }
+        c.words(Rect { x: b.x + c.px(42), w: right - b.x - c.px(42), ..b }, t.text, d.apps[app].name)
     }
-    divider(c, p, p.y + p.h - c.px(39))
-    keys(c, p, [("↵", "Open"), ("↑↓", "Select"), ("esc", "Close")])
-    let n = d.hits.len()
-    if p.w >= c.px(390) {
-        c.caption().words_right(Rect { x: p.x, y: p.y + p.h - c.px(29), w: p.w - c.px(16), h: c.px(20) }, t.muted, if n == 1 { "1 result" } else { "$n results" })
-    }
-}
-
-priv fn badge(c: Canvas, b: Rect, i: u64, app: App, chosen: bool) needs { Host } {
-    let fill = if chosen { c.t.accent } else { blend(c.t.surface, c.t.text, 28) }
-    let ink = if chosen { ink_on(fill) } else { c.t.text }
-    c.round(b, R_CONTROL, fill)
-    if app_icon(i, app) is .Some(icon) { c.icon(b, 17, ink, icon) }
-    else { c.caption().words_mid(b, ink, monogram(app.name)) }
+    c.footer(p, .Mark, "Vampire", [("Open", "Return"), ("Close", "Esc")])
 }
 
 priv fn act_icon(act: Act) -> Icon {
@@ -508,7 +289,7 @@ priv fn act_icon(act: Act) -> Icon {
 priv fn power_menu(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     let t = c.t
     let p = panel(d, area)
-    heading(c, d, p, "Power")
+    heading(c, p, "Power", "")
     let acts = d.acts()
     let first = d.first_row(p)
     for i in 0..std.num.min(d.visible_rows(p), acts.len() - std.num.min(first, acts.len())) {
@@ -516,175 +297,225 @@ priv fn power_menu(c: Canvas, d: Desktop, area: Rect) needs { Host } {
         let b = d.row_at(p, i)
         let why = if act == .Sleep { d.sleep.reason() } else { "" }
         row(c, d, b, d.pick(first + i), d.overlay == .Power && d.choice == first + i)
-        let ink = if why.is_empty() { t.text } else { t.muted }
-        c.icon(Rect { x: b.x + c.px(8), w: c.px(24), ..b }, 18, ink, act_icon(act))
-        c.words(Rect { x: b.x + c.px(42), w: b.w - c.px(52), ..b }, ink, act_label(act))
-        if !why.is_empty() { c.caption().words_right(Rect { x: b.x + c.px(110), w: b.w - c.px(122), ..b }, t.muted, why) }
+        c.disc(Rect { x: b.x + c.px(7), w: c.px(24), ..b }, 22, act_icon(act))
+        let small = c.caption()
+        let wide = small.width(why)
+        c.words(Rect { x: b.x + c.px(40), w: b.w - c.px(52) - wide, ..b }, if why.is_empty() { t.text } else { t.muted }, act_label(act))
+        small.words_right(Rect { w: b.w - c.px(8), ..b }, t.muted, why)
     }
-    if d.standalone { keys(c, p, [("↵", "Choose"), ("esc", "Close")]) }
-    else { c.caption().words(Rect { x: p.x + c.px(16), y: p.y + p.h - c.px(29), w: p.w - c.px(32), h: c.px(20) }, t.muted, "Simulated while Vampire runs in a window") }
+    c.footer(p, .Power, if d.standalone { "" } else { "Only simulated in a window" }, [("Choose", "Return")])
 }
 
 priv fn confirm(c: Canvas, d: Desktop, area: Rect, act: Act) needs { Host } {
     let t = c.t
     let p = panel(d, area)
-    c.floating(p, R_PANEL)
-    let title = Rect { x: p.x + c.px(20), y: p.y + c.px(18), w: p.w - c.px(40), h: c.px(24) }
-    c.title().words_mid(title, t.text, "${act_label(act)} now?")
-    c.words_mid(Rect { y: title.y + c.px(30), ..title }, t.muted, if act == .Logout { "Vampire closes, along with its apps." }
+    heading(c, p, "${act_label(act)} now?", "")
+    let why = if act == .Logout { "Vampire closes, along with its apps." }
         else if d.standalone { "Unsaved work in open apps will be lost." }
-        else { "Simulated. Your computer stays on." })
-    let cancel = d.ask_button(p, 0)
-    let go = d.ask_button(p, 1)
-    button(c, d, cancel, .Show { overlay: d.resting() }, blend(t.surface, t.text, 30), t.text, "Cancel")
-    button(c, d, go, .Confirm { act }, t.accent, ink_on(t.accent), act_label(act))
+        else { "Only simulated. Your computer stays on." }
+    c.words(Rect { x: p.x + c.px(SPINE), y: p.y + c.px(52), w: p.w - 2 * c.px(SPINE), h: c.px(24) }, t.muted, why)
+    button(c, d, d.ask_button(p, 0), .Show { overlay: d.resting() }, false, "Cancel", "Esc")
+    button(c, d, d.ask_button(p, 1), .Confirm { act }, true, act_label(act), "Return")
 }
 
-priv fn settings(c: Canvas, d: Desktop, area: Rect) needs { Host } {
+// Network, Bluetooth and notifications: a heading, rows and what the keys do.
+priv fn popup(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     let t = c.t
     let face = d.face()
     let p = panel(d, area)
     if d.prompt is .Some(ask) {
-        heading(c, d, p, ask.title)
-        c.words(Rect { x: p.x + c.px(16), y: p.y + c.px(46), w: p.w - c.px(32), h: c.px(24) }, t.muted, ask.detail)
-        if ask.entry { text_box(c, Rect { x: p.x + c.px(16), y: p.y + c.px(86), w: p.w - c.px(32), h: c.px(38) }, d.entry, ask.secret, true) }
-        keys(c, p, [("↵", if ask.entry { "Continue" } else { "Accept" }), ("esc", "Cancel")])
+        heading(c, p, ask.title, "")
+        c.words(Rect { x: p.x + c.px(SPINE), y: p.y + c.px(52), w: p.w - 2 * c.px(SPINE), h: c.px(24) }, t.muted, ask.detail)
+        if ask.entry {
+            let b = Rect { x: p.x + c.px(INSET), y: p.y + c.px(94), w: p.w - 2 * c.px(INSET), h: c.px(44) }
+            c.round(b, R_ROW, t.selection())
+            typed_in(c, b.x + c.px(14), b, b.w - c.px(28), d.entry, "Password", ask.secret, true)
+        }
+        c.footer(p, if ask.secret { .Lock } else { .Bluetooth }, "", [(if ask.entry { "Continue" } else { "Accept" }, "Return"), ("Cancel", "Esc")])
         return
     }
-    let (title, empty) = match face {
-        .Network => ("Network", "No networks found"),
-        .Bluetooth => ("Bluetooth", "No devices found"),
-        .Sound => ("Sound", "No audio devices"),
-        .Display => ("Display", ""),
-        .Battery => ("Battery", ""),
-        _ => ("Notifications", "No notifications"),
+    let (title, empty, icon) = match face {
+        .Network => ("Network", "No networks found", Icon.Network),
+        .Bluetooth => ("Bluetooth", "No devices found", Icon.Bluetooth),
+        _ => ("Notifications", "Nothing new", Icon.Bell),
     }
-    heading(c, d, p, title)
-    if face == .Sound { volume_slider(c, d, p) }
-    if face == .Display && d.gauges.brightness >= 0 { brightness_slider(c, d, p) }
-    if face == .Battery { charge(c, d, p) }
-    if d.rows.is_empty() { c.words(d.row_at(p, 0).pad(c.px(10)), t.muted, empty) }
+    heading(c, p, title, if face == .Network { d.gauges.network } else { "" })
+    if d.rows.is_empty() { c.words(d.row_at(p, 0).pad(c.px(7)), t.muted, empty) }
+    rows(c, d, p, icon)
+    match face {
+        .Network | .Bluetooth => c.footer(p, icon, "", [("Connect", "Return"), ("Forget", "Del")]),
+        _ => c.footer(p, icon, if d.gauges.quiet { "Do not disturb" } else { "" }, [("Choose", "Return")]),
+    }
+}
+
+priv fn rows(c: Canvas, d: Desktop, p: Rect, icon: Icon) needs { Host } {
+    let t = c.t
+    let face = d.face()
     let first = d.first_row(p)
-    let marks = face != .Battery && d.rows.find_index({ r => r.on }) is .Some(_)
+    let above = d.above()
     for i in 0..std.num.min(d.visible_rows(p), d.rows.len() - std.num.min(first, d.rows.len())) {
         let line = d.rows[first + i]
         let b = d.row_at(p, i)
-        if face != .Battery { row(c, d, b, d.pick(first + i), d.overlay == face && d.choice == first + i) }
-        let left = b.x + c.px(if marks { 32 } else { 10 })
-        if line.on { c.icon(Rect { x: b.x + c.px(8), w: c.px(18), ..b }, 14, t.accent, .Check) }
-        let right = b.x + b.w - c.px(10)
-        if line.level >= 0 && face != .Sound {
+        row(c, d, b, d.pick(above + first + i), d.overlay == face && d.choice == above + first + i)
+        c.disc(Rect { x: b.x + c.px(7), w: c.px(24), ..b }, 22, line.icon ?? icon)
+        let right = b.x + b.w - c.px(8)
+        if line.on {
+            c.icon(Rect { x: right - c.px(14), w: c.px(14), ..b }, 14, t.text, .Check)
+            right -= c.px(24)
+        }
+        if line.level >= 0 && face == .Network {
             for bar in 0..4i32 {
                 let tall = c.px(4) + bar * c.px(3)
-                c.round(Rect { x: right - c.px(21) + bar * c.px(6), y: b.y + b.h / 2 + c.px(6) - tall, w: c.px(4), h: tall }, 2,
-                    if line.level > bar * 25 { t.text } else { blend(t.surface, t.text, 50) })
+                c.pill(Rect { x: right - c.px(21) + bar * c.px(6), y: b.y + b.h / 2 + c.px(6) - tall, w: c.px(3), h: tall },
+                    if line.level > bar * 25 { 0xFF000000 | t.icon() } else { t.track() })
             }
             right -= c.px(32)
         }
-        let detail = if line.busy { "Working…" } else { line.detail.clone() }
         let small = c.caption()
+        let detail = if line.busy { "Working…" } else { line.detail.clone() }
+        let left = b.x + c.px(40)
         let wide = std.num.min(small.width(detail), (right - left) / 2)
         small.words_right(Rect { x: right - wide, w: wide, ..b }, t.muted, detail)
         c.words(Rect { x: left, w: right - wide - left - c.px(10), ..b }, if line.busy { t.muted } else { t.text }, line.title)
     }
-    match face {
-        .Network | .Bluetooth => keys(c, p, [("↵", "Connect"), ("del", "Forget"), ("esc", "Close")]),
-        .Sound => keys(c, p, [("← →", "Volume"), ("M", "Mute"), ("esc", "Close")]),
-        .Display => keys(c, p, [("← →", "Brightness"), ("↵", "Switch"), ("esc", "Close")]),
-        .Battery => {},
-        _ => keys(c, p, [("↵", "Choose"), ("esc", "Close")]),
-    }
 }
 
-priv fn volume_slider(c: Canvas, d: Desktop, p: Rect) needs { Host } {
+// Battery, brightness, volume and where sound goes.
+priv fn quick(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     let t = c.t
     let g = d.gauges
-    let bar = d.sound_slider(p)
-    let mute = d.sound_mute(p)
-    if d.hover == .Mute && d.overlay == .Sound { c.wash(mute, R_CONTROL, if d.pressed == .Mute { PRESS } else { HOVER }) }
-    c.icon(mute, 19, if g.muted { t.muted } else { t.text }, if g.muted || g.volume == 0 { .Mute } else { .Sound })
-    if g.volume >= 0 { c.slider(bar, g.volume, if g.muted { t.muted } else { t.accent }) } else { c.level(bar, 0, t.muted) }
-    c.words_right(Rect { x: p.x, w: p.w - c.px(16), y: mute.y, h: mute.h }, t.muted, if g.volume < 0 { "—" } else { g.sound })
+    let p = panel(d, area)
+    c.floating(p, R_FLOAT)
+    c.glow(p, R_FLOAT)
+    c.rim(p, R_FLOAT, true)
+    if g.charge >= 0 { charge(c, d, p) }
+    let dials = d.dials()
+    for i in 0..dials.len() {
+        let chosen = d.overlay == .Quick && d.choice == i
+        let at = d.dial_icon(p, i)
+        let line = Rect { x: p.x + c.px(45), w: p.w - c.px(45 + SPINE), ..at }
+        let (icon, name, value) = match dials[i] {
+            .Brightness => (Icon.Sun, "Brightness", g.brightness),
+            .Volume => (if g.muted || g.volume == 0 { Icon.Mute } else { Icon.Sound }, "Volume", g.volume),
+        }
+        let off = dials[i] == .Volume && g.muted
+        if dials[i] == .Volume && d.hover == .Mute { c.film(at, R_CONTROL, t.veil(if d.pressed == .Mute { 46 } else { 20 }, 14)) }
+        c.icon(at, 16, t.icon(), icon)
+        c.words(line, if chosen { t.title() } else { t.text }, name)
+        c.firm().words_right(line, if chosen { t.text } else { t.muted }, if off { "Muted" } else { "$value%" })
+        let track = d.dial_track(p, i)
+        c.slider(track, value, if off { t.faint() } else { t.fill() })
+        if chosen { c.ring(inset(Rect { x: track.x + track.w * value / 100 - c.px(8), y: track.y + track.h / 2 - c.px(8), w: c.px(16), h: c.px(16) }, -c.px(3)), c.px(11), std.num.max(1, c.px(3) / 2), 0xFF000000 | t.accent) }
+    }
+    if !d.rows.is_empty() {
+        let y = p.y + d.header() - d.px(34)
+        c.rule(p.x + c.px(SPINE), y, p.w - 2 * c.px(SPINE))
+        c.keycaps().words(Rect { x: p.x + c.px(SPINE), y: y + c.px(10), w: p.w - 2 * c.px(SPINE), h: c.px(22) }, t.muted, "Sound goes to")
+        rows(c, d, p, .Sound)
+    } else if g.volume < 0 {
+        c.words(Rect { x: p.x + c.px(SPINE), y: p.y + d.header() - c.px(10), w: p.w - 2 * c.px(SPINE), h: c.px(24) }, t.muted, "")
+    }
+    if d.footer_button(p) is .Some((b, action)) { if d.hover == action { c.film(b, R_CONTROL, t.veil(18, 12)) } }
+    c.footer(p, .Power, "Lock or shut down", [("Mute", "M")])
 }
 
-priv fn brightness_slider(c: Canvas, d: Desktop, p: Rect) needs { Host } {
-    let at = d.sound_mute(p)
-    c.icon(at, 19, c.t.text, .Sun)
-    c.slider(d.sound_slider(p), d.gauges.brightness, c.t.accent)
-    c.words_right(Rect { x: p.x, w: p.w - c.px(16), y: at.y, h: at.h }, c.t.muted, "${d.gauges.brightness}%")
+// What there is to say about the battery, and only what it reports itself.
+fn Gauges.power_words(g: Gauges) -> (str, str) {
+    let from = if g.charging { "Charging" } else if g.plugged { "On mains power" } else { "On battery" }
+    if g.minutes >= 0 { return ("${spell_minutes(g.minutes)} ${if g.charging { "until full" } else { "left" }}", from) }
+    if g.plugged && !g.charging { return (if g.charge >= 99 { "Fully charged" } else { "Not charging" }, from) }
+    (from, "")
 }
 
 priv fn charge(c: Canvas, d: Desktop, p: Rect) needs { Host } {
+    let t = c.t
     let g = d.gauges
-    if g.charge < 0 { return }
-    let line = Rect { x: p.x + c.px(16), y: p.y + c.px(47), w: p.w - c.px(32), h: c.px(30) }
-    let ink = if g.charging { 0x34C759 } else if g.charge <= 20 { c.t.accent } else { c.t.text }
-    c.level(Rect { y: line.y + (line.h - c.px(8)) / 2, w: line.w - c.px(52), h: c.px(8), ..line }, g.charge, ink)
-    c.firm().words_right(line, c.t.text, "${g.charge}%")
+    let big = Canvas { font: c.light ?? c.font, ..c }
+    let tight = c.px(1)
+    let x = p.x + c.px(18)
+    let wide = big.figures(x, p.y + c.px(50) - Host.tall(big.font) / 2, t.title(), "${g.charge}", tight)
+    c.search().label(x + wide + c.px(3), p.y + c.px(27), t.title(), "%")
+    let left = std.num.max(p.x + c.px(130), x + wide + c.px(30))
+    let room = p.x + p.w - c.px(SPINE) - left
+    let (head, under) = g.power_words()
+    c.title().words(Rect { x: left, y: p.y + c.px(20), w: room, h: c.px(22) }, t.title(), head)
+    c.words(Rect { x: left, y: p.y + c.px(40), w: room, h: c.px(20) }, blend(t.muted, t.text, 150), under)
+    if g.health >= 0 { c.firm().words(Rect { x: left, y: p.y + c.px(59), w: room, h: c.px(20) }, t.muted, "Full capacity ${g.health}%") }
+    c.rule(p.x + c.px(SPINE), p.y + c.px(98), p.w - 2 * c.px(SPINE))
 }
 
-priv fn text_box(c: Canvas, b: Rect, text: str, secret: bool, active: bool) needs { Host } {
-    let t = c.t
-    c.round(b, 9, blend(t.surface, t.text, 18))
-    if active { c.ring(b, c.px(9), std.num.max(1, c.px(3) / 2), 0xFF000000 | t.accent) }
+// Words being typed, or dots when they are secret.
+priv fn typed_in(c: Canvas, x: i32, b: Rect, w: i32, text: str, empty: str, secret: bool, typing: bool) needs { Host } {
     let shown = ""
     if secret { for _ in text.chars() { shown.push("•") } } else { shown = text.clone() }
-    let room = b.pad(c.px(14))
-    c.label_tail(room.x, b.y + (b.h - Host.tall(c.font)) / 2, room.w, t.text, shown)
-    if active { c.round(Rect { x: room.x + std.num.min(room.w, c.width(shown)) + 1, y: b.y + (b.h - c.px(18)) / 2, w: std.num.max(1, c.px(2)), h: c.px(18) }, 1, t.accent) }
+    let words = c.search()
+    let wide = std.num.min(w, words.width(shown))
+    if shown.is_empty() { words.words(Rect { x, w, ..b }, c.t.muted, empty) }
+    else { words.label_tail(x, b.y + (b.h - Host.tall(words.font)) / 2, w, c.t.text, shown) }
+    if typing { c.caret(x + wide + if shown.is_empty() { -c.px(3) } else { 1 }, b, 22) }
 }
+
+fn Desktop.lock_power(d: Desktop, w: i32, h: i32) -> Rect { Rect { x: w - d.px(120), y: h - d.px(46), w: d.px(108), h: d.px(32) } }
 
 priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } {
     let t = c.t
     if d.overlay == .Asleep {
         c.fill(0, 0, w, h, 0x000000)
-        c.label_mid(w / 2, h / 2, 0x4A4350, "Asleep (simulated). Press any key.")
+        c.label_mid(w / 2, h / 2, 0x55555A, "Asleep, but only simulated. Press any key.")
         return
     }
     c.fill(0, 0, w, h, t.background)
     c.backdrop(w, h)
     let time = time_text(d.minutes, d.cfg.clock_24h)
     let clock = Canvas { font: c.big ?? c.font, ..c }
+    let tight = c.px(7) / 2
+    let wide = clock.figures_width(time, tight)
     let simulated = d.overlay == .Locked && !d.standalone
-    let compact = h < c.px(520)
-    let own = d.cfg.wallpaper == "night"
-    // On Vampire's own wallpaper the time sits in the moon.
-    let middle = if own { h * 47 / 100 } else { h / 4 }
-    if (compact && !simulated) || clock.width(time) > w {
-        c.firm().words_mid(Rect { x: 0, y: c.px(6), w, h: c.px(28) }, t.text, time)
+    let middle = h / 3
+    let box_h = c.px(HEADER)
+    let box_y = if h >= c.px(560) { h * 62 / 100 } else { h - c.px(150) }
+    if wide <= w - c.px(40) && middle + c.px(120) < box_y {
+        clock.figures((w - wide) / 2, middle - Host.tall(clock.font) / 2, t.title(), time, tight)
+        c.search().words_mid(Rect { x: 0, y: middle + c.px(78), w, h: c.px(28) }, blend(t.muted, t.text, 110), long_date(d.today))
     } else {
-        clock.words_mid(Rect { x: 0, y: middle - c.px(56), w, h: c.px(100) }, t.text, time)
+        c.title().words_mid(Rect { x: 0, y: c.px(16), w, h: c.px(28) }, t.title(), "$time   ${long_date(d.today)}")
     }
+    let foot = Rect { x: 0, y: h - c.px(46), w, h: c.px(32) }
+    c.icon(Rect { x: c.px(17), w: c.px(18), ..foot }, 17, t.icon(), .Mark)
     if simulated {
-        c.words_mid(Rect { x: 0, y: middle + c.px(44), w, h: c.px(24) }, t.muted, "Press Return to unlock")
-        if w >= c.px(490) && h >= c.px(210) {
-            c.caption().words_mid(Rect { x: 0, y: h - c.px(44), w, h: c.px(24) }, t.muted, "Vampire is running in a window, so this lock asks for no password.")
-        }
+        c.firm().words(Rect { x: c.px(44), w: w - c.px(60), ..foot }, t.muted, "Vampire runs in a window here, so this lock asks for no password")
+        let p = Rect { x: (w - c.px(230)) / 2, y: box_y, w: c.px(230), h: box_h }
+        c.floating(p, R_CARD)
+        let _ = c.act(p.x + p.w - c.px(SPINE), p, "Press to unlock", "Return", true)
         return
+    }
+    c.firm().words(Rect { x: c.px(44), w: c.px(200), ..foot }, t.muted, "Vampire")
+    let right = w - c.px(SPINE)
+    if d.gauges.charge >= 0 {
+        c.battery(right - c.px(25), foot, d.gauges.charge, d.gauges.charging, t.icon())
+        let words = c.firm()
+        let text = "${d.gauges.charge}%"
+        words.words_right(Rect { w: right - c.px(31), ..foot }, t.muted, text)
+        right -= c.px(55) + words.width(text)
     }
     if !here || !d.overlay.secure() { return }
     let l = d.login
-    let wide = std.num.min(c.px(280), w - c.px(40))
-    let box = Rect { x: (w - wide) / 2, y: if compact { std.num.max(c.px(84), h / 2 - c.px(20)) } else { std.num.min(h * 80 / 100, h - c.px(170)) }, w: wide, h: c.px(40) }
-    let name = Rect { y: box.y - c.px(48), ..box }
-    if l.naming { text_box(c, name, l.user, false, !l.busy()) }
-    else { c.title().words_mid(name, t.text, l.user) }
-    text_box(c, box, l.secret, true, !l.naming && !l.busy())
-    let line = if !l.status.is_empty() { l.status.clone() } else if Host.caps() { "Caps Lock is on" }
-        else if d.greeter { "Password" } else { "Enter your password to unlock" }
-    c.words_mid(Rect { x: 0, y: box.y + c.px(48), w, h: c.px(24) }, if l.status.is_empty() { t.muted } else { t.accent }, line)
-    if !d.greeter { return }
-    if l.session < l.sessions.len() { c.words_mid(Rect { x: 0, y: box.y + c.px(80), w, h: c.px(24) }, t.text, "F2   ${l.sessions[l.session].name}") }
-    if box.y + c.px(142) <= h {
-        c.caption().words_mid(Rect { x: 0, y: box.y + c.px(110), w, h: c.px(24) }, t.muted, if w < c.px(390) { "Tab  Name     F3  Power" } else { "Arrows  Person      Tab  Type a name      F3  Power" })
+    if d.greeter {
+        right = c.act(right, foot, "Power", "F3", false)
+        if l.session < l.sessions.len() && w >= c.px(560) { right = c.act(right, foot, l.sessions[l.session].name, "F2", false) }
+        if w >= c.px(720) { let _ = c.act(right, foot, "Another name", "Tab", false) }
     }
-    c.icon(d.power_button(w), 17, t.text, .Power)
-}
-
-priv fn time_text(minutes: i32, full_day: bool) -> str {
-    let hour = minutes / 60
-    let minute = minutes % 60
-    let m = if minute < 10 { "0$minute" } else { "$minute" }
-    if !full_day { return "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$m ${if hour < 12 { "AM" } else { "PM" }}" }
-    if hour < 10 { "0$hour:$m" } else { "$hour:$m" }
+    let field = std.num.min(c.px(360), w - c.px(40))
+    let box = Rect { x: (w - field) / 2, y: box_y, w: field, h: box_h }
+    c.floating(box, R_CARD)
+    let face = Rect { x: box.x + c.px(14), y: box.y + (box.h - c.px(28)) / 2, w: c.px(28), h: c.px(28) }
+    let light = t.light()
+    Host.slope(c.r, face.x, face.y, face.w, face.h, face.h / 2, if light { 0xFFE2E2E6 } else { 0xFF4A4A4D }, if light { 0xFFD2D2D7 } else { 0xFF353537 })
+    c.firm().words_mid(face, if light { 0x3C3C41 } else { 0xEDEDEF }, if l.user.is_empty() { "?" } else { monogram(l.user) })
+    let edge = c.keys(box.x + box.w - c.px(18), box, "Return")
+    let x = box.x + c.px(54)
+    if l.naming { typed_in(c, x, box, edge - x - c.px(12), l.user, "User name", false, !l.busy()) }
+    else { typed_in(c, x, box, edge - x - c.px(12), l.secret, if l.user.is_empty() { "Password" } else { "Password for ${l.user}…" }, true, !l.busy()) }
+    let line = if !l.status.is_empty() { l.status.clone() } else if Host.caps() { "Caps Lock is on" } else { "" }
+    c.words_mid(Rect { x: 0, y: box.y + box.h + c.px(12), w, h: c.px(24) }, if l.status.is_empty() || l.busy() { t.muted } else { t.text }, line)
 }

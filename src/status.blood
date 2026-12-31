@@ -312,19 +312,6 @@ fn spell_minutes(minutes: i32) -> str {
     if h == 0 { "$m min" } else if m == 0 { "$h h" } else { "$h h $m min" }
 }
 
-// Only what the battery itself reports. A line it cannot fill is left out.
-fn Battery.rows(b: Battery) -> Vec<Row> {
-    if !b.present { return [Row { title: "No battery", detail: "Running on mains power" }] }
-    let out: Vec<Row> = [Row { title: "Power source", detail: if b.state == .Discharging { "Battery" } else { "Power adapter" } }]
-    if b.minutes >= 0 && b.state != .Idle {
-        out.push(Row { title: if b.state == .Charging { "Time until full" } else { "Time remaining" }, detail: spell_minutes(b.minutes) })
-    }
-    if b.state == .Idle { out.push(Row { title: "Status", detail: if b.percent >= 99 { "Fully charged" } else { "Not charging" } }) }
-    if b.health >= 0 { out.push(Row { title: "Maximum capacity", detail: "${b.health}%" }) }
-    if b.count > 1 { out.push(Row { title: "Batteries", detail: "${b.count}, shown together" }) }
-    out
-}
-
 fn parse_session_path(reply: str) -> str {
     let path = bus_string(reply, 0) ?? ""
     if path.starts_with("/org/freedesktop/login1/session/") { path } else { "" }
@@ -673,10 +660,6 @@ fn Status.sound_summary(s: Status) -> str {
     if s.sinks[i].muted { "Muted" } else { "${s.sinks[i].volume}%" }
 }
 
-fn Status.battery_summary(s: Status) -> str {
-    format_battery(s.battery)
-}
-
 fn Status.take_message(mut s: Status) -> str {
     std.mem.take(mut s.message)
 }
@@ -690,17 +673,17 @@ fn Status.rows(s: Status) -> Vec<Row> {
     for d in s.sinks {
         out.push(Row {
             title: d.label.clone(),
-            detail: if d.muted { "Muted" } else { "${d.volume}%" },
+            detail: if d.name.starts_with("bluez") { "Bluetooth" } else { "" },
             on: d.name == s.default_sink,
-            level: d.volume,
+            icon: .Some(if d.name.starts_with("bluez") { .Bluetooth } else { .Sound }),
         })
     }
     for d in s.inputs() {
         out.push(Row {
             title: d.label.clone(),
-            detail: if d.muted { "Mic · Muted" } else { "Mic" },
+            detail: if d.muted { "Microphone, muted" } else { "Microphone" },
             on: d.name == s.default_source,
-            level: d.volume,
+            icon: .Some(.Mic),
         })
     }
     out
@@ -722,19 +705,20 @@ fn slider_percent(bar: Rect, x: i32) -> i32 {
     (rel * 100 + bar.w / 2) / bar.w
 }
 
-fn paint_osd(c: Canvas, osd: Osd, w: i32) needs { Host } {
+// A level that shows for a moment, low on the screen where it covers little.
+fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
     let t = c.t
-    let wide = std.num.min(c.px(268), w - c.px(40))
+    let wide = std.num.min(c.px(280), w - c.px(40))
     if wide < c.px(140) { return }
-    let p = Rect { x: (w - wide) / 2, y: c.px(BAR_HEIGHT + 10), w: wide, h: c.px(44) }
-    c.floating(p, 22)
+    let p = Rect { x: (w - wide) / 2, y: h - c.px(96), w: wide, h: c.px(48) }
+    c.card(p, R_CARD)
     let icon = match osd.kind {
         .Brightness => Icon.Sun,
         .Mic => Icon.Mic,
         _ => if osd.muted || osd.percent == 0 { Icon.Mute } else { Icon.Sound },
     }
-    c.icon(Rect { x: p.x + c.px(12), w: c.px(24), ..p }, 18, if osd.muted { t.muted } else { t.text }, icon)
-    let bar = Rect { x: p.x + c.px(46), y: p.y + (p.h - c.px(6)) / 2, w: p.w - c.px(46) - c.px(54), h: c.px(6) }
-    c.level(bar, osd.percent, if osd.muted { t.muted } else { t.text })
-    c.caption().words_right(Rect { x: p.x, w: p.w - c.px(18), ..p }, t.muted, if osd.muted { "Off" } else { "${osd.percent}%" })
+    c.icon(Rect { x: p.x + c.px(14), w: c.px(20), ..p }, 16, if osd.muted { t.muted } else { t.text }, icon)
+    let thick = std.num.max(2, c.px(9) / 2)
+    c.level(Rect { x: p.x + c.px(46), y: p.y + (p.h - thick) / 2, w: p.w - c.px(104), h: thick }, osd.percent, if osd.muted { t.faint() } else { t.fill() })
+    c.firm().words_right(Rect { w: p.w - c.px(18), ..p }, t.muted, if osd.muted { "Off" } else { "${osd.percent}%" })
 }

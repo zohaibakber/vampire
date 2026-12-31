@@ -2,6 +2,8 @@ namespace vampire
 
 priv const WALLPAPER_MOST: i32 = 8192
 
+const FOLDS: str = "folds"
+
 struct Look {
     normal: i32 = 14
     canvas: Canvas
@@ -9,83 +11,96 @@ struct Look {
     family: str = ""
     size: i32 = 0
     wallpaper: str = ""
-    ground: u32 = 0
-    glow: u32 = 0
+    light: bool = false
     sheets: Vec<(i32, i32, Texture)> = []
 }
 
-// The type scale: 13 for text, 11.5 for captions, 15 for titles, 18 for what you type into the launcher.
+// The type scale. Text is 13.5, what sits beside it 12.5 and 12, titles 14.5 and what you type 18.5.
+const TEXT: f32 = 13.5
+priv const LABEL: f32 = 12.5
+priv const SMALL: f32 = 12.0
+priv const KEY: f32 = 11.0
+priv const TITLE: f32 = 14.5
+priv const TYPED: f32 = 18.5
+priv const FIGURES: f32 = 52.0
+priv const CLOCK: f32 = 124.0
+
 fn points(size: i32, at: f32) -> f32 { size.to_f32() * at / 14.0 }
 
 fn Canvas.close_styles(mut c: Canvas) needs { Host } {
-    if c.heading is .Some(f) { Host.close_font(f) }
-    if c.small is .Some(f) { Host.close_font(f) }
-    if c.strong is .Some(f) { Host.close_font(f) }
-    if c.lead is .Some(f) { Host.close_font(f) }
+    for f in [c.heading, c.small, c.strong, c.lead, c.caps, c.big, c.light] { if f is .Some(font) { Host.close_font(font) } }
     c.heading = .None
+    c.small = .None
     c.strong = .None
     c.lead = .None
-    c.small = .None
+    c.caps = .None
+    c.big = .None
+    c.light = .None
 }
 
 fn Canvas.styles(mut c: Canvas, family: str) needs { Host } {
     c.close_styles()
-    c.heading = Host.heading("$family\0", points(c.size, 15.0))
-    c.strong = Host.medium("$family\0", points(c.size, 13.0))
-    c.lead = Host.font("$family\0", points(c.size, 18.0), true)
-    c.small = Host.font("$family\0", points(c.size, 11.5), true)
+    c.heading = Host.heading("$family\0", points(c.size, TITLE))
+    c.strong = Host.medium("$family\0", points(c.size, LABEL))
+    c.lead = Host.font("$family\0", points(c.size, TYPED), true)
+    c.small = Host.font("$family\0", points(c.size, SMALL), true)
+    c.caps = Host.keycaps("$family\0", points(c.size, KEY))
+}
+
+// Large figures are only opened where they are shown, by the desktop.
+fn Canvas.large(mut c: Canvas, family: str) needs { Host } {
+    c.big = Host.display("$family\0", points(c.size, CLOCK))
+    c.light = Host.figures("$family\0", points(c.size, FIGURES))
 }
 
 fn Canvas.title(c: Canvas) -> Canvas { Canvas { font: c.heading ?? c.font, ..c } }
 fn Canvas.search(c: Canvas) -> Canvas { Canvas { font: c.lead ?? c.font, ..c } }
 fn Canvas.firm(c: Canvas) -> Canvas { Canvas { font: c.strong ?? c.font, ..c } }
 fn Canvas.caption(c: Canvas) -> Canvas { Canvas { font: c.small ?? c.font, ..c } }
+fn Canvas.keycaps(c: Canvas) -> Canvas { Canvas { font: c.caps ?? c.font, ..c } }
 
 fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
-        let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, 13.0), true) else { return false }
+        let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, TEXT), true) else { return false }
         Host.close_font(s.canvas.font)
         s.canvas.font = font
         s.canvas.size = cfg.font_size
+        let desktop = s.canvas.big is .Some(_)
         s.canvas.styles(cfg.font)
-        if s.canvas.big is .Some(old) {
-            Host.close_font(old)
-            s.canvas.big = Host.display("${cfg.font}\0", pixels(cfg.font_size, BIG).to_f32())
-        }
+        if desktop { s.canvas.large(cfg.font) }
         s.family = cfg.font.clone()
         s.size = cfg.font_size
     }
-    if cfg.wallpaper == "night" && s.wallpaper == "night" && (cfg.theme.background != s.ground || cfg.theme.accent != s.glow) {
+    if s.wallpaper == FOLDS && cfg.theme.light() != s.light {
         s.trim([])
         s.canvas.wallpaper = .None
     }
-    s.ground = cfg.theme.background
-    s.glow = cfg.theme.accent
+    s.light = cfg.theme.light()
     if cfg.wallpaper == s.wallpaper { return true }
     let next: Option<Texture> = .None
-    if cfg.wallpaper != "none" && cfg.wallpaper != "night" {
+    if cfg.wallpaper != "none" && cfg.wallpaper != FOLDS {
         let .Some(picture) = open_picture(cfg.wallpaper, WALLPAPER_MOST, WALLPAPER_MOST) else { return false }
         defer Host.free_picture(picture)
         next = Host.texture(s.canvas.r, picture)
         if next is .None { return false }
     }
     s.trim([])
-    if s.wallpaper != "night" && s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
+    if s.wallpaper != FOLDS && s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
     s.canvas.wallpaper = next
     s.wallpaper = cfg.wallpaper.clone()
     true
 }
 
 fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
-    if s.wallpaper != "night" { return }
+    if s.wallpaper != FOLDS { return }
     for sheet in s.sheets {
         if sheet.0 == w && sheet.1 == h {
             s.canvas.wallpaper = .Some(sheet.2)
             return
         }
     }
-    s.canvas.wallpaper = s.canvas.night_sheet(w, h)
+    s.canvas.wallpaper = Host.folds(s.canvas.r, w, h, s.light)
     if s.canvas.wallpaper is .Some(t) { s.sheets.push((w, h, t)) }
 }
 

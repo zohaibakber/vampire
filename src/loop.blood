@@ -297,6 +297,7 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     let minutes = Host.minutes()
     if minutes != l.d.minutes {
         l.d.minutes = minutes
+        l.d.today = Host.today()
         l.d.redraw()
     }
     for i in 0..l.d.screens.len() {
@@ -338,10 +339,13 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     let focused = l.d.desks[l.d.screens[at].desk].focused() ?? 0
     l.d.screens[at].fullscreen = l.serve && free && !l.d.overlay.secure() && Wayland.fullscreen(focused)
     let moving = l.d.arrange(at, Host.ticks())
-    if l.d.cfg.bar { l.d.measure_bar(l.look.canvas, at) }
+    if l.d.cfg.bar {
+        l.d.measure_bar(l.look.canvas, at)
+        l.d.name_window(l.look.canvas, at, l.serve)
+    }
     l.services.notices.size = l.d.cfg.font_size
     paint(l.look.canvas, l.d, at, l.serve)
-    if here && l.d.overlay == .None { l.services.notices.paint(l.look.canvas, l.d.work()) }
+    if here && l.d.overlay == .None { l.services.notices.paint(l.look.canvas, l.d.work(), l.d) }
     if here && l.d.shoot is .Some(shot) { l.d.take_shot(r, shot) }
     if l.serve { Wayland.presented(slot) }
     if !Outputs.end(slot) { return false }

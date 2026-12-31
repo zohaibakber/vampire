@@ -155,7 +155,7 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
         }
         start.path = typed_path(plain, cwd, home)
     }
-    let .Some(u) = Ui.open("files", "Files", 900, 600) else {
+    let .Some(u) = Ui.open("vampire-files", "Files", 900, 600) else {
         std.sys.Stdio.eprintln("Files could not open a window: ${Host.error().to_str() ?? "unknown error"}")
         return 1
     }

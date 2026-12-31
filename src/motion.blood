@@ -18,7 +18,7 @@ struct Fade {
 struct Moment { overlay: Overlay, choice: u64, fade: Fade }
 
 fn fades(o: Overlay) -> bool {
-    o == .Apps || o == .Power || o == .Network || o == .Bluetooth || o == .Sound || o == .Display || o == .Battery || o == .Notices || o is .Ask { .. }
+    popover(o) || o == .Apps || o == .Power || o is .Ask { .. }
 }
 
 fn Fade.span(f: Fade) -> u64 { if f.closing == .None { OPEN_MS } else { CLOSE_MS } }
@@ -58,7 +58,6 @@ fn Desktop.step_fade(mut d: Desktop, now: u64) {
 }
 
 const MOVE_MS: u64 = 180
-const HALO_MS: u64 = 120
 
 // Where something is shown while it moves to where it belongs.
 @derive(Copy)
@@ -103,15 +102,7 @@ fn Desktop.arrange(mut d: Desktop, at: u64, now: u64) -> bool {
     }
     d.screens[at].places = kept
     d.now = now
-    if at != d.on { return moving }
-    let focus = d.focused()
-    if d.halo.id != focus {
-        let here = d.shown_at(at, d.halo.id)
-        let next = Place { id: focus }
-        if here is .Some(r) && !still { next = Place { id: focus, from: r, since: now } }
-        d.halo = next
-    }
-    moving || now.saturating_sub(d.halo.since) < HALO_MS
+    moving
 }
 
 fn Desktop.shown_at(d: Desktop, at: u64, id: u64) -> Option<Rect> {

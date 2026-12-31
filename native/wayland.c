@@ -74,7 +74,8 @@ typedef struct {
     uint64_t version, since;
     SDL_Rect changed;
     uint64_t id;
-    char *title;
+    char *title, *app;
+    SDL_Point least, most;
     uint64_t xserial;
     uint32_t xid;
     bool xrole, menu, full;
@@ -274,6 +275,14 @@ bool vp_fullscreen(uint64_t id) {
     return s && s->full;
 }
 
+// True when the text changed.
+static bool rename_to(char **name, const char *to) {
+    if (!strcmp(*name ? *name : "", to ? to : "")) return false;
+    free(*name);
+    *name = to && *to ? strdup(to) : NULL;
+    return true;
+}
+
 void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
                  int x, int y, bool menu, bool full, bool icon) {
     Surface *s = by_id(id);
@@ -287,12 +296,7 @@ void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
     s->parent = menu ? parent : 0;
     s->offset_x = x;
     s->offset_y = y;
-    const char *next_title = title && *title ? title : NULL;
-    if (strcmp(s->title ? s->title : "", next_title ? next_title : "")) {
-        free(s->title);
-        s->title = next_title ? strdup(next_title) : NULL;
-        damage(s);
-    }
+    if (rename_to(&s->title, title)) damage(s);
     if (!xid) unmap(s);
     else s->visible = !menu && s->texture;
 }
@@ -355,8 +359,9 @@ static void destroyed(Resource *r) {
     if (r == s->top) {
         s->top = NULL;
         s->full = false;
-        free(s->title);
-        s->title = NULL;
+        s->least = s->most = (SDL_Point){0};
+        rename_to(&s->title, NULL);
+        rename_to(&s->app, NULL);
     }
     unmap(s);
 }
@@ -947,13 +952,10 @@ static int request(const void *type, void *target, uint32_t op,
     } else if (type == &xdg_popup_interface && op == 1) {
         if (s->texture) wl_resource_post_error(r, XDG_POPUP_ERROR_INVALID_GRAB, "already mapped");
         else s->grab = true;
-    } else if (type == &xdg_toplevel_interface && op == 2) {
-        const char *next_title = a[0].s && *a[0].s ? a[0].s : NULL;
-        if (strcmp(s->title ? s->title : "", next_title ? next_title : "")) {
-            free(s->title);
-            s->title = next_title ? strdup(next_title) : NULL;
-            damage(s);
-        }
+    } else if (type == &xdg_toplevel_interface && (op == 2 || op == 3)) {
+        if (rename_to(op == 2 ? &s->title : &s->app, a[0].s)) damage(s);
+    } else if (type == &xdg_toplevel_interface && (op == 7 || op == 8)) {
+        *(op == 7 ? &s->most : &s->least) = (SDL_Point){SDL_clamp(a[0].i, 0, LIMIT), SDL_clamp(a[1].i, 0, LIMIT)};
     } else if (type == &xdg_toplevel_interface && op >= 9 && op <= 12) {
         if (op >= 11) s->full = op == 11;
         s->answer = true;
@@ -1234,6 +1236,7 @@ void vp_stop(void) {
     wl_list_for_each_safe(s, next, &surfaces, link) {
         wl_list_remove(&s->link);
         free(s->title);
+        free(s->app);
         free(s);
     }
 }
@@ -1290,6 +1293,7 @@ uint64_t vp_change(bool *opened) {
             !s->ime_popup) {
             wl_list_remove(&s->link);
             free(s->title);
+            free(s->app);
             free(s);
         }
     }
@@ -1347,6 +1351,20 @@ const char *vp_title(uint64_t id) {
     if (!display || !surfaces.next) return "";
     Surface *s = by_id(id);
     return s && s->title ? s->title : "";
+}
+
+const char *vp_app(uint64_t id) {
+    Surface *s = display && surfaces.next ? by_id(id) : NULL;
+    return s && s->app ? s->app : "";
+}
+
+// Windows that name one size and no other, such as a launcher, are not stretched into a tile.
+bool vp_fixed(uint64_t id, int *w, int *h) {
+    Surface *s = by_id(id);
+    if (!s || !s->top || s->least.x <= 0 || s->least.y <= 0 || s->least.x != s->most.x || s->least.y != s->most.y) return false;
+    *w = pixels(s, s->least.x);
+    *h = pixels(s, s->least.y);
+    return true;
 }
 
 // Where the next window is shown while its tile moves. The client is only ever told where the tile ends up.

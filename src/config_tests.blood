@@ -157,7 +157,7 @@ test "appearance actions parse and map to Moon icon" {
     assert parse_action("appearance sepia") == .None
     assert parse_action("dark") == .None
     assert parse_action("light") == .None
-    assert command_icon("appearance") == .Moon
-    assert command_icon("appearance dark") == .Moon
-    assert command_icon("appearance light") == .Moon
+    assert command_badge("appearance") == .Disc { icon: .Moon }
+    assert command_badge("appearance dark") == .Disc { icon: .Moon }
+    assert command_badge("appearance light") == .Disc { icon: .Moon }
 }

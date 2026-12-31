@@ -17,9 +17,8 @@ test "automatic scaling keeps a usable workspace on small high-density screens" 
     assert size == 14 && Config { font_size: size }.scale() == 120
     let d = Desktop { screens: [Screen { w: 1366, h: 768 }] }
     d.configure(Config { font_size: size })
-    let inside = d.cfg.gap + 1
-    let top = d.px(BAR_HEIGHT) + inside
-    let edge = d.px(4) + inside
+    let edge = d.cfg.gap
+    let top = d.px(BAR_HEIGHT + 2)
     assert d.content(d.work()) == Rect { x: edge, y: top, w: 1366 - 2 * edge, h: 768 - top - edge }
     assert physical_size(768, 1366, 140, 260) == 14
     assert physical_size(1920, 1080, 260, 146) == 19
@@ -29,10 +28,10 @@ test "automatic scaling keeps a usable workspace on small high-density screens" 
 test "scaled controls fit their panels and their centres select the drawn action" {
     let screens: [(i32, i32, i32); 6] = [(640, 480, 32), (1920, 1080, 14), (1920, 1080, 20), (1920, 1080, 32), (3840, 2160, 28), (800, 600, 10)]
     for (w, h, size) in screens {
-        let d = Desktop { screens: [Screen { w, h }], gauges: Gauges { network: "Wi-Fi", sound: "50%", battery: "80%", bluetooth: "BT" } }
+        let d = Desktop { screens: [Screen { w, h }], gauges: Gauges { network: "Wi-Fi", sound: "50%", volume: 50, brightness: 40, battery: "80%", charge: 80, bluetooth: "BT" } }
         d.configure(Config { font_size: size })
         let area = d.area(Screen { w, h })
-        d.bar.widths = [d.px(52), d.px(64), d.px(36), d.px(20), d.px(44)]
+        d.bar.widths = [d.px(40), d.px(70), d.px(30)]
         d.screens[0].items = d.bar_items(w)
         let edge = d.bar_end(w)
         for item in d.screens[0].items {
@@ -44,18 +43,18 @@ test "scaled controls fit their panels and their centres select the drawn action
             edge = b.x
         }
         d.apps = command_apps()
-        for overlay in [Overlay.Apps, Overlay.Power, Overlay.Sound, Overlay.Network, Overlay.Bluetooth, Overlay.Notices] {
+        for overlay in [Overlay.Apps, Overlay.Power, Overlay.Quick, Overlay.Network, Overlay.Bluetooth, Overlay.Notices] {
             d.show(overlay)
             let p = panel(d, area)
             assert p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h
             let rows = d.visible_rows(p)
-            assert rows >= 1 && rows <= 8
+            assert (rows >= 1 || overlay == .Quick) && rows <= 8
             if d.lines() > 0 { d.choice = d.lines() - 1 }
             for i in 0..rows {
                 let b = d.row_at(p, i)
                 assert p.contains(b.x, b.y) && p.contains(b.x + b.w - 1, b.y + b.h - 1)
                 assert b.y + b.h <= p.y + p.h - d.footing()
-                assert overlay_click(d, area, b.x + b.w / 2, b.y + b.h / 2, 272) == d.pick(d.first_row(p) + i)
+                assert overlay_click(d, area, b.x + b.w / 2, b.y + b.h / 2, 272) == d.pick(d.above() + d.first_row(p) + i)
             }
         }
         d.show(.Ask { act: .Logout })
@@ -64,7 +63,7 @@ test "scaled controls fit their panels and their centres select the drawn action
         d.show(.None)
         d.open(CALC)
         let body = d.content(area)
-        assert body == inset(area, d.cfg.gap + 1)
+        assert body == inset(area, d.half_gap())
         assert click(d, area, body.x + body.w - 1, body.y) == .Focus { index: 0 }
         let seven = d.calc.button_rect(body, 4)
         d.calc.click(body, seven.x + seven.w / 2, seven.y + seven.h / 2)

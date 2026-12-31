@@ -283,6 +283,14 @@ int vp_minutes(void) {
     return tm.tm_hour * 60 + tm.tm_min;
 }
 
+// The day of the week, the month and the day of the month, as one number.
+int vp_today(void) {
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    return tm.tm_wday * 10000 + tm.tm_mon * 100 + tm.tm_mday;
+}
+
 #define APP_LIMIT 512
 static pid_t apps[APP_LIMIT];
 static int app_count;

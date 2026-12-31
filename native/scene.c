@@ -127,13 +127,13 @@ static Word *word(TTF_TextEngine *engine, TTF_Font *font, const char *text, size
 }
 
 typedef struct {
-    enum { FILL, TEXT, IMAGE, ROUND, SYMBOL, SHADOW } kind;
+    enum { FILL, TEXT, IMAGE, ROUND, SYMBOL, SHADOW, SLOPE } kind;
     SDL_Rect shape;
     int radius, spread;
     uint64_t key, version;
     SDL_Rect box;
     SDL_Rect solid;
-    uint32_t color;
+    uint32_t color, low;
     Word *word;
     int x, y;
     Image image;
@@ -370,10 +370,9 @@ static void draw_piece(SDL_Renderer *r, const Image *image, const Corner *shape,
     SDL_RenderGeometry(r, image->texture, vertices, n, order, count);
 }
 
-static void draw_rounded(SDL_Renderer *r, const Image *image, SDL_Rect tile, int radius) {
+static void outline(SDL_Rect tile, int radius, Corner inside[EDGE], Corner outside[EDGE]) {
     static float turn[ARC + 1];
     if (!turn[ARC]) for (int i = 0; i <= ARC; i++) turn[i] = sinf(i * SDL_PI_F / 2 / ARC);
-    Corner inside[EDGE], outside[EDGE];
     for (int q = 0; q < 4; q++)
         for (int i = 0; i <= ARC; i++) {
             float s = turn[i], c = turn[ARC - i];
@@ -383,6 +382,11 @@ static void draw_rounded(SDL_Renderer *r, const Image *image, SDL_Rect tile, int
             inside[q * (ARC + 1) + i] = (Corner){cx + dx * (radius - 0.5f), cy + dy * (radius - 0.5f), 1};
             outside[q * (ARC + 1) + i] = (Corner){cx + dx * (radius + 0.5f), cy + dy * (radius + 0.5f), 0};
         }
+}
+
+static void draw_rounded(SDL_Renderer *r, const Image *image, SDL_Rect tile, int radius) {
+    Corner inside[EDGE], outside[EDGE];
+    outline(tile, radius, inside, outside);
     draw_piece(r, image, inside, EDGE);
     SDL_BlendMode mode = SDL_BLENDMODE_NONE;
     SDL_GetTextureBlendMode(image->texture, &mode);
@@ -392,6 +396,40 @@ static void draw_rounded(SDL_Renderer *r, const Image *image, SDL_Rect tile, int
         draw_piece(r, image, (Corner[]){inside[i], inside[n], outside[n], outside[i]}, 4);
     }
     if (mode == SDL_BLENDMODE_NONE) SDL_SetTextureBlendMode(image->texture, mode);
+}
+
+static SDL_FColor shade(const Op *op, Corner at) {
+    float low = SDL_clamp((at.y - op->shape.y) / op->shape.h, 0.f, 1.f), out[4];
+    for (int i = 0; i < 4; i++) {
+        float a = op->color >> (24 - 8 * i) & 255, b = op->low >> (24 - 8 * i) & 255;
+        out[i] = (a + (b - a) * low) / 255.f;
+    }
+    return (SDL_FColor){out[1], out[2], out[3], out[0] * at.a};
+}
+
+// A rounded box that runs from one colour at its top to another at its foot.
+static void draw_slope(SDL_Renderer *r, const Op *op) {
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_Rect b = op->shape;
+    SDL_Vertex v[2 * EDGE] = {0};
+    if (!op->radius) {
+        Corner box[4] = {{b.x, b.y, 1}, {b.x + b.w, b.y, 1}, {b.x + b.w, b.y + b.h, 1}, {b.x, b.y + b.h, 1}};
+        for (int i = 0; i < 4; i++) v[i] = (SDL_Vertex){{box[i].x, box[i].y}, shade(op, box[i]), {0}};
+        SDL_RenderGeometry(r, NULL, v, 4, (int[]){0, 1, 2, 0, 2, 3}, 6);
+        return;
+    }
+    Corner inside[EDGE], outside[EDGE];
+    outline(b, op->radius, inside, outside);
+    int order[9 * EDGE], count = 0;
+    for (int i = 0; i < EDGE; i++) {
+        int n = (i + 1) % EDGE;
+        v[i] = (SDL_Vertex){{inside[i].x, inside[i].y}, shade(op, inside[i]), {0}};
+        v[EDGE + i] = (SDL_Vertex){{outside[i].x, outside[i].y}, shade(op, outside[i]), {0}};
+        int more[9] = {0, i, n, i, n, EDGE + n, i, EDGE + n, EDGE + i};
+        memcpy(order + count, more, sizeof more);
+        count += 9;
+    }
+    SDL_RenderGeometry(r, NULL, v, 2 * EDGE, order, count);
 }
 
 static void draw(const Op *op) {
@@ -409,6 +447,8 @@ static void draw(const Op *op) {
         SDL_RenderTexture(r, t, op->image.from.w > 0 ? &op->image.from : NULL, &op->image.to);
     } else if (op->kind == SHADOW) {
         draw_shadow(r, op);
+    } else if (op->kind == SLOPE) {
+        draw_slope(r, op);
     } else if (op->kind == TEXT) {
         TTF_SetTextColor(op->word->text, op->color >> 16, op->color >> 8, op->color, op->color >> 24);
         TTF_DrawRendererText(op->word->text, op->x, op->y);
@@ -482,31 +522,53 @@ static void quarter(SDL_Renderer *r, SDL_Texture *mask, int radius, int x, int y
     if (!scene.recording) { scene.renderer = r; draw(op); }
 }
 
-// The outline of a rounded box, drawn inside its edge. It is eight small operations and not one large one,
-// so a ring that moves around a window never makes the window redraw.
-void scene_ring(SDL_Renderer *r, int x, int y, int w, int h, int radius, int thick, uint32_t argb) {
+void scene_slope(SDL_Renderer *r, int x, int y, int w, int h, int radius, uint32_t top, uint32_t low) {
+    if (w <= 0 || h <= 0) return;
+    if (top == low) { scene_round(r, x, y, w, h, radius, top); return; }
+    Op local = {0}, *op = &local;
+    SDL_Rect shape = {x, y, w, h};
+    if (scene.recording) { top = faded(top); low = faded(low); }
+    if (!(top >> 24) && !(low >> 24)) return;
+    // The softened edge reaches half a pixel outside.
+    if (scene.recording) op = add(SLOPE, radius ? (SDL_Rect){x - 1, y - 1, w + 2, h + 2} : shape);
+    if (!op) return;
+    op->kind = SLOPE;
+    op->shape = shape;
+    op->radius = SDL_clamp(radius, 0, SDL_min(w, h) / 2);
+    op->color = top;
+    op->low = low;
+    op->key = mix(mix(SLOPE + 1, &shape, sizeof shape), (uint32_t[]){op->radius, top, low}, 3 * sizeof(uint32_t));
+    if (!scene.recording) { scene.renderer = r; draw(op); }
+}
+
+// The outline of a rounded box, drawn inside its edge, lit from above: it runs from one colour to another over the first
+// `reach` pixels. It is a few small operations and not one large one, so a rim that changes never redraws the window in it.
+void scene_rim(SDL_Renderer *r, int x, int y, int w, int h, int radius, int thick, int reach, uint32_t top, uint32_t low) {
     if (w <= 0 || h <= 0 || thick < 1) return;
     radius = SDL_clamp(radius, 0, SDL_min(256, SDL_min(w, h) / 2));
     thick = SDL_min(thick, SDL_max(1, SDL_min(w, h) / 2));
     int k = SDL_max(radius, thick);
     if (w > 2 * k) {
-        scene_fill(r, x + k, y, w - 2 * k, thick, argb);
-        scene_fill(r, x + k, y + h - thick, w - 2 * k, thick, argb);
+        scene_fill(r, x + k, y, w - 2 * k, thick, top);
+        scene_fill(r, x + k, y + h - thick, w - 2 * k, thick, low);
     }
-    if (h > 2 * k) {
-        scene_fill(r, x, y + k, thick, h - 2 * k, argb);
-        scene_fill(r, x + w - thick, y + k, thick, h - 2 * k, argb);
+    int side = h - 2 * k, slope = top == low ? 0 : SDL_clamp(reach - k, 0, side);
+    for (int i = 0; i < 2 && side > 0; i++) {
+        int at = i ? x + w - thick : x;
+        scene_slope(r, at, y + k, thick, slope, 0, top, low);
+        scene_fill(r, at, y + k + slope, thick, side - slope, low);
     }
     if (radius <= thick) {
         for (int i = 0; i < 4; i++)
-            scene_fill(r, i % 2 ? x + w - k : x, i / 2 ? y + h - k : y, k, k, argb);
+            scene_fill(r, i % 2 ? x + w - k : x, i / 2 ? y + h - k : y, k, k, i / 2 ? low : top);
         return;
     }
-    uint32_t color = scene.recording ? faded(argb) : argb;
-    SDL_Texture *mask = color >> 24 ? round_mask(r, radius, thick) : NULL;
-    if (!mask) return;
-    for (int i = 0; i < 4; i++)
-        quarter(r, mask, radius, i % 2 ? x + w - radius : x, i / 2 ? y + h - radius : y, i % 2, i / 2, color);
+    for (int i = 0; i < 4; i++) {
+        uint32_t color = i / 2 ? low : top;
+        if (scene.recording) color = faded(color);
+        SDL_Texture *mask = color >> 24 ? round_mask(r, radius, thick) : NULL;
+        if (mask) quarter(r, mask, radius, i % 2 ? x + w - radius : x, i / 2 ? y + h - radius : y, i % 2, i / 2, color);
+    }
 }
 
 // Icons are lines on a 48 unit grid, given as points. A byte above 250 starts something else:
@@ -558,14 +620,15 @@ static float to_path(float x, float y, const uint8_t *path, size_t len) {
     return best;
 }
 
+// A path of one byte names one of the program's own pictures.
 static SDL_Texture *stroke(SDL_Renderer *r, int side, const uint8_t *path, size_t len, uint64_t key) {
     for (Symbol *s = symbols; s; s = s->next)
         if (s->renderer == r && s->key == key && s->side == side && s->len == len && !memcmp(s->path, path, len))
             return s->texture;
-    SDL_Surface *mask = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Surface *mask = len == 1 ? icon_surface(path[0], side) : SDL_CreateSurface(side, side, SDL_PIXELFORMAT_ARGB8888);
     if (!mask) return NULL;
-    float scale = side / 48.f, pen = SDL_max(0.6f, 1.8f * scale);
-    for (int y = 0; y < side; y++)
+    float scale = side / 48.f, pen = SDL_max(0.6f, 2.0f * scale);
+    for (int y = 0; len > 1 && y < side; y++)
         for (int x = 0; x < side; x++)
             row_of(mask, y)[x] = white(0.5f + pen - scale * to_path((x + 0.5f) / scale, (y + 0.5f) / scale, path, len));
     SDL_Texture *texture = SDL_CreateTextureFromSurface(r, mask);
@@ -586,7 +649,7 @@ static SDL_Texture *stroke(SDL_Renderer *r, int side, const uint8_t *path, size_
 }
 
 void scene_symbol(SDL_Renderer *r, int x, int y, int side, const uint8_t *path, size_t len, uint32_t rgb) {
-    if (side < 1 || side > 128 || !path || len < 2) return;
+    if (side < 1 || side > 128 || !path || !len) return;
     uint32_t color = scene.recording ? faded(rgb | 0xff000000) : (rgb | 0xff000000);
     if (!(color >> 24)) return;
     uint64_t key = mix(mix(0xcbf29ce484222325ull, &side, sizeof side), path, len);
@@ -601,6 +664,10 @@ void scene_symbol(SDL_Renderer *r, int x, int y, int side, const uint8_t *path, 
     op->color = color;
     op->key = mix(mix(key, &box, sizeof box), &op->color, sizeof op->color);
     if (!scene.recording) { scene.renderer = r; draw(op); }
+}
+
+void scene_badge(SDL_Renderer *r, int which, int x, int y, int side) {
+    scene_symbol(r, x, y, side, &(uint8_t){which}, 1, 0xffffff);
 }
 
 void scene_text(TTF_TextEngine *engine, TTF_Font *font, const char *text, size_t len, int x, int y, uint32_t rgb) {

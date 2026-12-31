@@ -10,10 +10,21 @@ struct Gauges {
     brightness: i32 = -1
     charge: i32 = -1
     charging: bool = false
+    plugged: bool = false
+    minutes: i32 = -1
+    health: i32 = -1
     muted: bool = false
     osd: Osd = Osd {}
     unread: bool = false
     quiet: bool = false
+}
+
+fn Gauges.of(b: Battery) -> Gauges {
+    if !b.present { return Gauges {} }
+    Gauges {
+        battery: format_battery(b), charge: b.percent, charging: b.state == .Charging, plugged: b.state != .Discharging
+        minutes: if b.state == .Idle { -1 } else { b.minutes }, health: b.health
+    }
 }
 
 struct Services {
@@ -82,15 +93,13 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
         network: v.net.summary()
         bluetooth: if radio == "On" || radio == "Off" || radio == "Blocked" { "Bluetooth ${std.text.lower(radio)}" } else { radio }
         sound: v.status.sound_summary()
-        battery: v.status.battery_summary()
         volume: v.status.current_volume()
         brightness: v.status.current_brightness()
-        charge: if v.status.battery.present { v.status.battery.percent } else { -1 }
-        charging: v.status.battery.state == .Charging
         muted: v.status.current_muted()
         osd: v.status.osd.clone()
         unread: v.notices.has_unread()
         quiet: v.notices.quiet
+        ..Gauges.of(v.status.battery)
     }
     let changed = gauges != d.gauges
     d.gauges = gauges
@@ -108,9 +117,7 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
             asked = v.blue.prompt()
             error = v.blue.take_error()
         },
-        .Sound => rows = v.status.rows(),
-        .Battery => rows = v.status.battery.rows(),
-        .Display => rows = [Row { title: "Dark appearance", detail: if d.cfg.prefer_dark() { "On" } else { "Off" }, on: d.cfg.prefer_dark() }],
+        .Quick => rows = v.status.rows(),
         .Notices => rows = v.notices.rows(),
         _ => return changed,
     }
@@ -163,8 +170,7 @@ fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs {
         .Choose { row } => match d.overlay {
             .Network => v.net.choose(row),
             .Bluetooth => v.blue.choose(row),
-            .Sound => v.status.choose(row),
-            .Battery | .Display => {},
+            .Quick => v.status.choose(row),
             _ => v.notices.choose(row),
         },
         .Forget { row } => match d.overlay {

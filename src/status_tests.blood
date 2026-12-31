@@ -57,8 +57,7 @@ test "a full battery on mains gives no time and no made-up facts" {
         let b = read_battery("/fake/sys")
         assert b.present && b.percent == 100 && b.state == .Idle && b.minutes == -1 && b.health == 96
         assert format_battery(b) == "100%"
-        let rows = b.rows()
-        assert rows.len() == 3 && rows[0].detail == "Power adapter" && rows[1].detail == "Fully charged" && rows[2].detail == "96%"
+        assert Gauges.of(b).power_words() == ("Fully charged", "On mains power")
     }
 }
 
@@ -139,8 +138,7 @@ test "a battery only shows what the system reports" {
         put_file(base, "capacity", "63\n")?
         let plain = read_battery("/fake/sys")
         assert plain.present && plain.percent == 63 && plain.minutes == -1 && plain.health == -1
-        let rows = plain.rows()
-        assert rows.len() == 1 && rows[0].title == "Power source" && rows[0].detail == "Battery"
+        assert Gauges.of(plain).power_words() == ("On battery", "")
 
         put_file(base, "energy_now", "30000000\n")?
         put_file(base, "energy_full", "40000000\n")?
@@ -150,17 +148,15 @@ test "a battery only shows what the system reports" {
         assert resting.percent == 75 && resting.minutes == -1 && resting.health == 80
 
         put_file(base, "power_now", "10000000\n")?
-        let told = read_battery("/fake/sys").rows()
-        assert told[1].title == "Time remaining" && told[1].detail == "3 h" && told[2].detail == "80%"
+        assert Gauges.of(read_battery("/fake/sys")).power_words() == ("3 h left", "On battery")
 
         put_file(base, "status", "Charging\n")?
-        let filling = read_battery("/fake/sys").rows()
-        assert filling[0].detail == "Power adapter" && filling[1].title == "Time until full" && filling[1].detail == "1 h"
+        assert Gauges.of(read_battery("/fake/sys")).power_words() == ("1 h until full", "Charging")
 
         put_file(base, "status", "Not charging\n")?
-        assert read_battery("/fake/sys").rows()[1].detail == "Not charging"
+        assert Gauges.of(read_battery("/fake/sys")).power_words() == ("Not charging", "On mains power")
     }
-    assert Battery {}.rows()[0].title == "No battery"
+    assert Gauges.of(Battery {}).charge == -1
 }
 
 test "a fine-grained backlight stops dimming at one percent" {
@@ -233,7 +229,7 @@ test "a battery that appears later is followed, and UPower takes over from the t
         assert s.devices(DEVICE_SUPPLY, 1000) && s.battery.present && s.wait(1000) == 60_000
         assert !s.event(STATUS_ASK_UPOWER, true, "") && s.wait(1000) == -1
         put_file(base, "capacity", "49\n")?
-        assert s.event(STATUS_SIG_UPOWER, true, "") && s.battery_summary() == "49%"
+        assert s.event(STATUS_SIG_UPOWER, true, "") && format_battery(s.battery) == "49%"
         assert !s.event(STATUS_SIG_UPOWER, true, "")
     }
 }
@@ -282,7 +278,7 @@ test "status rows show outputs then non-monitor inputs" {
     assert rows.len() == 3
     assert rows[0].title == "Speakers" && rows[0].on && rows[0].detail == "60%"
     assert rows[1].title == "Headphones" && !rows[1].on && rows[1].detail == "Muted"
-    assert rows[2].title == "Built-in Mic" && rows[2].on && rows[2].detail == "Mic"
+    assert rows[2].title == "Built-in Mic" && rows[2].on && rows[2].detail == "Microphone"
     assert s.sound_summary() == "60%"
 }
 
@@ -293,7 +289,7 @@ test "commands, key names and lock screen rules work as specified" {
     assert parse_action("volume mic") == .Some(.MicMute)
     assert parse_action("brightness up") == .Some(.Brightness { delta: BRIGHTNESS_STEP })
     assert parse_action("brightness down") == .Some(.Brightness { delta: -BRIGHTNESS_STEP })
-    assert parse_action("sound") == .Some(.Show { overlay: .Sound })
+    assert parse_action("sound") == .Some(.Show { overlay: .Quick }) && parse_action("battery") == parse_action("sound")
     assert parse_action("volume sideways") == .None
     assert parse_action("brightness max") == .None
 
@@ -318,42 +314,52 @@ test "commands, key names and lock screen rules work as specified" {
     }
 }
 
-test "sound panel keys and slider clicks adjust volume and mute" {
+test "the quick panel's keys and sliders set the level they show" {
     let d = Desktop {
-        overlay: .Sound,
-        rows: [
-            Row { title: "Speakers", on: true, level: 50 },
-            Row { title: "Headphones", on: false, level: 30 },
-        ],
+        screens: [Screen { w: 1040, h: 660 }],
+        overlay: .Quick,
+        gauges: Gauges { volume: 50, brightness: 40, charge: 80 },
+        rows: [Row { title: "Speakers", on: true }, Row { title: "Headphones" }],
     }
-    assert overlay_key(mut d, KEY_ARROW_RIGHT, "") == .Volume { delta: VOLUME_STEP }
+    assert overlay_key(mut d, KEY_ARROW_RIGHT, "") == .Brightness { delta: BRIGHTNESS_STEP }
+    assert overlay_key(mut d, KEY_ARROW_DOWN, "") == .Redraw
     assert overlay_key(mut d, KEY_ARROW_LEFT, "") == .Volume { delta: -VOLUME_STEP }
+    assert overlay_key(mut d, KEY_RETURN, "") == .Ignore
+    assert overlay_key(mut d, KEY_ARROW_DOWN, "") == .Redraw && overlay_key(mut d, KEY_RETURN, "") == .Choose { row: 0 }
     assert overlay_key(mut d, 'm', "m") == .Mute
 
-    let area = d.area(Screen { w: 1040, h: 660 })
+    let area = d.work()
     let p = panel(d, area)
-    let bar = d.sound_slider(p)
-    assert slider_percent(bar, bar.x - 10) == 0
-    assert slider_percent(bar, bar.x + bar.w / 2) == 50
-    assert slider_percent(bar, bar.x + bar.w + 20) == 100
-    assert overlay_click(d, area, bar.x + bar.w / 2, bar.y + 4, 272) == .SetVolume { percent: 50 }
-    let mr = d.sound_mute(p)
-    assert overlay_click(d, area, mr.x + 10, mr.y + 10, 272) == .Mute
-    let r1 = d.row_at(p, 1)
-    assert overlay_click(d, area, r1.x + 10, r1.y + 10, 272) == .Choose { row: 1 }
+    for i in 0..2u64 {
+        let bar = d.dial_track(p, i)
+        assert slider_percent(bar, bar.x - 10) == 0
+        assert slider_percent(bar, bar.x + bar.w / 2) == 50
+        assert slider_percent(bar, bar.x + bar.w + 20) == 100
+        let action = overlay_click(d, area, bar.x + bar.w / 2, bar.y + 2, 272)
+        assert action == if i == 0 { .SetBrightness { percent: 50 } } else { .SetVolume { percent: 50 } }
+        assert d.slides(action) && d.slid(p, bar.x + bar.w) == if i == 0 { .SetBrightness { percent: 100 } } else { .SetVolume { percent: 100 } }
+    }
+    let icon = d.dial_icon(p, 1)
+    assert overlay_click(d, area, icon.x + 10, icon.y + 10, 272) == .Mute
+    let second = d.row_at(p, 1)
+    assert overlay_click(d, area, second.x + 10, second.y + 10, 272) == .Choose { row: 1 }
+
+    d.gauges = Gauges { volume: 50 }
+    assert d.dials() == [Dial.Volume]
 }
 
 priv fn shown(d: Desktop, w: i32) -> str {
     let names = ""
-    for item in d.bar_items(w) { names.push(if item.text.is_empty() { "bell " } else { "${item.text} " }) }
+    for item in d.bar_items(w) { names.push(if item.battery() { "battery " } else { "${item.icon} " }) }
     names
 }
 
 test "top bar hides unavailable items and drops items when narrow" {
     let d = Desktop { gauges: Gauges { network: "Wi-Fi", bluetooth: "BT", sound: "50%", volume: 50, battery: "80%" } }
-    d.bar.widths = [114, 72, 72, 104, 40]
-    assert shown(d, 1040) == "80% Vol 50% Wi-Fi BT bell "
-    assert shown(Desktop {}, 1040) == "bell "
+    d.bar.widths = [40, 72, 30]
+    assert shown(d, 1040) == "battery Sound Network Bluetooth Bell "
+    assert shown(d, 400) == "battery Sound " 
+    assert shown(Desktop {}, 1040) == "Bell "
     let items = d.bar_items(1040)
     for i in 1..items.len() { assert items[i].at.x + items[i].at.w <= items[i - 1].at.x }
 }

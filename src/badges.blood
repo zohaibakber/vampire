@@ -1,44 +1,99 @@
 namespace vampire
 
-fn command_icon(action: str) -> Icon {
+// How an app or a command is shown: with a picture, or with a line icon in a quiet disc.
+@derive(Copy, Eq, Show)
+enum Badge { Picture { of: Picture }, Disc { icon: Icon }, Initials }
+
+fn command_badge(action: str) -> Badge {
     match action {
-        "files" => .Files,
-        "settings" => .Settings,
-        "terminal" => .Terminal,
-        "screenshot" | "screenshot screen" | "screenshot window" => .Camera,
-        "calculator" => .Calculator,
-        "monitor" | "brightness up" | "brightness down" => .Monitor,
-        "lock" => .Lock,
-        "sleep" | "quiet" | "appearance" | "appearance toggle" | "appearance dark" | "appearance light" | "dark mode" | "light mode" => .Moon,
-        "logout" => .Exit,
-        "restart" | "reload" => .Restart,
-        "shutdown" | "power" => .Power,
-        "network" => .Network,
-        "bluetooth" => .Bluetooth,
-        "sound" | "volume up" | "volume down" | "media play" | "media next" | "media previous" => .Sound,
-        "volume mute" | "volume mic" => .Mute,
-        "notifications" => .Bell,
-        "maximize" | "focus next" => .Zoom,
-        "close" => .Close,
-        _ => .Apps,
+        "files" => .Picture { of: .Files },
+        "settings" => .Picture { of: .Settings },
+        "terminal" => .Picture { of: .Terminal },
+        "calculator" => .Picture { of: .Calculator },
+        "monitor" => .Picture { of: .Monitor },
+        "screenshot" | "screenshot screen" | "screenshot window" => .Disc { icon: .Camera },
+        "brightness up" | "brightness down" => .Disc { icon: .Sun },
+        "lock" => .Disc { icon: .Lock },
+        "sleep" | "quiet" | "appearance" | "appearance toggle" | "appearance dark" | "appearance light" | "dark mode" | "light mode" => .Disc { icon: .Moon },
+        "logout" => .Disc { icon: .Exit },
+        "restart" | "reload" => .Disc { icon: .Restart },
+        "shutdown" | "power" => .Disc { icon: .Power },
+        "network" => .Disc { icon: .Network },
+        "bluetooth" => .Disc { icon: .Bluetooth },
+        "quick" | "sound" | "volume up" | "volume down" | "media play" | "media next" | "media previous" => .Disc { icon: .Sound },
+        "volume mute" | "volume mic" => .Disc { icon: .Mute },
+        "notifications" => .Disc { icon: .Bell },
+        "maximize" | "focus next" => .Disc { icon: .Zoom },
+        "close" => .Disc { icon: .Close },
+        _ => .Disc { icon: .Apps },
     }
 }
 
-fn app_icon(i: u64, app: App) -> Option<Icon> {
-    if i < BUILTINS_COUNT { return .Some(command_icon(COMMANDS[i].1)) }
-    if app.terminal { return .Some(.Terminal) }
+priv const KINDS: [(str, Picture); 13] = [
+    ("TerminalEmulator", .Terminal), ("FileManager", .Files), ("WebBrowser", .Web), ("Email", .Mail), ("Calculator", .Calculator),
+    ("Monitor", .Monitor), ("TextEditor", .Notes), ("Photography", .Photos), ("Music", .Music), ("Audio", .Music),
+    ("Video", .Video), ("Graphics", .Photos), ("Settings", .Settings),
+]
+
+priv fn picture_named(word: str) -> Option<Picture> {
+    match word {
+        "terminal" | "konsole" | "kitty" | "alacritty" | "foot" | "ghostty" | "wezterm" | "xterm" => .Some(.Terminal),
+        "files" | "nautilus" | "dolphin" | "thunar" | "nemo" => .Some(.Files),
+        "settings" | "preferences" => .Some(.Settings),
+        "calculator" => .Some(.Calculator),
+        "monitor" | "htop" | "btop" => .Some(.Monitor),
+        "firefox" | "chromium" | "chrome" | "brave" | "zen" | "librewolf" | "browser" => .Some(.Web),
+        "thunderbird" | "mail" => .Some(.Mail),
+        "spotify" | "music" => .Some(.Music),
+        "mpv" | "vlc" => .Some(.Video),
+        "photos" | "gimp" => .Some(.Photos),
+        "code" | "zed" | "editor" | "notes" => .Some(.Notes),
+        _ => .None,
+    }
+}
+
+fn app_badge(i: u64, app: App) -> Badge {
+    if i < BUILTINS_COUNT { return command_badge(COMMANDS[i].1) }
+    if app.terminal { return .Picture { of: .Terminal } }
+    for pair in KINDS {
+        for kind in app.kinds.split(";") { if kind == pair.0 { return .Picture { of: pair.1 } } }
+    }
     for word in std.text.lower(app.name).split_whitespace() {
-        match word {
-            "terminal" | "konsole" | "kitty" | "alacritty" | "foot" | "ghostty" | "wezterm" => return .Some(.Terminal),
-            "files" | "nautilus" | "dolphin" | "thunar" | "nemo" => return .Some(.Files),
-            "settings" | "preferences" => return .Some(.Settings),
-            "calculator" => return .Some(.Calculator),
-            "camera" | "screenshot" => return .Some(.Camera),
-            "monitor" | "htop" | "btop" => return .Some(.Monitor),
-            _ => {},
+        if picture_named(word) is .Some(of) { return .Picture { of } }
+    }
+    .Initials
+}
+
+// What a window belongs to, from the name its program gives itself.
+@derive(Eq)
+struct Owner { name: str, badge: Badge }
+
+fn Desktop.owner(d: Desktop, app: str, title: str) -> Owner {
+    match app {
+        "vampire-files" => return Owner { name: "Files", badge: .Picture { of: .Files } },
+        "vampire-settings" => return Owner { name: "Settings", badge: .Picture { of: .Settings } },
+        _ => {},
+    }
+    let parts = app.split(".")
+    let short = std.text.lower(parts[parts.len() - 1])
+    if !short.is_empty() {
+        for i in BUILTINS_COUNT..d.apps.len() {
+            let known = d.apps[i]
+            if known.id == app || std.text.lower(known.name) == short { return Owner { name: known.name.clone(), badge: app_badge(i, known) } }
         }
     }
-    .None
+    let name = if !title.is_empty() { title.clone() } else if !app.is_empty() { app.clone() } else { "Window" }
+    let badge: Badge = if picture_named(short.split("-")[0]) is .Some(of) { .Picture { of } } else { .Initials }
+    if badge == (.Picture { of: .Terminal }) { name = "Terminal" }
+    Owner { name, badge }
+}
+
+fn Canvas.badge(c: Canvas, b: Rect, size: i32, badge: Badge, name: str) needs { Host } {
+    match badge {
+        .Picture { of } => c.picture(b, size, of),
+        .Disc { icon } => c.disc(b, size, icon),
+        .Initials => c.initials(b, size, name),
+    }
 }
 
 fn monogram(name: str) -> str {
@@ -50,12 +105,4 @@ fn monogram(name: str) -> str {
         letters += 1
     }
     out
-}
-
-fn badge_ink(t: Theme, name: str) -> u32 {
-    let inks: [u32; 4] = [t.accent, 0xBEA4FF, 0x78D6BB, 0xF3B27A]
-    let bytes: [u8] = name
-    let sum = 0u64
-    for b in bytes { sum += b.to_u64() }
-    inks[sum % 4]
 }

@@ -193,7 +193,7 @@ priv fn draw_theme_preview(u: Ui, r: Rect, th: Theme, active: bool, focused: boo
     if active {
         let chk = Rect { x: r.x + r.w - 22, y: r.y + 56, w: 14, h: 14 }
         u.round(chk, 7, t.accent)
-        u.icon(chk, 10, ink_on(t.accent), .Check)
+        u.icon(chk, 10, 0xFFFFFF, .Check)
     }
 }
 
@@ -425,7 +425,7 @@ priv fn SettingsApp.draw_colors(mut app: SettingsApp, mut u: Ui, mut c: Column) 
             if focused { u.focus_ring(r, sw / 2) }
             else if active { u.round_alpha(inset(r, -2), sw / 2 + 2, 0x70000000 | color) }
             u.card(r, sw / 2, color, if active { 0xFFFFFF } else { blend(color, 0x000000, 32) })
-            if active { u.icon(r, 11, ink_on(color), .Check) }
+            if active { u.icon(r, 11, 0xFFFFFF, .Check) }
             if clicked {
                 app.change(TomlKey { section: "theme", key: "accent" }, format_toml_str(format_hex(color)))
             }
@@ -530,7 +530,7 @@ priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Colum
             if sel {
                 let chk = Rect { x: r.x + r.w - 22, y: r.y + r.h - 20, w: 14, h: 14 }
                 u.round(chk, 7, u.theme().accent)
-                u.icon(chk, 10, ink_on(u.theme().accent), .Check)
+                u.icon(chk, 10, 0xFFFFFF, .Check)
             }
             if clicked { app.change(at, format_toml_str(app.thumbs[i].path)) }
         }

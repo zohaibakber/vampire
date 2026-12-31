@@ -1,7 +1,5 @@
 namespace vampire
 
-const BIG: i32 = 76
-
 priv const USAGE: str = "usage: vampire [--serve | --greeter | --preview | --layout]
        vampire settings [PAGE] open the settings window
        vampire files [FOLDER]  open the file manager
@@ -149,14 +147,14 @@ priv fn run(mode: Mode) -> u8
     let normal = default_size(win, if first.is_empty() { Screen {} } else { first[0].clone() }, d.standalone)
     if !loaded.explicit_size { cfg.font_size = normal }
     let problems = loaded.problems.clone()
-    let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, 13.0), true) else { return host_error() }
-    let .Some(big) = Host.display("${cfg.font}\0", pixels(cfg.font_size, BIG).to_f32()) else { return host_error() }
+    let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, TEXT), true) else { return host_error() }
     let look = Look {
-        normal, canvas: Canvas { size: cfg.font_size, r, font, big: .Some(big), engine, t: cfg.theme }
+        normal, canvas: Canvas { size: cfg.font_size, r, font, engine, t: cfg.theme }
         stamp: config_stamp(paths)
-        family: cfg.font.clone(), size: cfg.font_size, wallpaper: "night", ground: cfg.theme.background, glow: cfg.theme.accent
+        family: cfg.font.clone(), size: cfg.font_size, wallpaper: FOLDS, light: cfg.theme.light()
     }
     look.canvas.styles(cfg.font)
+    look.canvas.large(cfg.font)
     if !look.dress(cfg) { problems.push("the wallpaper could not be opened") }
     Wayland.repeat(cfg.repeat_rate, cfg.repeat_delay)
     d.configure(move cfg)

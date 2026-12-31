@@ -5,6 +5,8 @@ struct App {
     name: str
     exec: str
     terminal: bool
+    kinds: str = ""
+    id: str = ""
 }
 
 priv fn unescape(value: str) -> str {
@@ -73,6 +75,7 @@ fn parse_app(text: str) -> Option<App> {
             "Name" => app.name = unescape(value),
             "Exec" => app.exec = strip_codes(unescape(value)),
             "Terminal" => app.terminal = value == "true",
+            "Categories" => app.kinds = value.clone(),
             "NoDisplay" | "Hidden" => if value == "true" { return .None },
             _ => {},
         }
@@ -108,7 +111,7 @@ fn discover(folders: Vec<str>) -> Vec<App> needs { std.sys.Fs } {
         for entry in entries {
             if !entry.name.ends_with(".desktop") || !seen.insert(entry.name.clone()) { continue }
             let text = std.sys.Fs.read_text(std.path.join(folder, entry.name)) ?? ""
-            if parse_app(text) is .Some(app) { apps.push(app.clone()) }
+            if parse_app(text) is .Some(app) { apps.push(App { id: entry.name.strip_suffix(".desktop") ?? "", ..app.clone() }) }
         }
     }
     apps.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }

@@ -7,6 +7,7 @@ struct Row {
     on: bool = false
     busy: bool = false
     level: i32 = -1
+    icon: Option<Icon> = .None
 }
 
 @derive(Eq, Show)

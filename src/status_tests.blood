@@ -16,31 +16,49 @@ test "volume conversion round-trips and clamps at 100" {
     assert pct_to_raw(-10) == 0
 }
 
-test "backlight picks firmware over platform over raw and skips invalid" {
+test "backlight picks the graphics driver before the firmware, whatever it is called, and skips invalid ones" {
     provide { std.sys.MemFs() } {
         let root = "/fake/sys"
         assert !pick_backlight(root).present
 
-        put_file("$root/class/backlight/acpi_video0", "type", "raw\n")?
-        put_file("$root/class/backlight/acpi_video0", "max_brightness", "0\n")?
+        put_file("$root/class/backlight/broken", "type", "raw\n")?
+        put_file("$root/class/backlight/broken", "max_brightness", "0\n")?
         assert !pick_backlight(root).present
-
-        put_file("$root/class/backlight/intel", "type", "raw\n")?
-        put_file("$root/class/backlight/intel", "brightness", "500\n")?
-        put_file("$root/class/backlight/intel", "max_brightness", "1000\n")?
-        let b1 = pick_backlight(root)
-        assert b1.present && b1.name == "intel" && b1.percent == 50
 
         put_file("$root/class/backlight/thinkpad", "type", "platform\n")?
         put_file("$root/class/backlight/thinkpad", "brightness", "30\n")?
         put_file("$root/class/backlight/thinkpad", "max_brightness", "100\n")?
         assert pick_backlight(root).name == "thinkpad"
 
-        put_file("$root/class/backlight/fw0", "type", "firmware\n")?
-        put_file("$root/class/backlight/fw0", "brightness", "250\n")?
-        put_file("$root/class/backlight/fw0", "max_brightness", "1000\n")?
-        let b3 = pick_backlight(root)
-        assert b3.name == "fw0" && b3.percent == 25
+        put_file("$root/class/backlight/acpi_video0", "type", "firmware\n")?
+        put_file("$root/class/backlight/acpi_video0", "brightness", "3\n")?
+        put_file("$root/class/backlight/acpi_video0", "max_brightness", "7\n")?
+        let coarse = pick_backlight(root)
+        assert coarse.name == "acpi_video0" && coarse.percent == 43
+        let (up, level) = step_backlight(coarse, BRIGHTNESS_STEP)
+        assert level == 4 && up == 57
+
+        put_file("$root/class/backlight/intel_backlight", "type", "raw\n")?
+        put_file("$root/class/backlight/intel_backlight", "brightness", "500\n")?
+        put_file("$root/class/backlight/intel_backlight", "max_brightness", "1000\n")?
+        let fine = pick_backlight(root)
+        assert fine.name == "intel_backlight" && fine.percent == 50
+    }
+}
+
+test "a full battery on mains gives no time and no made-up facts" {
+    provide { std.sys.MemFs() } {
+        let base = "/fake/sys/class/power_supply/BAT0"
+        put_file("/fake/sys/class/power_supply/ADP1", "type", "Mains\n")?
+        put_file("/fake/sys/class/power_supply/ADP1", "online", "1\n")?
+        for pair in [("type", "Battery"), ("status", "Full"), ("present", "1"), ("technology", "Unknown"), ("cycle_count", "0"),
+            ("voltage_now", "8724000"), ("power_now", "1808000"), ("energy_full_design", "38000000"), ("energy_full", "36534000"),
+            ("energy_now", "36534000"), ("capacity", "100")] { put_file(base, pair.0, "${pair.1}\n")? }
+        let b = read_battery("/fake/sys")
+        assert b.present && b.percent == 100 && b.state == .Idle && b.minutes == -1 && b.health == 96
+        assert format_battery(b) == "100%"
+        let rows = b.rows()
+        assert rows.len() == 3 && rows[0].detail == "Power adapter" && rows[1].detail == "Fully charged" && rows[2].detail == "96%"
     }
 }
 

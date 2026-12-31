@@ -136,11 +136,12 @@ priv fn list_sys(dir: str) -> Vec<str> needs { std.sys.Fs } {
     names
 }
 
+// The graphics driver's own control has the finest steps, so it comes before the firmware's few coarse ones.
 priv fn backlight_rank(kind: str) -> i32 {
     match kind {
-        "firmware" => 0,
-        "platform" => 1,
-        "raw" => 2,
+        "raw" => 0,
+        "firmware" => 1,
+        "platform" => 2,
         _ => 3,
     }
 }
@@ -636,7 +637,7 @@ fn Status.devices(mut s: Status, news: u32, now: u64) -> bool needs { Bus, std.s
     let changed = false
     if news & DEVICE_BACKLIGHT != 0 && !s.backlight.sending && s.backlight.pending is .None {
         let was = s.backlight.clone()
-        s.backlight = if was.present { read_backlight(s.sysfs, was) } else { pick_backlight(s.sysfs) }
+        s.backlight = Backlight { session: was.session.clone(), ..pick_backlight(s.sysfs) }
         if s.backlight.present && s.backlight.session.is_empty() { query_session() }
         changed = was.percent != s.backlight.percent || was.present != s.backlight.present
         if news & DEVICE_HOTKEY != 0 && s.backlight.present {

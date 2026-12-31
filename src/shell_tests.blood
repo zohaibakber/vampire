@@ -12,7 +12,6 @@ test "status panels sit in the corner under the bar" {
     let area = d.work()
     for overlay in [Overlay.Network, Overlay.Quick, Overlay.Bluetooth, Overlay.Notices] {
         d.show(overlay)
-        assert d.anchor() is .Some(_)
         let p = panel(d, area)
         assert p.y == BAR_HEIGHT + 8 && p.x + p.w == 1040 - 8
     }
@@ -28,7 +27,6 @@ test "panels without a bar sit in the corner itself" {
     d.configure(Config { bar: false })
     d.show(.Quick)
     let hidden = d.work()
-    assert d.anchor() is .None
     assert panel(d, hidden).y == 8 && panel(d, hidden).x + panel(d, hidden).w == 1040 - 8
     assert d.shell_hit(1020, 10) == overlay_click(d, hidden, 1020, 10, 272)
 }

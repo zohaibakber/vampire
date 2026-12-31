@@ -47,7 +47,7 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
     c.fill(0, 0, w, h, t.background)
     if serve { c.backdrop(w, h) }
     if serve { Wayland.draw_layers(false) }
-    if d.cfg.bar { top_bar(c, d, at, here, serve) }
+    if d.cfg.bar { top_bar(c, d, at, serve) }
     let count = ws.windows.len()
     // Every shadow lies under every tile, so none falls on a neighbour.
     for i in 0..count {
@@ -151,13 +151,6 @@ fn Desktop.visible_rows(d: Desktop, p: Rect) -> u64 {
 }
 
 fn popover(o: Overlay) -> bool { o == .Network || o == .Bluetooth || o == .Quick || o == .Notices }
-
-fn Desktop.anchor(d: Desktop) -> Option<Rect> {
-    if !d.cfg.bar { return .None }
-    let face = d.face()
-    for item in d.screens[d.on].items { if item.panel == face { return .Some(item.at) } }
-    .None
-}
 
 priv const LAUNCHER_ROWS: u64 = 8
 
@@ -486,7 +479,7 @@ priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } 
         c.firm().words(Rect { x: c.px(44), w: w - c.px(60), ..foot }, t.muted, "Vampire runs in a window here, so this lock asks for no password")
         let p = Rect { x: (w - c.px(230)) / 2, y: box_y, w: c.px(230), h: box_h }
         c.floating(p, R_CARD)
-        let _ = c.act(p.x + p.w - c.px(SPINE), p, "Press to unlock", "Return", true)
+        let _ = c.act(p.x + (p.w + c.act_width("Press to unlock", "Return")) / 2, p, "Press to unlock", "Return", true)
         return
     }
     c.firm().words(Rect { x: c.px(44), w: c.px(200), ..foot }, t.muted, "Vampire")

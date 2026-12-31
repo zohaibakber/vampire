@@ -276,8 +276,8 @@ test "status rows show outputs then non-monitor inputs" {
     }
     let rows = s.rows()
     assert rows.len() == 3
-    assert rows[0].title == "Speakers" && rows[0].on && rows[0].detail == "60%"
-    assert rows[1].title == "Headphones" && !rows[1].on && rows[1].detail == "Muted"
+    assert rows[0].title == "Speakers" && rows[0].on && rows[0].detail == ""
+    assert rows[1].title == "Headphones" && !rows[1].on && rows[1].detail == ""
     assert rows[2].title == "Built-in Mic" && rows[2].on && rows[2].detail == "Microphone"
     assert s.sound_summary() == "60%"
 }
@@ -357,9 +357,9 @@ priv fn shown(d: Desktop, w: i32) -> str {
 test "top bar hides unavailable items and drops items when narrow" {
     let d = Desktop { gauges: Gauges { network: "Wi-Fi", bluetooth: "BT", sound: "50%", volume: 50, battery: "80%" } }
     d.bar.widths = [40, 72, 30]
-    assert shown(d, 1040) == "battery Sound Network Bluetooth Bell "
-    assert shown(d, 400) == "battery Sound " 
-    assert shown(Desktop {}, 1040) == "Bell "
+    assert shown(d, 1040) == "battery Icon.Sound Icon.Network Icon.Bluetooth Icon.Bell "
+    assert shown(d, 400) == "battery Icon.Sound Icon.Network "
+    assert shown(Desktop {}, 1040) == "Icon.Bell "
     let items = d.bar_items(1040)
     for i in 1..items.len() { assert items[i].at.x + items[i].at.w <= items[i - 1].at.x }
 }

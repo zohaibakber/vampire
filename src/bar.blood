@@ -11,6 +11,7 @@ struct Bar {
     size: i32 = 0
 }
 
+@derive(Copy)
 struct BarItem {
     at: Rect
     panel: Overlay = .None
@@ -140,7 +141,8 @@ priv fn Desktop.focused_owner(d: Desktop, id: u64, serve: bool) -> Owner needs {
     d.owner(Wayland.app(id).to_str() ?? "", first_line(Wayland.title(id).to_str() ?? ""))
 }
 
-fn top_bar(c: Canvas, d: Desktop, at: u64, here: bool, serve: bool) needs { Host, Wayland } {
+fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
+    let here = at == d.on
     let t = c.t
     let screen = d.screens[at]
     let w = screen.w

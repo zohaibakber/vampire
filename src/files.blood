@@ -148,10 +148,8 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
         return 1
     }
     let cfg = load_config(config_paths(), SUPER).0.config.clone()
-    let terminal = cfg.terminal.clone()
-    if terminal.is_empty() {
-        terminal = find_terminal()
-    }
+    if cfg.terminal.is_empty() { cfg.terminal = find_terminal() }
+    let terminal = terminal_line(cfg)
     let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? ""
     let thumbs = join_path(if cache.starts_with("/") { bytes_of(cache) } else { join_path(home, ".cache") }, "thumbnails")
     let f = Files {
@@ -924,7 +922,8 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
         lines.push(("Name", if name.is_empty() { "/" } else { name }))
         let kind: Kind = if picked.len() == 1 { f.entries[picked[0]].kind } else { .Folder }
         let link = picked.len() == 1 && f.entries[picked[0]].link
-        lines.push(("Kind", if link { "Link to a ${std.text.lower(kind_word(kind))}" } else { kind_word(kind) }))
+        let what = if picked.len() == 1 { kind_text(f.entries[picked[0]].name, kind) } else { kind_word(kind) }
+        lines.push(("Kind", if link { "Link to a ${std.text.lower(what)}" } else { what }))
         if f.spot.trash && picked.len() == 1 {
             let t = picked[0]
             let was = if f.trashed[t].origin.is_empty() { "Unknown" } else { readable(parent_path(f.trashed[t].origin)) }
@@ -933,7 +932,7 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
         } else {
             lines.push(("In", readable(parent_path(path))))
         }
-        lines.push(("Modified", date_text(local_time(m.sec))))
+        lines.push(("Modified", when_text(local_time(m.sec))))
         lines.push(("Permissions", permissions(m.mode)))
         if m.folder() { count = [path] } else { lines.push(("Size", size_text(m.size))) }
     }
@@ -991,7 +990,7 @@ fn Files.step_back(mut f: Files) needs { Host } {
     if f.back.is_empty() && !f.leaving() { f.up() } else { f.history(false) }
 }
 
-fn Files.open_cursor(mut f: Files) needs { Host, Jobs, Posix, std.sys.Fs } {
+fn Files.open_cursor(mut f: Files) needs { Host, Jobs, Posix } {
     if f.picked == 0 && f.cursor < f.shown.len() { f.only(f.cursor) }
     f.open()
 }
@@ -1054,6 +1053,8 @@ priv fn Files.keys(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: 
             'x' => f.keep_for_paste(true),
             'v' => f.paste(jobs),
             'd' => f.act(mut u, jobs, tally, .Duplicate),
+            'r' => f.rename(mut u),
+            'i' => f.properties(mut u, tally),
             'n' => f.create(mut u, shift),
             'k' => f.show_actions(mut u, u.w - 12, u.h - FOOTER + 4, true),
             KEY_SPACE => if listing && f.cursor < f.shown.len() { f.toggle(f.cursor) },
@@ -1195,7 +1196,7 @@ priv fn Files.name_dialog(mut f: Files, mut u: Ui, title: str, yes: str, was: Op
     change: |u64, Vec<u8>| -> Ask) -> bool needs { Host }
 {
     let enter = u.kind == KEY_DOWN && (u.key == KEY_RETURN || u.key == KEY_KP_ENTER)
-    let b = u.dialog(420, 176, title)
+    let b = u.dialog(420, 158, title)
     let .Some(accept) = f.name_form(mut u, b, yes, escape, enter) else { return true }
     if !accept || (was is .Some(old) && old == f.entry) { return false }
     if f.naming == 0 {
@@ -1230,27 +1231,26 @@ priv fn Files.conflict_dialog(mut f: Files, mut u: Ui, wire: Wire, name: str, me
     -> bool needs { Host }
 {
     let t = u.theme()
-    let b = u.dialog(440, 216, "Already there")
-    u.text(Rect { x: b.x, y: b.y, w: b.w, h: 24 }, t.text, "“${split_shown(name).1}” is already in this folder.")
+    let b = u.dialog(460, 184, "“${split_shown(name).1}” is already here")
     let explain = if merge { "Merge adds the new files to the folder that is there." }
         else if replace { "Replace puts the new file in its place." }
         else { "A file and a folder cannot replace each other." }
-    u.caption(Rect { x: b.x, y: b.y + 26, w: b.w, h: 24 }, t.muted, explain)
-    let _ = u.toggle(ALL, Rect { x: b.x, y: b.y + 58, w: 46, h: 30 }, mut f.for_all)
-    u.text(Rect { x: b.x + 54, y: b.y + 58, w: b.w - 54, h: 30 }, t.text, "Do this for all conflicts")
+    u.text(Rect { x: b.x, y: b.y - 6, w: b.w, h: 24 }, t.muted, explain)
+    let _ = u.toggle(ALL, Rect { x: b.x, y: b.y + 32, w: b.w, h: 28 }, mut f.for_all)
+    u.text(Rect { x: b.x, y: b.y + 32, w: b.w - 60, h: 28 }, t.text, "Do the same for the rest")
     let first = merge || replace
     let n: i32 = if first { 4 } else { 3 }
     let each = (b.w - (n - 1) * 8) / n
     let x = b.x
-    let y = b.y + 100
+    let y = b.y + b.h - 32
     let choice: Option<Choice> = .None
     if first {
-        if u.button(YES, Rect { x, y, w: each, h: 34 }, if merge { "Merge" } else { "Replace" }, false) { choice = .Some(.Replace) }
+        if u.button(YES, Rect { x, y, w: each, h: 32 }, if merge { "Merge" } else { "Replace" }, false) { choice = .Some(.Replace) }
         x += each + 8
     }
-    if u.button(KEEP, Rect { x, y, w: each, h: 34 }, "Keep both", false) { choice = .Some(.KeepBoth) }
-    if u.button(SKIP, Rect { x: x + each + 8, y, w: each, h: 34 }, "Skip", true) { choice = .Some(.Skip) }
-    if u.button(STOP, Rect { x: x + 2 * (each + 8), y, w: each, h: 34 }, "Stop", false) || escape { choice = .Some(.Stop) }
+    if u.button(KEEP, Rect { x, y, w: each, h: 32 }, "Keep both", false) { choice = .Some(.KeepBoth) }
+    if u.button(SKIP, Rect { x: x + each + 8, y, w: each, h: 32 }, "Skip", true) { choice = .Some(.Skip) }
+    if u.button(STOP, Rect { x: x + 2 * (each + 8), y, w: each, h: 32 }, "Stop", false) || escape { choice = .Some(.Stop) }
     let .Some(c) = choice else { return true }
     let _ = wire.answers.try_send(Answer { choice: c, all: f.for_all && c != .Stop })
     if c == .Stop { wire.stop.store(f.finished + 1, .Relaxed) }
@@ -1276,7 +1276,7 @@ priv fn Files.failures_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool nee
         u.caption(Rect { x: b.x, y: y + 20, w: b.w - 16, h: 22 }, t.muted, "Because ${f.failures[i].1}.$inside")
     }
     u.unclip()
-    if u.button(YES, Rect { x: b.x + b.w - 110, y: b.y + b.h - 32, w: 110, h: 34 }, "Close", true) || escape {
+    if u.button(YES, Rect { x: b.x + b.w - 110, y: b.y + b.h - 32, w: 110, h: 32 }, "Close", true) || escape {
         f.failures.clear()
         return false
     }
@@ -1286,31 +1286,32 @@ priv fn Files.failures_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool nee
 priv fn properties_dialog(mut u: Ui, tally: Tally, lines: Vec<(str, str)>, ticket: u64, escape: bool) -> bool needs { Host } {
     let t = u.theme()
     let rows = lines.len().to_i32() + if ticket != 0 { 1 } else { 0 }
-    let b = u.dialog(440, 122 + rows * 26, "Properties")
-    let y = b.y
-    for line in lines {
-        u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, line.0)
+    let title = if lines.is_empty() { "Properties" } else { lines[0].1.clone() }
+    let b = u.dialog(440, HEADER + SPINE + 40 + rows.saturating_sub(1) * 26, title)
+    let y = b.y - 6
+    let all: Vec<(str, str)> = []
+    for i in 1..lines.len() { all.push((lines[i].0.clone(), lines[i].1.clone())) }
+    if ticket != 0 {
+        let items = tally.items.load(.Relaxed)
+        let text = "${size_text(tally.bytes.load(.Relaxed))} in ${items_text(items)}"
+        all.push(("Size", if tally.done.load(.Acquire) == ticket { text } else { "$text so far" }))
+    }
+    for line in all {
+        u.firm(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, line.0)
         u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, line.1)
         y += 26
     }
-    if ticket != 0 {
-        let done = tally.done.load(.Acquire) == ticket
-        u.text(Rect { x: b.x, y, w: 100, h: 26 }, t.muted, "Size")
-        let items = tally.items.load(.Relaxed)
-        let text = "${size_text(tally.bytes.load(.Relaxed))} in $items ${if items == 1 { "item" } else { "items" }}"
-        u.text(Rect { x: b.x + 108, y, w: b.w - 108, h: 26 }, t.text, if done { text } else { "Counting… $text" })
-        y += 26
-    }
-    !u.button(YES, Rect { x: b.x + b.w - 110, y: y + 10, w: 110, h: 34 }, "Close", true) && !escape
+    !u.button(YES, Rect { x: b.x + b.w - 110, y: b.y + b.h - 32, w: 110, h: 32 }, "Close", true) && !escape
 }
 
 priv fn Files.name_form(mut f: Files, mut u: Ui, b: Rect, yes: str, escape: bool, enter: bool) -> Option<bool> needs { Host } {
     let t = u.theme()
     let typed = u.focus == FIELD && enter
-    if u.field(FIELD, Rect { x: b.x, y: b.y, w: b.w, h: 36 }, mut f.entry, "Name") { f.complaint = "" }
-    u.text(Rect { x: b.x, y: b.y + 40, w: b.w, h: 22 }, t.accent, f.complaint)
-    let cancel = u.button(NO, Rect { x: b.x + b.w - 236, y: b.y + 72, w: 110, h: 34 }, "Cancel", false)
-    let accept = u.button(YES, Rect { x: b.x + b.w - 116, y: b.y + 72, w: 116, h: 34 }, yes, true)
+    if u.field(FIELD, Rect { x: b.x, y: b.y - 4, w: b.w, h: 32 }, mut f.entry, "Name") { f.complaint = "" }
+    let foot = Rect { x: b.x, y: b.y + b.h - 32, w: b.w, h: 32 }
+    u.caption(Rect { w: b.w - 244, ..foot }, t.warm(), f.complaint)
+    let cancel = u.button(NO, Rect { x: foot.x + foot.w - 236, w: 110, ..foot }, "Cancel", false)
+    let accept = u.button(YES, Rect { x: foot.x + foot.w - 116, w: 116, ..foot }, yes, true)
     if cancel || escape { return .Some(false) }
     if accept || typed { return .Some(true) }
     .None

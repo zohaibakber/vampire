@@ -179,7 +179,7 @@ fn Canvas.footer_at(c: Canvas, p: Rect, label: str, acts: [(str, str)], x: i32, 
     .None
 }
 
-priv fn Canvas.act_width(c: Canvas, does: str, chord: str) -> i32 needs { Host } {
+fn Canvas.act_width(c: Canvas, does: str, chord: str) -> i32 needs { Host } {
     let wide = c.firm().width(does) + c.px(8)
     for key in chord.split("+") { wide += if key.len() < 2 || key == "Return" || key == "Up" { c.px(24) } else { c.keycaps().width(key) + c.px(16) } }
     wide
@@ -200,10 +200,9 @@ fn Canvas.header(c: Canvas, x: i32, b: Rect, w: i32, typed: str, empty: str, typ
     if typing { c.caret(x + wide - if typed.is_empty() { c.px(3) } else { 0 }, b, 22) }
 }
 
-fn Canvas.toggle(c: Canvas, b: Rect, on: bool, down: bool) needs { Host } {
+fn Canvas.toggle(c: Canvas, b: Rect, on: bool, stretch: i32) needs { Host } {
     let side = b.h - 2 * std.num.max(1, c.px(2))
     let pad = (b.h - side) / 2
-    let stretch = if down { c.px(3) } else { 0 }
     c.pill(b, if on { 0xFF000000 | c.t.accent } else { c.t.track() })
     let knob = Rect { x: if on { b.x + b.w - pad - side - stretch } else { b.x + pad }, y: b.y + pad, w: side + stretch, h: side }
     Host.shadow(c.r, knob.x, knob.y + 1, knob.w, knob.h, side / 2, std.num.max(1, c.px(3)), 0x4D000000)

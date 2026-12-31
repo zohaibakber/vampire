@@ -299,10 +299,10 @@ fn Ui.picture(u: Ui, r: Rect, size: i32, which: Picture) needs { Host } { u.s.ca
 
 fn Ui.selected(u: Ui, r: Rect) needs { Host } { u.s.canvas.selection(u.screen(r)) }
 
-// A row under the pointer, pressed or chosen.
-fn Ui.row_ground(u: Ui, r: Rect, chosen: bool, down: bool) needs { Host } {
+// A row under the pointer, or chosen.
+fn Ui.row_ground(u: Ui, r: Rect, chosen: bool) needs { Host } {
     let t = u.theme()
-    if down { u.round(r, R_ROW, t.chip()) } else if chosen { u.selected(r) } else if u.over(r) { u.film(r, R_ROW, t.veil(13, 9)) }
+    if chosen { u.selected(r) } else if u.over(r) { u.film(r, R_ROW, t.veil(13, 9)) }
 }
 
 // The foot of a window. Its acts can be pressed as well as typed: gives back the one that was.
@@ -417,7 +417,7 @@ fn Ui.toggle(mut u: Ui, id: u64, r: Rect, mut on: bool) -> bool needs { Host } {
     let flipped = u.activated(focused, b)
     if flipped { on = !on }
     if focused { u.focus_ring(b, 10) }
-    u.s.canvas.toggle(u.screen(b), on, u.pressed_on(focused, b))
+    u.s.canvas.toggle(u.screen(b), on, if u.pressed_on(focused, b) { u.s.canvas.px(3) } else { 0 })
     flipped
 }
 
@@ -555,7 +555,7 @@ priv fn Ui.draw_menu(u: Ui) needs { Host } {
 }
 
 fn Ui.item(u: Ui, r: Rect, chosen: bool) -> Press needs { Host } {
-    u.row_ground(r, chosen, false)
+    u.row_ground(r, chosen)
     if !u.over(r) { return .None }
     if u.menu_pressed { return .Menu }
     if !u.pressed { return .None }

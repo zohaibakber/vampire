@@ -300,9 +300,11 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
         l.d.today = Host.today()
         l.d.redraw()
     }
+    let read = false
     for i in 0..l.d.screens.len() {
         if l.d.desks[l.d.screens[i].desk].windows.find_index({ id => id == SYSTEM }) is .None { continue }
-        l.d.monitor.refresh()
+        if !read { l.d.monitor.refresh() }
+        read = true
         l.d.screens[i].dirty = true
     }
     if !l.serve || l.d.greeter { return }
@@ -663,7 +665,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.d.launch(cmd)
         },
         .Terminal => {
-            let cmd = l.d.cfg.terminal.clone()
+            let cmd = terminal_line(l.d.cfg)
             if cmd.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
             else { l.d.launch(cmd) }
         },

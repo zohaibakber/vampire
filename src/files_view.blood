@@ -437,7 +437,7 @@ fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bool) n
     if f.spot.trash {
         if f.picked > 0 {
             offer = [(.Restore, "Restore", ""), (.Open, "Open", "Enter"), (.CopyItems, "Copy", "Ctrl C"),
-                (.Delete, "Delete for good", "Del"), (.Properties, "Properties", "Alt Enter")]
+                (.Delete, "Delete for good", "Del"), (.Properties, "Properties", "Ctrl I")]
             rules = [3, 4]
         } else {
             offer = [(.EmptyTrash, "Empty Trash", ""), (.SelectAll, "Select all", "Ctrl A"), (.Reload, "Reload", "F5")]
@@ -445,7 +445,7 @@ fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bool) n
     } else {
         if f.picked > 0 {
             offer = [(.Open, "Open", "Enter")]
-            if f.picked == 1 { offer.push((.Rename, "Rename", "F2")) }
+            if f.picked == 1 { offer.push((.Rename, "Rename", "Ctrl R")) }
             rules.push(offer.len())
             for d in [(Do.Cut, "Cut", "Ctrl X"), (.CopyItems, "Copy", "Ctrl C")] { offer.push((d.0, d.1.clone(), d.2.clone())) }
             if paste { offer.push((.Paste, "Paste", "Ctrl V")) }
@@ -455,7 +455,7 @@ fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bool) n
             offer.push((.Trash, "Move to Trash", "Del"))
             offer.push((.Delete, "Delete for good", "Shift Del"))
             rules.push(offer.len())
-            offer.push((.Properties, "Properties", "Alt Enter"))
+            offer.push((.Properties, "Properties", "Ctrl I"))
         }
         if f.picked == 0 || keyboard {
             rules.push(offer.len())
@@ -475,7 +475,7 @@ fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bool) n
         if f.picked == 0 {
             offer.push((.CopyPath, "Copy path", "Ctrl Shift C"))
             offer.push((.Reload, "Reload", "F5"))
-            offer.push((.Properties, "Properties", "Alt Enter"))
+            offer.push((.Properties, "Properties", "Ctrl I"))
         }
     }
     let deeds: Vec<Deed> = []

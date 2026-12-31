@@ -1,5 +1,7 @@
 namespace vampire
 
+priv const PAST: u64 = 60
+
 struct Monitor {
     total: u64 = 0
     used: u64 = 0
@@ -8,6 +10,7 @@ struct Monitor {
     cpu: u64 = 0
     load: str = ""
     uptime: u64 = 0
+    past: Vec<u64> = []
 }
 
 priv fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
@@ -34,6 +37,10 @@ fn Monitor.processor(mut m: Monitor, text: str) {
         let busy = delta - std.num.min(delta, idle - m.idle)
         m.cpu = busy * 100 / delta
     }
+    if m.ticks != 0 {
+        if m.past.len() >= PAST { let _ = m.past.try_remove(0) }
+        m.past.push(m.cpu)
+    }
     m.ticks = total
     m.idle = idle
 }
@@ -47,68 +54,61 @@ fn Monitor.refresh(mut m: Monitor) needs { std.sys.Fs } {
     m.uptime = number(uptime.splitn(".", 2)[0])
 }
 
-priv fn meter(c: Canvas, x: i32, y: i32, w: i32, label: str, detail: str, percent: u64, tint: u32) needs { Host } {
-    let pct = std.num.clamp(percent.to_i32(), 0, 100)
-    let pct_text = "$pct%"
-    let pct_w = c.width(pct_text)
-    c.label_in(x, y, w - pct_w - c.px(12), c.t.text, label)
-    if !detail.is_empty() && w > c.px(260) {
-        let lw = c.width(label)
-        c.caption().label_in(x + lw + c.px(10), y + c.px(2), w - lw - pct_w - c.px(24), c.t.muted, detail)
-    }
-    c.label_right(x + w, y, tint, pct_text)
-    let track = Rect { x, y: y + c.px(28), w, h: c.px(8) }
-    c.round(track, 4, blend(c.t.surface, c.t.line, 200))
-    let fill_w = w * pct / 100
-    if fill_w > 0 {
-        c.round(Rect { w: std.num.min(w, std.num.max(fill_w, c.px(6))), ..track }, 4, tint)
-    }
+priv fn gigabytes(kib: u64) -> str {
+    let tenths = (kib * 10 + 524288) / 1048576
+    "${tenths / 10}.${tenths % 10}"
+}
+
+// A large figure with what it counts beside it.
+priv fn head(c: Canvas, x: i32, y: i32, w: i32, percent: u64, name: str, about: str) needs { Host } {
+    let t = c.t
+    let big = Canvas { font: c.light ?? c.font, ..c }
+    let wide = big.figures(x, y + c.px(28) - Host.tall(big.font) / 2, t.title(), "$percent", c.px(1))
+    c.search().label(x + wide + c.px(3), y + c.px(5), t.title(), "%")
+    let left = x + std.num.max(c.px(112), wide + c.px(30))
+    c.title().words(Rect { x: left, y: y + c.px(6), w: x + w - left, h: c.px(22) }, t.title(), name)
+    c.words(Rect { x: left, y: y + c.px(27), w: x + w - left, h: c.px(20) }, t.muted, about)
 }
 
 fn Monitor.paint(m: Monitor, c: Canvas, area: Rect) needs { Host } {
-    let roomy = area.w >= c.px(260) && area.h >= c.px(160)
-    c.box(area, if roomy { c.t.background } else { c.t.surface })
-    let card = if roomy { inset(area, c.px(12)) } else { area }
-    if roomy {
-        c.round(card, 14, blend(c.t.surface, c.t.line, 180))
-        c.round(inset(card, 1), 13, c.t.surface)
+    let t = c.t
+    let edge = c.px(SPINE)
+    let w = std.num.min(area.w - 2 * edge, c.px(420))
+    let whole = c.px(330)
+    let history = area.h - 2 * edge >= whole
+    let h = std.num.min(area.h - 2 * edge, if history { whole } else { c.px(196) })
+    if w < c.px(150) || h < c.px(56) { return }
+    let x = area.x + (area.w - w) / 2
+    let y = area.y + (area.h - h) / 2
+    let bottom = y + h
+    head(c, x, y, w, m.cpu, "Processor", "Load ${m.load}")
+    y += c.px(66)
+    if history {
+        // The last minute, newest at the right.
+        let count = PAST.to_i32()
+        let tall = c.px(72)
+        for i in 0..count {
+            let at = x + w * i / count
+            let wide = std.num.max(1, x + w * (i + 1) / count - at - c.px(2))
+            let from = PAST.to_i32() - m.past.len().to_i32()
+            let v = if i >= from { m.past[(i - from).to_u64()].to_i32() } else { 0 }
+            let up = std.num.max(c.px(2), tall * std.num.min(v, 100) / 100)
+            let bar = Rect { x: at, y: y + tall - up, w: wide, h: up }
+            if i < from || v == 0 { c.film(bar, 1, t.track()) } else { c.round(bar, 1, if i + 1 == count { t.fill() } else { blend(t.background, t.fill(), 120) }) }
+        }
+        y += tall + c.px(22)
     }
-    let w = std.num.min(card.w - c.px(48), c.px(460))
-    if w < c.px(120) || card.h < c.px(52) { return }
-    let show_title = card.h >= c.px(240) && w >= c.px(180)
-    let content_h = if show_title { c.px(252) } else { c.px(204) }
-    let x = card.x + (card.w - w) / 2
-    let y = card.y + std.num.max(c.px(12), (card.h - content_h) / 2)
-    if show_title {
-        c.icon(Rect { x, y: y + c.px(2), w: c.px(18), h: c.px(18) }, 17, c.t.accent, .Monitor)
-        c.title().label_in(x + c.px(26), y, w - c.px(26), c.t.text, "System Monitor")
-        y += c.px(40)
-    }
-    meter(c, x, y, w, "CPU", "", m.cpu, c.t.accent)
-    if card.h < c.px(120) { return }
-    let pct = m.used * 100 / std.num.max(1u64, m.total)
-    let mem_detail = "${m.used / 1024} / ${m.total / 1024} MiB"
-    meter(c, x, y + c.px(62), w, "Memory", mem_detail, pct, 0xB6A1FF)
-    if y + c.px(196) > card.y + card.h || w < c.px(180) { return }
-    let stats_y = y + c.px(126)
-    let uptime = "${m.uptime / 3600}h ${m.uptime / 60 % 60}m"
-    if w >= c.px(260) {
-        let gap = c.px(10)
-        let tile_w = (w - gap) / 2
-        let tile_h = c.px(64)
-        let left = Rect { x, y: stats_y, w: tile_w, h: tile_h }
-        let right = Rect { x: x + tile_w + gap, y: stats_y, w: w - tile_w - gap, h: tile_h }
-        c.round(left, 10, c.t.raised)
-        c.round(right, 10, c.t.raised)
-        c.caption().label_in(left.x + c.px(14), left.y + c.px(12), left.w - c.px(28), c.t.muted, "Load, 1 min")
-        c.title().label_in(left.x + c.px(14), left.y + c.px(32), left.w - c.px(28), c.t.text, m.load)
-        c.caption().label_in(right.x + c.px(14), right.y + c.px(12), right.w - c.px(28), c.t.muted, "Uptime")
-        c.title().label_in(right.x + c.px(14), right.y + c.px(32), right.w - c.px(28), c.t.text, uptime)
-    } else {
-        c.fill(x, stats_y, w, 1, c.t.line)
-        c.caption().label(x, stats_y + c.px(14), c.t.muted, "Load, 1 min")
-        c.label_right(x + w, stats_y + c.px(12), c.t.text, m.load)
-        c.caption().label(x, stats_y + c.px(42), c.t.muted, "Uptime")
-        c.label_right(x + w, stats_y + c.px(40), c.t.text, uptime)
-    }
+    if y + c.px(56) > bottom { return }
+    c.rule(x, y, w)
+    y += c.px(16)
+    let percent = m.used * 100 / std.num.max(1u64, m.total)
+    head(c, x, y, w, percent, "Memory", "${gigabytes(m.used)} of ${gigabytes(m.total)} GB in use")
+    y += c.px(66)
+    c.level(Rect { x, y, w, h: c.px(4) }, percent.to_i32(), t.fill())
+    y += c.px(20)
+    if y + c.px(30) > bottom { return }
+    c.rule(x, y, w)
+    let row = Rect { x, y: y + c.px(2), w, h: c.px(ROW_TALL) }
+    c.words(row, t.text, "Running for")
+    c.caption().words_right(row, t.muted, "${m.uptime / 3600} h ${m.uptime / 60 % 60} min")
 }

@@ -152,6 +152,8 @@ fn Services.opened(mut v: Services, mut d: Desktop) needs { Bus } {
 fn Services.leave(mut v: Services, overlay: Overlay) needs { Bus } {
     match overlay {
         .Bluetooth => v.blue.close(),
+        // Its own sliders have already shown the level.
+        .Quick => v.status.osd = Osd {},
         _ => {},
     }
 }

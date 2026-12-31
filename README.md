@@ -151,6 +151,8 @@ Blood makes the policy decisions and C holds protocol state. The event loop slee
 
 Build the entire desktop, from the Wayland compositor that puts pixels on screen to the Sleep button in the panel. Learn Blood one visible behavior at a time.
 
+[What Blood can take over](docs/blood-libraries.md) walks through four places to compare Vampire's code with the standard library and first-party packages.
+
 ## What Vampire owns
 
 | Part | Responsibility |

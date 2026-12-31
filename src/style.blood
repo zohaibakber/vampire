@@ -242,11 +242,6 @@ priv fn Picture.to_i32(p: Picture) -> i32 {
     0
 }
 
-@derive(Copy, Eq, Show)
-enum Icon { Search, Network, Sound, Mute, Bluetooth, Bell, Power, Close, Zoom, Restore, Files, Settings, Terminal,
-    Camera, Calculator, Monitor, Display, Lock, Moon, Sun, Exit, Restart, Check, Apps, Mark, Bolt, Mic,
-    Enter, Up, Left, Right, Choose, Disk, List, Windows, Keyboard, Keys, Info, Palette, Plus, Minus, Trash, Folder }
-
 // See scene_symbol for how a path is written.
 fn Canvas.icon(c: Canvas, b: Rect, size: i32, ink: u32, icon: Icon) needs { Host } {
     let side = c.px(size)

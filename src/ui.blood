@@ -48,6 +48,8 @@ struct Ui {
     priv again: bool = true
     priv clip: Rect
     priv pressed_at: Option<u32> = .None
+    priv pressed_x: i32 = 0
+    priv pressed_y: i32 = 0
     priv later: Option<(i32, Event)> = .None
     priv preedit: str = ""
     priv field_rect: Option<(Rect, i32)> = .None
@@ -159,7 +161,11 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
             if u.kind == BUTTON_DOWN && e.code == 272 {
                 u.armed = 0
                 u.pressed = true
-                u.double = u.pressed_at is .Some(before) && e.ms.wrapping_sub(before) < 400
+                // Two presses are one double press only where they fall on the same thing.
+                let near = inset(Rect { x: u.pressed_x, y: u.pressed_y, w: 1, h: 1 }, -4).contains(u.x, u.y)
+                u.pressed_x = u.x
+                u.pressed_y = u.y
+                u.double = near && u.pressed_at is .Some(before) && e.ms.wrapping_sub(before) < 400
                 u.pressed_at = if u.double { .None } else { .Some(e.ms) }
                 u.held = true
             }

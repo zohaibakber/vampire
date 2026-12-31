@@ -255,8 +255,8 @@ fn Notices.toggle_quiet(mut n: Notices) {
 
 fn Notices.mark_read(mut n: Notices) {
     n.unread = 0
-    // Seen in the list, so the cards have done their work.
-    for i in 0..n.popups.len() { if n.popups[i].urgency != URGENCY_CRITICAL { n.popups[i].expires_at = 1 } }
+    // Seen in the list, so the cards that would leave by themselves have done their work.
+    for i in 0..n.popups.len() { if n.popups[i].expires_at != 0 { n.popups[i].expires_at = 1 } }
     for h in mut n.history { h.read = true }
 }
 

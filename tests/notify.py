@@ -186,8 +186,8 @@ def main():
     print("PASS: capabilities and server info")
 
     POP = (680, 52, 352, 120)
-    BELL = (880, 4, 64, 30)
-    ACCENT = bytes((0x7B, 0x61, 0xFF))
+    BELL = (866, 4, 30, 30)
+    ACCENT = bytes((0xFF, 0x94, 0x4C))
 
     def unread_dot():
         data = region(*BELL)
@@ -236,7 +236,7 @@ def main():
     action_events.clear()
     act_id = notify(summary="Msg", body="tap reply", actions=["default", "Open", "reply", "Reply"], timeout=0)
     wait_for(lambda: region(*POP) != base_pop, "action card visible")
-    click(800, 136, button=1)
+    click(800, 124, button=1)
     wait_for(lambda: (act_id, "reply") in action_events and (act_id, 2) in closed_events, "action button signal")
 
     action_events.clear()

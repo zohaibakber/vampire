@@ -63,16 +63,16 @@ for name in left right; do
     await "$name to render" has "$name" 'ready [0-9]+ [0-9]+'
 done
 for name in left right; do
-    await "$name to be tiled" has "$name" 'ready 502 594'
+    await "$name to be tiled" has "$name" 'ready 508 614'
     await "$name keymap" has "$name" 'keymap 1 1'
 done
 
-"$tmp/probe" click 112 104
+"$tmp/probe" click 108 88
 await 'keyboard focus on left only' only_focused left right
 "$tmp/probe" key a
 await 'key in left' has left 'key 30 0'
 
-"$tmp/probe" click 606 114
+"$tmp/probe" click 604 98
 await 'keyboard focus on right only' only_focused right left
 "$tmp/probe" key b
 await 'key in right' has right 'key 48 0'
@@ -136,33 +136,34 @@ is_pixel() { [[ $(pixel "$1" "$2") == "$3" ]]; }
 differs() { ! is_pixel "$1" "$2" "$3"; }
 count() { grep -Ecx -- "$2" "$tmp/$1.log" || true; }
 seen() { (($(count "$1" "$2") >= $3)); }
-accent='#FF617B'
 right_pid=${pids[-1]}
 
-await 'workspace 1 underlined' is_pixel 57 28 "$accent"
 pointer move 500 300
 sleep 0.2
-idle=$(pixel 76 18)
-pointer move 76 18
-await 'hover to light the workspace button' differs 76 18 "$idle"
-hover=$(pixel 76 18)
+lit=$(pixel 49 18)
+plain=$(pixel 78 18)
+[[ $lit != "$plain" ]] || { echo 'FAIL: workspace 1 is not marked' >&2; exit 1; }
+pointer move 78 18
+await 'hover to light the workspace button' differs 78 18 "$plain"
+hover=$(pixel 78 18)
 pointer down
-await 'a press to darken it further' differs 76 18 "$hover"
-is_pixel 57 28 "$accent" && focused right || { echo 'FAIL: the bar acted before release' >&2; exit 1; }
-pointer move 76 300
+sleep 0.2
+is_pixel 49 18 "$lit" && focused right || { echo 'FAIL: the bar acted before release' >&2; exit 1; }
+pointer move 78 300
 pointer up
 sleep 0.3
-is_pixel 57 28 "$accent" && focused right ||
+is_pixel 49 18 "$lit" && focused right ||
     { echo 'FAIL: releasing away from a button still activated it' >&2; exit 1; }
 
 tap 86 18
-await 'workspace 2 underlined' is_pixel 86 28 "$accent"
+await 'workspace 2 marked' differs 78 18 "$plain"
+is_pixel 49 18 "$lit" && { echo 'FAIL: two workspaces are marked' >&2; exit 1; }
 await 'its empty desktop to hold no focus' eval '! focused right'
 tap 57 18
 await 'focus back on workspace 1' focused right
 
-tap 214 36
-tap 100 18
+tap 240 36
+tap 71 18
 tap 22 34
 sleep 0.3
 kill -0 "$right_pid" && focused right ||
@@ -173,18 +174,18 @@ await 'the launcher to take the keyboard' eval '! focused right'
 "$tmp/probe" key Escape
 await 'focus back from the launcher' focused right
 
-tap 1018 18
+tap 1005 18
 await 'the power menu from the bar' eval '! focused right'
 "$tmp/probe" key Escape
 await 'focus back from the power menu' focused right
 
-tap 186 18
-await 'the zoom button to maximize' has right 'ready 1016 594'
-tiled=$(count right 'ready 502 594')
-tap 186 18
-await 'the restore button to tile again' seen right 'ready 502 594' $((tiled + 1))
+tap 205 18
+await 'the window name to maximize' has right 'ready 1024 614'
+tiled=$(count right 'ready 508 614')
+tap 205 18
+await 'the window name to tile again' seen right 'ready 508 614' $((tiled + 1))
 
-tap 214 18
+tap 247 18
 await 'the close button to close the focused window' eval '! kill -0 "$right_pid" 2>/dev/null'
-await 'the other window to take the space' has left 'ready 1016 594'
+await 'the other window to take the space' has left 'ready 1024 614'
 echo 'PASS: bar buttons hit, highlight and act only on release.'

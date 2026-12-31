@@ -87,7 +87,7 @@ start() {
     DISPLAY=$nested "$tmp/probe" >"$tmp/$1.log" 2>&1 &
     app=$!
     pids+=("$app")
-    await "$1 tile" has "$1" 'tile 12 54 1016 594'
+    await "$1 tile" has "$1" 'tile 8 38 1024 614'
 }
 start one
 xp=$(pgrep -P "$server" -x Xwayland)
@@ -105,11 +105,11 @@ if [[ ${IDLE:-0} == 1 ]]; then
     sleep 10
     echo "Idle ticks: $(( $(ticks) - before ))"
 fi
-"$tmp/xtest" click 112 104
+"$tmp/xtest" click 108 88
 await pointer has one 'button 100 50'
-await menu is_pixel 132 114 '#0033FF'
+await menu is_pixel 128 98 '#0033FF'
 if [[ -n ${SCREENSHOT:-} ]]; then import -window Vampire "$SCREENSHOT"; fi
-"$tmp/xtest" click 145 137
+"$tmp/xtest" click 141 121
 await 'menu click' has one 'menu 13 23'
 DISPLAY=$nested "$tmp/probe" interrupt >"$tmp/partial.log" &
 partial=$!
@@ -131,7 +131,7 @@ selected() { timeout 1 wl-paste -n 2>/dev/null | cmp -s "$tmp/input" -; }
 await 'Wayland copy' selected
 DISPLAY=$nested timeout 4 "$tmp/probe" paste >"$tmp/out"
 cmp "$tmp/input" "$tmp/out"
-"$tmp/xtest" click 1009 69
+"$tmp/xtest" click 1005 53
 await 'former close button belongs to the client' has one 'button 997 15'
 VAMPIRE_SOCKET="$tmp/$socket.sock" "${VAMPIRE:-$root/vampire}" ctl close
 await close has one closed
@@ -145,11 +145,11 @@ start four
 [[ $(pgrep -P "$server" -x Xwayland) != "$xp" ]]
 DISPLAY=$nested "$tmp/probe" >"$tmp/five.log" 2>&1 &
 pids+=("$!")
-await 'left tile' has four 'tile 12 54 502 594'
-await 'right tile' has five 'tile 526 54 502 594'
+await 'left tile' has four 'tile 8 38 508 614'
+await 'right tile' has five 'tile 524 38 508 614'
 await 'focus on the new window' has five focus
 "$tmp/xtest" key b
 await fullscreen has five 'tile 0 0 1040 660'
 "$tmp/xtest" key b
-await 'restore tile' seen five 'tile 526 54 502 594' 3
+await 'restore tile' seen five 'tile 524 38 508 614' 3
 echo 'Xwayland OK'

@@ -71,6 +71,9 @@ if [[ -n ${XDND_BUILD:-} ]]; then cp "$XDND_BUILD"/{probe,xprobe,touch_inject.so
 
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp HOME=$tmp
+# Tiles stand still, so that every position below is exact.
+mkdir -p "$tmp/.config/vampire"
+printf '[panel]\nreduce_motion = true\n' >"$tmp/.config/vampire/vampire.toml"
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 
 await() {
@@ -148,7 +151,7 @@ start_probe() {
 }
 start_x() {
     start_probe "$@"
-    await "$1 tiled" has "$1" 'tile [0-9]+ 54 [0-9]+ 594'
+    await "$1 tiled" has "$1" 'tile [0-9]+ 38 [0-9]+ 614'
 }
 copy_wayland() {
     head -c "$1" /dev/zero | tr '\0' w >"$tmp/copied"
@@ -192,7 +195,7 @@ desktop_free() {
 wayland_to_x() {
 start_client src
 start_x x target accept text/uri-list
-await 'src tiled' has src 'ready 502 594'
+await 'src tiled' has src 'ready 508 614'
 
 send_cmd src 'arm_drag 3 text/uri-list file:///tmp/a%20file 0 0 0 normal'
 drag_wayland src
@@ -324,7 +327,7 @@ echo 'PASS: either side dying mid-drag leaves the desktop working.'
 x_to_wayland() {
 start_client dst
 start_x xs source good text/uri-list 'file:///tmp/from%20x'
-await 'dst tiled' has dst 'ready 502 594'
+await 'dst tiled' has dst 'ready 508 614'
 send_cmd dst 'target_mode accept 3 1 text/uri-list'
 drag_x xs "${R[@]}"
 await 'the drag picture is drawn' is_pixel $((R[0] + 20)) "${R[1]}" '#FF00FF'
@@ -417,7 +420,7 @@ leaves=$(count dst 'dnd_leave')
 stop xs
 await 'source death leaves Wayland' seen dst 'dnd_leave' $((leaves + 1))
 mouse up
-await 'dst alone' has dst 'ready 1016 594'
+await 'dst alone' has dst 'ready 1024 614'
 desktop_free dst "${L[@]}"
 
 start_x hung source silent text/uri-list file:///hung
@@ -452,7 +455,7 @@ ctl send 2
 start_client dst
 start_x xs source good text/uri-list file:///between
 send_cmd dst 'target_mode accept 3 1 text/uri-list'
-await 'dst tiled beside the source' has dst 'ready 502 594'
+await 'dst tiled beside the source' has dst 'ready 508 614'
 drag_x xs "${R[@]}"
 move "${L[@]}"
 await 'the Wayland window, not the hidden one' has dst 'dnd_enter main 1 .*'
@@ -463,9 +466,9 @@ await 'Wayland took it' has dst 'dnd_received text/uri-list file:///between'
 echo 'PASS: hidden X11 windows take no drops.'
 
 stop dst hidden
-await 'the source alone' has xs 'tile 12 54 1016 594'
+await 'the source alone' has xs 'tile 8 38 1024 614'
 start_x xt target accept text/uri-list
-await 'two X windows' has xs 'tile 12 54 502 594'
+await 'two X windows' has xs 'tile 8 38 508 614'
 drag_x xs "${L[@]}"
 move "${R[@]}"
 await 'X entered X' has xt 'enter 5 text/uri-list'
@@ -581,7 +584,7 @@ xwayland=$(pgrep -P "$server" -x Xwayland)
 kill -KILL "$xwayland"
 await 'Wayland left when X died' has dst 'dnd_leave'
 mouse up
-await 'dst alone again' seen dst 'ready 1016 594' 1
+await 'dst alone again' seen dst 'ready 1024 614' 1
 desktop_free dst "${L[@]}"
 kill -0 "$server"
 echo 'PASS: Xwayland dying mid-drag leaves the desktop working.'
@@ -736,7 +739,7 @@ socket_closes_first() {
     sleep 0.5
     kill -0 "$server" || fail 'the server crashed with Xwayland'
     stop x poke
-    await 'dst alone' seen dst 'ready 1016 594' 2
+    await 'dst alone' seen dst 'ready 1024 614' 2
     desktop_free dst "${L[@]}"
     echo 'PASS: Xwayland closing its Wayland socket first is survived.'
 }
@@ -852,7 +855,7 @@ text_from_x() {
         mouse up
         await "$type delivered" seen dst $'dnd_received text/plain;charset=utf-8 caf\xc3\xa9' $((++n))
         stop xs
-        await 'dst alone' seen dst 'ready 1016 594' $((n + 1))
+        await 'dst alone' seen dst 'ready 1024 614' $((n + 1))
     done
     echo 'PASS: X11 STRING and text/plain reach Wayland as text.'
 }
@@ -891,10 +894,10 @@ shift_over_files() {
     SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" files "$tmp/into" >"$tmp/files.log" 2>&1 &
     pid[files]=$!
     pids+=("$!")
-    await 'Files beside the source' has xs 'tile 12 54 502 594'
+    await 'Files beside the source' has xs 'tile 8 38 508 614'
     sleep 0.5
     drag_x xs "${L[@]}"
-    move 560 166
+    move 666 105
     await 'over Files' has xs 'over [0-9]+'
     sleep 0.3
     [[ $(count xs 'status 1 .*') == 0 ]] || fail 'the Trash took a copy'

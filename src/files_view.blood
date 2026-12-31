@@ -26,7 +26,7 @@ fn list_wide(w: i32) -> i32 { if w < PANE_FROM { w } else { std.num.clamp(w * 42
 fn items_text(n: u64) -> str { if n == 1 { "1 item" } else { "$n items" } }
 
 fn Files.draw_window(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>)
-    needs { Host, Jobs, Posix, std.sys.Fs }
+    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
 {
     let wide = list_wide(u.w)
     let list = Rect { x: 0, y: TOP, w: wide, h: list_tall(u.h) }
@@ -100,7 +100,7 @@ priv fn Files.place_here(f: Files) -> u64 {
 }
 
 // Places stand side by side. The one you are in opens up to show the folders between it and here.
-priv fn Files.draw_places(mut f: Files, mut u: Ui) needs { Host } {
+priv fn Files.draw_places(mut f: Files, mut u: Ui) needs { Host, std.sys.Stdio } {
     let t = u.theme()
     let area = Rect { x: INSET, y: CHIPS_AT, w: u.w - 2 * INSET, h: CHIP_TALL }
     let focused = u.reach(PLACES, area)
@@ -144,13 +144,16 @@ priv fn Files.draw_places(mut f: Files, mut u: Ui) needs { Host } {
     let most = std.num.max(0, total - area.w)
     if u.over(area) { f.side_at += u.wheel * 60 }
     let watch = if focused { f.side } else { here }
+    let moved = false
     if watch < lefts.len() && (watch != f.side_seen || total != f.side_wide) {
         if lefts[watch].0 + lefts[watch].1 > f.side_at + area.w { f.side_at = lefts[watch].0 + lefts[watch].1 - area.w }
         if lefts[watch].0 < f.side_at { f.side_at = lefts[watch].0 }
         f.side_seen = watch
         f.side_wide = total
+        moved = true
     }
     f.side_at = std.num.clamp(f.side_at, 0, most)
+    if moved && f.trace { f.note_places(u, lefts, trail, here) }
     if most > 0 { u.clip(Rect { x: area.x - 3, y: area.y - 4, w: area.w + 6, h: area.h + 8 }) }
     for i in 0..f.places.len() {
         let r = Rect { x: area.x + lefts[i].0 - f.side_at, y: area.y, w: lefts[i].1, h: area.h }
@@ -185,6 +188,23 @@ priv fn Files.draw_places(mut f: Files, mut u: Ui) needs { Host } {
         if u.pressed || !focused { u.focus = LIST }
         f.go(to)
     }
+}
+
+// The middle of every place and folder up there, for the tests to press.
+priv fn Files.note_places(f: Files, u: Ui, lefts: Vec<(i32, i32)>, trail: Vec<(str, Vec<u8>, i32)>, here: u64) needs { Host, std.sys.Stdio } {
+    let line = "chips"
+    for i in 0..lefts.len() {
+        let x = INSET + lefts[i].0 - f.side_at + 11
+        let wide = u.firm_width(f.places[i].label)
+        line.push(" ${f.places[i].label.replace(" ", "_")}=${x + wide / 2}")
+        if i != here { continue }
+        x += wide + 18
+        for part in trail {
+            line.push(" ${part.0.replace(" ", "_")}=${x + part.2 / 2}")
+            x += part.2 + 18
+        }
+    }
+    f.note(line)
 }
 
 priv fn Files.row_picture(mut f: Files, u: Ui, at: Rect, i: u64) -> bool needs { Host } {

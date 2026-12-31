@@ -704,21 +704,3 @@ fn slider_percent(bar: Rect, x: i32) -> i32 {
     let rel = std.num.clamp(x - bar.x, 0, bar.w)
     (rel * 100 + bar.w / 2) / bar.w
 }
-
-// A level that shows for a moment, low on the screen where it covers little.
-fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
-    let t = c.t
-    let wide = std.num.min(c.px(280), w - c.px(40))
-    if wide < c.px(140) { return }
-    let p = Rect { x: (w - wide) / 2, y: h - c.px(96), w: wide, h: c.px(48) }
-    c.card(p, R_CARD)
-    let icon = match osd.kind {
-        .Brightness => Icon.Sun,
-        .Mic => Icon.Mic,
-        _ => if osd.muted || osd.percent == 0 { Icon.Mute } else { Icon.Sound },
-    }
-    c.icon(Rect { x: p.x + c.px(14), w: c.px(20), ..p }, 16, if osd.muted { t.muted } else { t.text }, icon)
-    let thick = std.num.max(2, c.px(9) / 2)
-    c.level(Rect { x: p.x + c.px(46), y: p.y + (p.h - thick) / 2, w: p.w - c.px(104), h: thick }, osd.percent, if osd.muted { t.faint() } else { t.fill() })
-    c.firm().words_right(Rect { w: p.w - c.px(18), ..p }, t.muted, if osd.muted { "Off" } else { "${osd.percent}%" })
-}

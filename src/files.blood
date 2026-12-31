@@ -981,6 +981,7 @@ priv fn Files.act(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: T
         .GoTo => f.type_path(mut u),
         .Sort { column } => {
             f.sort = Sorting { column, down: if f.sort.column == column { !f.sort.down } else { column != 0 } }
+            f.note("sorted by ${if column == 0 { "name" } else if column == 1 { "size" } else { "date" }}")
             f.rearrange()
         },
     }

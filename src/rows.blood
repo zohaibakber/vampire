@@ -1,5 +1,11 @@
 namespace vampire
 
+// Drawn by Canvas.icon.
+@derive(Copy, Eq, Show)
+enum Icon { Search, Network, Sound, Mute, Bluetooth, Bell, Power, Close, Zoom, Restore, Files, Settings, Terminal,
+    Camera, Calculator, Monitor, Display, Lock, Moon, Sun, Exit, Restart, Check, Apps, Mark, Bolt, Mic,
+    Enter, Up, Left, Right, Choose, Disk, List, Windows, Keyboard, Keys, Info, Palette, Plus, Minus, Trash, Folder }
+
 @derive(Eq, Show)
 struct Row {
     title: str

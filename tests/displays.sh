@@ -76,7 +76,7 @@ last() { [[ $(grep -E "^$2" "$tmp/$1.log" | tail -n 1) == "$3" ]]; }
 pixel() { import -window root -crop "1x1+$1+$2" -depth 8 txt:- | grep -o '#[0-9A-F]\{6\}'; }
 is_pixel() { [[ $(pixel "$1" "$2") == "$3" ]]; }
 uncovered() { ! is_pixel "$1" "$2" "$covered"; }
-red='#C00000' green='#00C000' blue='#0000C0' yellow='#C0C000' covered='#110F15'
+red='#C00000' green='#00C000' blue='#0000C0' yellow='#C0C000' covered='#0F0F10'
 
 Xvfb -displayfd 3 -screen 0 4480x1080x24 -nolisten tcp 3>"$tmp/display" 2>"$tmp/xvfb.log" &
 pids+=("$!")

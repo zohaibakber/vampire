@@ -74,7 +74,7 @@ start_client() {
     WAYLAND_DISPLAY=$socket "$tmp/layer" show >"$tmp/$1.log" 2>&1 &
     client=$!
     pids+=("$client")
-    await "$1 window" has "$1" 'ready app 1016 (556|594)'
+    await "$1 window" has "$1" 'ready app 1024 (576|614)'
     await "$1 wall" has "$1" 'configure wall 1040 660'
     await "$1 bar" has "$1" 'configure bar 1040 4'
 }
@@ -82,7 +82,7 @@ start_client() {
 start_client app
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
-await 'background layer below the windows' is_pixel 2 300 '#203040'
+await 'background layer below the windows' is_pixel 2 12 '#203040'
 await 'window above the background layer' is_pixel 500 332 '#00A000'
 await 'top layer above the desktop' is_pixel 500 1 '#FF00FF'
 await 'keyboard on the window' keyboard app app
@@ -141,7 +141,7 @@ await 'dock at the bottom edge' is_pixel 520 640 '#00FFFF'
 await 'clicking a window takes it back' keyboard app app
 "$tmp/xtest" click 520 640
 await 'clicking the dock returns it' keyboard app dock
-has app 'ready app 502 (556|594)' && { echo 'FAIL: a layer surface became a window' >&2; exit 1; }
+has app 'ready app 508 (576|614)' && { echo 'FAIL: a layer surface became a window' >&2; exit 1; }
 
 kill -KILL "$client"
 wait "$client" 2>/dev/null || true

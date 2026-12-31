@@ -345,8 +345,9 @@ priv fn Files.put_down(mut f: Files, u: Ui, jobs: std.sync.Channel<Job>) -> bool
 
 fn draw_chip(u: Ui, r: Rect, label: str) needs { Host } {
     let t = u.theme()
-    u.card(r, 8, t.raised, t.accent)
-    u.text(Rect { x: r.x + 12, w: r.w - 16, ..r }, t.text, label)
+    u.round(r, R_ROW, t.raised)
+    u.s.canvas.rim(u.screen(r), R_ROW, true)
+    u.text(Rect { x: r.x + 12, w: r.w - 16, ..r }, t.title(), label)
 }
 
 fn Files.draw_drag(f: Files, u: Ui) needs { Host } {

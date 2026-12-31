@@ -100,6 +100,7 @@ extern service Host {
     fn onto(r: Renderer, t: Option<Texture>) -> bool = "SDL_SetRenderTarget"
     fn texture_size(t: Texture, mut w: f32, mut h: f32) -> bool = "SDL_GetTextureSize"
     fn draw_texture(r: Renderer, t: Texture, from: BoxF, to: BoxF) -> bool = "scene_picture"
+    fn photo(r: Renderer, t: Texture, from: BoxF, to: BoxF, radius: i32) = "scene_photo"
     fn free_texture(t: Texture) = "scene_free_texture"
 
     fn fonts() -> bool = "TTF_Init"

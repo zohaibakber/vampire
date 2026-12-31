@@ -1,0 +1,175 @@
+namespace vampire
+
+// The rows a settings page is made of: a hairline, what it is on the left and its control on the right.
+
+@derive(Copy)
+struct Column { view: Rect, x: i32, y: i32, w: i32, top: i32 }
+
+fn Column.row(mut c: Column, h: i32) -> Option<Rect> {
+    let r = Rect { x: c.x, y: c.y, w: c.w, h }
+    c.y += h
+    if r.y + r.h >= c.view.y && r.y <= c.view.y + c.view.h { .Some(r) } else { .None }
+}
+
+fn Column.gap(mut c: Column, h: i32) { c.y += h }
+fn Column.height(c: Column) -> i32 { c.y - c.top + 16 }
+
+const LINE_ROW: i32 = 36
+priv const RESET_FROM: u64 = 100000
+
+fn page_heading(u: Ui, mut c: Column, text: str) needs { Host } {
+    if c.row(34) is .Some(r) { u.title(Rect { h: 28, ..r }, u.theme().title(), text) }
+}
+
+fn section(u: Ui, mut c: Column, text: str) needs { Host } {
+    c.gap(18)
+    if c.row(28) is .Some(r) { u.firm(Rect { h: 24, ..r }, u.theme().muted, text) }
+}
+
+fn remark(u: Ui, mut c: Column, text: str) needs { Host } {
+    if c.row(26) is .Some(r) { u.caption(Rect { y: r.y + 1, ..r }, u.theme().muted, text) }
+}
+
+// Draws the hairline and the label, and gives back the row for its control. A setting of one's own can be put back:
+// the arrow for it shows while the pointer or the keyboard is on the row.
+fn SettingsApp.line(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64) -> Option<Rect> needs { Host } {
+    let t = u.theme()
+    let .Some(r) = c.row(LINE_ROW) else { return .None }
+    u.rule(r.x, r.y, r.w)
+    u.text(Rect { w: r.w * 3 / 5, ..r }, t.text, label)
+    if !at.key.is_empty() && app.user_has(at) {
+        let back = Rect { x: r.x + u.width(label) + 8, y: r.y + 7, w: 22, h: 22 }
+        let focused = u.reach(RESET_FROM + id, back)
+        if focused { u.focus_ring(back, 7) }
+        if u.over(back) { u.film(back, 7, t.veil(26, 16)) }
+        if focused || u.over(r) || u.focus == id { u.icon(back, 13, if u.over(back) { t.text } else { t.muted }, .Restart) }
+        if u.activated(focused, back) { app.reset(at) }
+    }
+    .Some(r)
+}
+
+fn SettingsApp.slider_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64,
+    lo: i32, hi: i32, step: i32, current: i32, said: |i32| -> str, written: |i32| -> str) needs { Host }
+{
+    let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
+    let val = if app.slider_id == id { app.slider_val } else { current }
+    let long = std.num.min(130, r.w * 38 / 100)
+    let changed = u.slider(id, Rect { x: r.x + r.w - 58 - long - 12, y: r.y, w: long + 24, h: r.h }, mut val, lo, hi, step)
+    u.caption_right(r, u.theme().muted, if val == current && !changed && app.slider_id != id { said(current) } else { said(val) })
+    if changed {
+        if u.drag == id && u.held {
+            app.slider_id = id
+            app.slider_val = val
+        } else {
+            app.slider_id = 0
+            app.change(at, written(val))
+        }
+    }
+    if app.slider_id == id && !u.held {
+        app.slider_id = 0
+        app.change(at, written(val))
+    }
+}
+
+fn SettingsApp.toggle_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64, now: bool) needs { Host } {
+    let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
+    let on = now
+    if u.toggle(id, r, mut on) { app.change(at, if on { "true" } else { "false" }) }
+}
+
+// What is chosen, with the arrows that say there is more to choose from. True when it is pressed.
+fn choice(mut u: Ui, id: u64, r: Rect, value: str) -> bool needs { Host } {
+    let t = u.theme()
+    let wide = std.num.min(r.w * 3 / 5, u.caption_width(value) + 24)
+    let on = Rect { x: r.x + r.w - wide, y: r.y + 5, w: wide, h: r.h - 10 }
+    let focused = u.reach(id, on)
+    let around = Rect { x: on.x - 7, w: on.w + 11, ..on }
+    if focused { u.focus_ring(around, R_CONTROL) }
+    if u.over(on) || u.pressed_on(focused, on) { u.film(around, R_CONTROL, t.veil(18, 12)) }
+    u.caption_right(Rect { w: on.w - 18, ..on }, if u.over(on) { t.text } else { t.muted }, value)
+    u.icon(Rect { x: on.x + on.w - 13, w: 13, ..on }, 13, t.muted, .Choose)
+    u.activated(focused, on)
+}
+
+// A short list opens as a menu beneath its row. Gives back the place of the one that was chosen.
+fn menu_choice(mut u: Ui, id: u64, r: Rect, names: Vec<str>, now: u64, value: str) -> Option<u64> needs { Host } {
+    let picked = u.chosen(id)
+    if choice(mut u, id, r, value) { u.show_menu(id, Rect { x: r.x + r.w - 168, y: r.y + r.h - 2, w: 176, h: 0 }, names, now) }
+    picked
+}
+
+// Words are kept as soon as they are entered or left. Escape lets them go.
+fn SettingsApp.words_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64, now: str, hint: str) needs { Host } {
+    let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
+    let wide = std.num.min(300, r.w * 55 / 100)
+    if app.words(mut u, id, Rect { x: r.x + r.w - wide, y: r.y + 4, w: wide, h: r.h - 8 }, now, hint) is .Some(next) {
+        app.change(at, format_toml_str(next.trim()))
+    }
+}
+
+fn SettingsApp.words(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, now: str, hint: str) -> Option<str> needs { Host } {
+    let text = if app.edit_id == id { app.edit_text.clone() } else { now.clone() }
+    if u.focus == id && u.kind == KEY_DOWN && u.key == KEY_ESCAPE {
+        app.edit_id = 0
+        u.focus = SEARCH
+        u.refresh()
+        return .None
+    }
+    let _ = u.field(id, r, mut text, hint)
+    let enter = u.focus == id && u.kind == KEY_DOWN && (u.key == KEY_RETURN || u.key == KEY_KP_ENTER)
+    if u.focus == id && !enter {
+        app.edit_id = id
+        app.edit_text = text
+        return .None
+    }
+    if app.edit_id != id { return .None }
+    app.edit_id = 0
+    if text == now { .None } else { .Some(text) }
+}
+
+// A row that stands for something and can be pressed as a whole.
+fn row_button(mut u: Ui, id: u64, r: Rect) -> bool needs { Host } {
+    let around = Rect { x: r.x - 8, w: r.w + 16, ..r }
+    let focused = u.reach(id, around)
+    if focused { u.focus_ring(inset(around, 1), R_ROW - 1) }
+    if u.over(around) { u.film(around, R_ROW, u.theme().veil(13, 9)) }
+    u.activated(focused, around)
+}
+
+// A long list takes the page's place, with the header to filter it.
+fn SettingsApp.draw_choices(mut app: SettingsApp, mut u: Ui, mut c: Column, items: Vec<(str, str, bool)>) -> Option<str> needs { Host } {
+    let t = u.theme()
+    let q = std.text.lower(app.search.trim())
+    let hits: Vec<u64> = []
+    for i in 0..items.len() {
+        if q.is_empty() || std.text.lower(items[i].0).contains(q) || std.text.lower(items[i].1).contains(q) { hits.push(i) }
+    }
+    app.walk(u, hits.len(), ROW_TALL)
+    if hits.is_empty() { remark(u, mut c, "Nothing matches.") }
+    let picked: Option<str> = .None
+    for k in 0..hits.len() {
+        let .Some(r) = c.row(ROW_TALL) else { continue }
+        let it = items[hits[k]]
+        let on = Rect { x: r.x - 12, w: r.w + 24, ..r }
+        if u.item(on, k == app.cursor) == .Click { picked = .Some(it.0.clone()) }
+        u.text(Rect { w: r.w - 24, ..r }, if k == app.cursor { t.title() } else { t.text }, it.1)
+        if it.2 { u.icon(Rect { x: r.x + r.w - 16, w: 16, ..r }, 14, t.text, .Check) }
+        if k == app.cursor && app.entered(u) { picked = .Some(it.0.clone()) }
+    }
+    picked
+}
+
+// The arrow keys move through what the header is filtering.
+fn SettingsApp.walk(mut app: SettingsApp, u: Ui, count: u64, tall: i32) {
+    if count == 0 { app.cursor = 0; return }
+    if u.focus == SEARCH && u.menu is .None && u.kind == KEY_DOWN && u.mods == 0 {
+        if u.key == KEY_ARROW_DOWN { app.cursor = if app.cursor + 1 < count { app.cursor + 1 } else { 0 } }
+        if u.key == KEY_ARROW_UP { app.cursor = if app.cursor > 0 { app.cursor - 1 } else { count - 1 } }
+        if u.key == KEY_ARROW_DOWN || u.key == KEY_ARROW_UP { app.follow = .Some(34 + app.cursor.to_i32() * tall) }
+    }
+    app.cursor = std.num.min(app.cursor, count - 1)
+}
+
+fn SettingsApp.entered(app: SettingsApp, u: Ui) -> bool {
+    u.focus == SEARCH && u.menu is .None && u.kind == KEY_DOWN && u.mods == 0 && (u.key == KEY_RETURN || u.key == KEY_KP_ENTER)
+}

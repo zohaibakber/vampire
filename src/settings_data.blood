@@ -2,21 +2,28 @@ namespace vampire
 
 @derive(Copy, Eq, Show)
 enum Page {
-    Appearance, Displays, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Panels, About
+    Appearance, Displays, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Network, Sound, About
 }
 
-const PAGES: [Page; 10] = [
-    .Appearance, .Displays, .Windows, .Panel, .Keyboard, .Shortcuts, .Apps, .LockPower, .Panels, .About
+const PAGES: [Page; 11] = [
+    .Appearance, .Displays, .Windows, .Panel, .Keyboard, .Shortcuts, .Apps, .LockPower, .Network, .Sound, .About
 ]
 
-const PAGE_NAMES: [str; 10] = [
-    "Appearance", "Displays", "Windows", "Panel", "Keyboard", "Shortcuts",
-    "Apps", "Lock & power", "Network & sound", "About",
+const PAGE_NAMES: [str; 11] = [
+    "Appearance", "Displays", "Windows", "Top bar", "Keyboard", "Shortcuts",
+    "Apps", "Lock and power", "Network", "Sound", "About",
 ]
 
 fn page_index(p: Page) -> u64 {
     for i in 0..PAGES.len { if PAGES[i] == p { return i } }
     0
+}
+
+fn page_icon(p: Page) -> Icon {
+    match p {
+        .Appearance => .Palette, .Displays => .Display, .Windows => .Windows, .Panel => .List, .Keyboard => .Keyboard,
+        .Shortcuts => .Keys, .Apps => .Apps, .LockPower => .Lock, .Network => .Network, .Sound => .Sound, .About => .Info,
+    }
 }
 
 fn page_title(p: Page) -> str { PAGE_NAMES[page_index(p)].clone() }
@@ -30,70 +37,52 @@ fn parse_page(arg: str) -> Option<Page> {
         "keyboard" | "input" => .Some(.Keyboard),
         "shortcuts" | "keys" | "keybindings" => .Some(.Shortcuts),
         "apps" | "applications" | "autostart" => .Some(.Apps),
-        "lock" | "power" | "lock-power" => .Some(.LockPower),
-        "network" | "bluetooth" | "sound" | "panels" => .Some(.Panels),
+        "lock" | "power" | "lock-power" | "battery" => .Some(.LockPower),
+        "network" | "bluetooth" | "panels" => .Some(.Network),
+        "sound" | "volume" => .Some(.Sound),
         "about" | "system" => .Some(.About),
         _ => .None,
     }
 }
 
-enum SettingKind {
-    Slider { lo: i32, hi: i32, step: i32, unit: str }
-    Toggle { desc: str }
-    Choice { options: Vec<str> }
-    Custom
-}
-
-struct SettingDef {
-    page: Page
-    title: str
-    keywords: str
-    section: str
-    key: str
-    kind: SettingKind
-}
+// Everything there is to find, and the page it is on.
+struct SettingDef { page: Page, title: str, keywords: str, section: str, key: str }
 
 fn setting_catalog() -> Vec<SettingDef> {
     [
-        SettingDef { page: .Appearance, title: "Appearance", keywords: "dark light mode os system theme", section: "theme", key: "appearance", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Theme presets", keywords: "dark light palette", section: "theme", key: "", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Accent colour", keywords: "color highlight", section: "theme", key: "accent", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Background colour", keywords: "color", section: "theme", key: "background", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Surface colour", keywords: "panel color", section: "theme", key: "surface", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Raised colour", keywords: "button color", section: "theme", key: "raised", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Line colour", keywords: "border divider color", section: "theme", key: "line", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Text colour", keywords: "foreground color", section: "theme", key: "text", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Muted text colour", keywords: "secondary color", section: "theme", key: "muted", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Font family", keywords: "typeface", section: "theme", key: "font", kind: .Custom },
-        SettingDef { page: .Appearance, title: "Font size", keywords: "scale text", section: "theme", key: "font_size", kind: .Slider { lo: 8, hi: 32, step: 1, unit: " px" } },
-        SettingDef { page: .Appearance, title: "App scale", keywords: "density fractional zoom", section: "theme", key: "app_scale", kind: .Slider { lo: 100, hi: 400, step: 5, unit: "%" } },
-        SettingDef { page: .Appearance, title: "Wallpaper", keywords: "background image picture night", section: "theme", key: "wallpaper", kind: .Custom },
-        SettingDef { page: .Displays, title: "Display arrangement", keywords: "monitors screens order primary left right", section: "display", key: "order", kind: .Custom },
-        SettingDef { page: .Displays, title: "Resolution and refresh rate", keywords: "monitors screens mode hz fps", section: "display", key: "mode", kind: .Custom },
-        SettingDef { page: .Displays, title: "Enable or disable display", keywords: "monitors screens off on power", section: "display", key: "off", kind: .Custom },
-        SettingDef { page: .Windows, title: "Workspaces", keywords: "desktops virtual count", section: "layout", key: "workspaces", kind: .Slider { lo: 1, hi: 10, step: 1, unit: "" } },
-        SettingDef { page: .Windows, title: "Window gap", keywords: "padding margin spacing", section: "layout", key: "gap", kind: .Slider { lo: 0, hi: 64, step: 1, unit: " px" } },
-        SettingDef { page: .Windows, title: "First window width", keywords: "split percent master tile", section: "layout", key: "split_percent", kind: .Slider { lo: 20, hi: 80, step: 1, unit: "%" } },
-        SettingDef { page: .Panel, title: "Show top bar", keywords: "waybar hide show", section: "panel", key: "show", kind: .Toggle { desc: "Turn off to run your own panel, such as Waybar." } },
-        SettingDef { page: .Panel, title: "24-hour clock", keywords: "time am pm format", section: "panel", key: "clock_24h", kind: .Toggle { desc: "Show 14:30 instead of 2:30 PM." } },
-        SettingDef { page: .Panel, title: "Reduce motion", keywords: "animation transitions", section: "panel", key: "reduce_motion", kind: .Toggle { desc: "Open and close panels instantly." } },
-        SettingDef { page: .Panel, title: "Key hints", keywords: "bottom bar reminders", section: "panel", key: "hints", kind: .Toggle { desc: "Show the bottom bar with shortcut reminders." } },
-        SettingDef { page: .Keyboard, title: "Mod key", keywords: "super alt ctrl modifier", section: "keyboard", key: "mod", kind: .Choice { options: ["Super", "Alt", "Ctrl"] } },
-        SettingDef { page: .Keyboard, title: "Keyboard layout", keywords: "xkb language us de", section: "keyboard", key: "layout", kind: .Custom },
-        SettingDef { page: .Keyboard, title: "Keyboard variant", keywords: "xkb dvorak colemak", section: "keyboard", key: "variant", kind: .Custom },
-        SettingDef { page: .Keyboard, title: "Keyboard options", keywords: "xkb caps escape compose", section: "keyboard", key: "options", kind: .Custom },
-        SettingDef { page: .Keyboard, title: "Repeat rate", keywords: "speed typing", section: "keyboard", key: "repeat_rate", kind: .Slider { lo: 0, hi: 100, step: 1, unit: " /s" } },
-        SettingDef { page: .Keyboard, title: "Repeat delay", keywords: "typing", section: "keyboard", key: "repeat_delay", kind: .Slider { lo: 100, hi: 2000, step: 25, unit: " ms" } },
-        SettingDef { page: .Shortcuts, title: "Keyboard shortcuts", keywords: "keys hotkeys bindings run command", section: "keys", key: "", kind: .Custom },
-        SettingDef { page: .Apps, title: "App launcher", keywords: "switchblade builtin menu", section: "apps", key: "launcher", kind: .Custom },
-        SettingDef { page: .Apps, title: "Terminal", keywords: "emulator shell foot kitty", section: "apps", key: "terminal", kind: .Custom },
-        SettingDef { page: .Apps, title: "Screenshots folder", keywords: "screenshot path", section: "screenshot", key: "folder", kind: .Custom },
-        SettingDef { page: .Apps, title: "Start at login", keywords: "autostart startup session", section: "session", key: "autostart", kind: .Custom },
-        SettingDef { page: .LockPower, title: "Lock after idle", keywords: "screen timeout minutes power", section: "lock", key: "after_minutes", kind: .Custom },
-        SettingDef { page: .Panels, title: "Network panel", keywords: "wifi ethernet vpn", section: "", key: "", kind: .Custom },
-        SettingDef { page: .Panels, title: "Bluetooth panel", keywords: "audio devices pairing", section: "", key: "", kind: .Custom },
-        SettingDef { page: .Panels, title: "Sound panel", keywords: "audio volume speaker mic", section: "", key: "", kind: .Custom },
-        SettingDef { page: .About, title: "About Vampire", keywords: "version processor cpu memory graphics gpu config paths", section: "", key: "", kind: .Custom },
+        SettingDef { page: .Appearance, title: "Dark or light", keywords: "dark light mode theme appearance system", section: "theme", key: "appearance" },
+        SettingDef { page: .Appearance, title: "Text size", keywords: "font scale bigger smaller", section: "theme", key: "font_size" },
+        SettingDef { page: .Appearance, title: "Accent", keywords: "color colour highlight blue violet pink orange green graphite", section: "theme", key: "accent" },
+        SettingDef { page: .Appearance, title: "Wallpaper", keywords: "background image picture folds", section: "theme", key: "wallpaper" },
+        SettingDef { page: .Appearance, title: "Reduce motion", keywords: "animation transitions", section: "panel", key: "reduce_motion" },
+        SettingDef { page: .Appearance, title: "Window gap", keywords: "padding margin spacing", section: "layout", key: "gap" },
+        SettingDef { page: .Appearance, title: "Font", keywords: "typeface family inter", section: "theme", key: "font" },
+        SettingDef { page: .Appearance, title: "Size of other apps", keywords: "density fractional zoom scale", section: "theme", key: "app_scale" },
+        SettingDef { page: .Displays, title: "Arrangement of displays", keywords: "monitors screens order primary left right", section: "display", key: "order" },
+        SettingDef { page: .Displays, title: "Resolution and refresh rate", keywords: "monitors screens mode hz fps", section: "display", key: "mode" },
+        SettingDef { page: .Displays, title: "Turn a display off", keywords: "monitors screens on power disable enable", section: "display", key: "off" },
+        SettingDef { page: .Displays, title: "Brightness", keywords: "backlight screen dim", section: "", key: "" },
+        SettingDef { page: .Windows, title: "Workspaces", keywords: "desktops virtual count", section: "layout", key: "workspaces" },
+        SettingDef { page: .Windows, title: "Width of the first window", keywords: "split percent master tile", section: "layout", key: "split_percent" },
+        SettingDef { page: .Panel, title: "Show the top bar", keywords: "waybar hide show panel", section: "panel", key: "show" },
+        SettingDef { page: .Panel, title: "24-hour clock", keywords: "time am pm format", section: "panel", key: "clock_24h" },
+        SettingDef { page: .Panel, title: "Reminders of the keys", keywords: "hints bottom bar", section: "panel", key: "hints" },
+        SettingDef { page: .Keyboard, title: "Mod key", keywords: "super alt ctrl modifier", section: "keyboard", key: "mod" },
+        SettingDef { page: .Keyboard, title: "Keyboard layout", keywords: "xkb language us de", section: "keyboard", key: "layout" },
+        SettingDef { page: .Keyboard, title: "Keyboard variant", keywords: "xkb dvorak colemak", section: "keyboard", key: "variant" },
+        SettingDef { page: .Keyboard, title: "Keyboard options", keywords: "xkb caps escape compose", section: "keyboard", key: "options" },
+        SettingDef { page: .Keyboard, title: "Repeat rate", keywords: "speed typing", section: "keyboard", key: "repeat_rate" },
+        SettingDef { page: .Keyboard, title: "Repeat delay", keywords: "typing", section: "keyboard", key: "repeat_delay" },
+        SettingDef { page: .Shortcuts, title: "Keyboard shortcuts", keywords: "keys hotkeys bindings run command", section: "keys", key: "" },
+        SettingDef { page: .Apps, title: "Launcher", keywords: "switchblade builtin menu app", section: "apps", key: "launcher" },
+        SettingDef { page: .Apps, title: "Terminal", keywords: "emulator shell foot kitty", section: "apps", key: "terminal" },
+        SettingDef { page: .Apps, title: "Where screenshots go", keywords: "screenshot path folder", section: "screenshot", key: "folder" },
+        SettingDef { page: .Apps, title: "Start with Vampire", keywords: "autostart startup session login", section: "session", key: "autostart" },
+        SettingDef { page: .LockPower, title: "Lock when nothing is touched", keywords: "screen timeout minutes power idle", section: "lock", key: "after_minutes" },
+        SettingDef { page: .Network, title: "Wi-Fi and Ethernet", keywords: "wifi network vpn", section: "", key: "" },
+        SettingDef { page: .Network, title: "Bluetooth", keywords: "devices pairing headphones", section: "", key: "" },
+        SettingDef { page: .Sound, title: "Volume and output", keywords: "audio speaker mic input", section: "", key: "" },
+        SettingDef { page: .About, title: "About Vampire", keywords: "version processor cpu memory graphics gpu config paths system", section: "", key: "" },
     ]
 }
 
@@ -112,118 +101,21 @@ fn search_settings(catalog: Vec<SettingDef>, query: str) -> Vec<u64> {
 fn config_int(cfg: Config, section: str, key: str) -> i32 {
     match "$section.$key" {
         "theme.app_scale" => (cfg.scale() * 100 + 60) / 120,
-        "theme.font_size" => cfg.font_size, "layout.workspaces" => cfg.workspaces.to_i32(),
-        "layout.gap" => cfg.gap, "layout.split_percent" => cfg.split,
-        "keyboard.repeat_rate" => cfg.repeat_rate, "keyboard.repeat_delay" => cfg.repeat_delay,
-        "lock.after_minutes" => cfg.lock_after, _ => 0,
+        _ => 0,
     }
-}
-
-fn config_bool(cfg: Config, section: str, key: str) -> bool {
-    match "$section.$key" { "panel.show" => cfg.bar, "panel.clock_24h" => cfg.clock_24h, "panel.hints" => cfg.hints, "panel.reduce_motion" => cfg.reduce_motion, _ => false }
 }
 
 fn config_str(cfg: Config, section: str, key: str) -> str {
     match "$section.$key" {
         "keyboard.mod" => if cfg.main == SUPER { "Super" } else if cfg.main == CTRL { "Ctrl" } else { "Alt" },
         "keyboard.layout" => cfg.layout.clone(), "keyboard.variant" => cfg.variant.clone(),
-        "keyboard.options" => cfg.options.clone(), "theme.wallpaper" => cfg.wallpaper.clone(),
-        "apps.launcher" => cfg.launcher.clone(), "apps.terminal" => cfg.terminal.clone(),
-        "screenshot.folder" => cfg.shots.clone(), _ => "",
+        "keyboard.options" => cfg.options.clone(), _ => "",
     }
 }
 
-struct ThemePreset { name: str, theme: Theme }
-
-fn theme_presets() -> Vec<ThemePreset> {
-    [
-        ThemePreset { name: "Vampire", theme: Theme {} },
-        ThemePreset { name: "Midnight", theme: Theme { background: 0x0F141B, surface: 0x161D27, raised: 0x1F2937, line: 0x334155, text: 0xF1F5F9, muted: 0x94A3B8, accent: 0x38BDF8 } },
-        ThemePreset { name: "Forest", theme: Theme { background: 0x101714, surface: 0x17211C, raised: 0x212F28, line: 0x354A3F, text: 0xEEF6F1, muted: 0x9CB5A7, accent: 0x4ADE80 } },
-        ThemePreset { name: "Amber", theme: Theme { background: 0x16120F, surface: 0x201A15, raised: 0x2C241D, line: 0x46392E, text: 0xF7F1EA, muted: 0xB8A898, accent: 0xF59E0B } },
-        ThemePreset { name: "Paper", theme: Theme { background: 0xF6F5F2, surface: 0xFFFFFF, raised: 0xEAE7E0, line: 0xD4CFC4, text: 0x1C1917, muted: 0x645E56, accent: 0xE11D48 } },
-        ThemePreset { name: "Snow", theme: Theme { background: 0xF4F7FB, surface: 0xFFFFFF, raised: 0xE6EDF5, line: 0xCBD5E1, text: 0x0F172A, muted: 0x475569, accent: 0x2563EB } },
-    ]
-}
-
-fn base_theme_for(want_dark: bool) -> Theme {
-    let target = if want_dark { "Vampire" } else { "Paper" }
-    for p in theme_presets() { if p.name == target { return p.theme } }
-    Theme {}
-}
-
-fn plan_appearance(cfg: Config, want_dark: bool) -> Vec<TomlChange> {
-    let edits: Vec<TomlChange> = [
-        .Set {
-            at: TomlKey { section: "theme", key: "appearance" }
-            value: format_toml_str(if want_dark { "dark" } else { "light" })
-        }
-    ]
-    if is_light_rgb(cfg.theme.background) == want_dark {
-        let base = base_theme_for(want_dark)
-        for k in 1..COLOR_KEYS.len {
-            edits.push(.Set {
-                at: TomlKey { section: "theme", key: COLOR_KEYS[k].0.clone() }
-                value: format_toml_str(format_hex(theme_color_at(base, k)))
-            })
-        }
-    }
-    edits
-}
-
-const COLOR_KEYS: [(str, str); 7] = [
-    ("accent", "Accent"), ("background", "Background"), ("surface", "Surface"),
-    ("raised", "Raised"), ("line", "Line"), ("text", "Text"), ("muted", "Muted text"),
-]
-
-const QUICK_SWATCHES: [u32; 12] = [
-    0xFF617B, 0xE11D48, 0xF97316, 0xF59E0B, 0x4ADE80, 0x10B981,
-    0x06B6D4, 0x38BDF8, 0x2563EB, 0x8B5CF6, 0xEC4899, 0xF6EEF0,
-]
-
-fn theme_color_at(t: Theme, idx: u64) -> u32 {
-    match idx {
-        0 => t.accent, 1 => t.background, 2 => t.surface,
-        3 => t.raised, 4 => t.line, 5 => t.text, _ => t.muted,
-    }
-}
-
-fn format_hex(rgb: u32) -> str { "#${std.text.fmt_hex_u64((rgb & 0xFFFFFF).to_u64(), 6)}" }
-
-fn parse_hex(s: str) -> Option<u32> {
-    let trimmed = s.trim()
-    let digits = trimmed.strip_prefix("#") ?? trimmed
-    if digits.len() != 6 { return .None }
-    let n = std.num.parse_u64_radix(digits, 16) ?? std.u64.MAX
-    if n <= 0xFFFFFF { .Some(n.to_u32()) } else { .None }
-}
-
-fn rgb_to_hsv(rgb: u32) -> (i32, i32, i32) {
-    let r = ((rgb >> 16) & 0xFF).to_i32()
-    let g = ((rgb >> 8) & 0xFF).to_i32()
-    let b = (rgb & 0xFF).to_i32()
-    let mx = std.num.max(r, std.num.max(g, b))
-    let d = mx - std.num.min(r, std.num.min(g, b))
-    let h = if d == 0 { 0 }
-        else if mx == r { ((g - b) * 60 / d + 360) % 360 }
-        else if mx == g { (b - r) * 60 / d + 120 }
-        else { (r - g) * 60 / d + 240 }
-    let s = if mx == 0 { 0 } else { (d * 100 + mx / 2) / mx }
-    (std.num.clamp(h, 0, 359), std.num.clamp(s, 0, 100), std.num.clamp((mx * 100 + 127) / 255, 0, 100))
-}
-
-fn hsv_to_rgb(h: i32, s: i32, v: i32) -> u32 {
-    let hh = ((h % 360) + 360) % 360
-    let c = std.num.clamp(v, 0, 100) * std.num.clamp(s, 0, 100) * 255 / 10000
-    let rem = (hh % 120) - 60
-    let x = c * (60 - if rem < 0 { -rem } else { rem }) / 60
-    let m = std.num.clamp(v, 0, 100) * 255 / 100 - c
-    let (r1, g1, b1): (i32, i32, i32) = if hh < 60 { (c, x, 0) }
-        else if hh < 120 { (x, c, 0) } else if hh < 180 { (0, c, x) }
-        else if hh < 240 { (0, x, c) } else if hh < 300 { (x, 0, c) } else { (c, 0, x) }
-    (std.num.clamp(r1 + m, 0, 255).to_u32() << 16)
-        | (std.num.clamp(g1 + m, 0, 255).to_u32() << 8)
-        | std.num.clamp(b1 + m, 0, 255).to_u32()
+// Colours of one's own stay in the file. They are used again when they fit the appearance.
+fn plan_appearance(dark: bool) -> Vec<TomlChange> {
+    [.Set { at: TomlKey { section: "theme", key: "appearance" }, value: format_toml_str(if dark { "dark" } else { "light" }) }]
 }
 
 fn parse_font_families(raw: str) -> Vec<str> {

@@ -1,19 +1,21 @@
 namespace vampire
 
 @derive(Copy, Eq)
-enum Picker { None, Font, Layout, Variant, Options }
+enum Picker { None, Font, Wallpaper, Layout, Variant, Options }
 
-struct ListPicker { kind: Picker = .None, filter: str = "", scroll: i32 = 0 }
-
-@derive(Copy)
-struct Hsv { h: i32 = 350, s: i32 = 62, v: i32 = 100 }
+const SEARCH: u64 = 10
+priv const FOOT_ACTS: u64 = 40
+priv const ACTIONS: u64 = 48
+priv const NAV_WIDE: i32 = 206
+priv const NAV_FROM: i32 = 620
+priv const PAGE_MOST: i32 = 640
 
 struct UndoEntry { before: str, after: str }
 
 struct AboutInfo { system: str = "", processor: str = "", memory: str = "", graphics: str = "" }
 
 struct CaptureState {
-    active: bool = false, cmd: str = "", label: str = "", is_new_run: bool = false
+    active: bool = false, cmd: str = "", label: str = ""
     conflict_chord: str = "", conflict_name: str = ""
 }
 
@@ -41,11 +43,13 @@ struct SettingsApp {
     slider_val: i32 = 0
     edit_id: u64 = 0
     edit_text: str = ""
-    color_picker: Option<u64> = .None
-    palette_open: bool = false
-    hsv: Hsv = Hsv {}
-    hsv_dirty: bool = false
-    picker: ListPicker = ListPicker {}
+    cursor: u64 = 0
+    follow: Option<i32> = .None
+    nav_at: i32 = 0
+    list: Picker = .None
+    own_launcher: bool = false
+    minis: Vec<(Option<Texture>, i32, i32)> = []
+    backlight: Backlight = Backlight {}
 
     fonts: Vec<str> = []
     thumbs: Vec<Thumb> = []
@@ -53,14 +57,13 @@ struct SettingsApp {
     about: AboutInfo = AboutInfo {}
     capture: CaptureState = CaptureState {}
     repeat_test: str = ""
-    new_run_cmd: str = ""
-    autostart_input: str = ""
     detected_terminal: str = ""
 
     displays: Vec<DisplayInfo> = []
     displays_connected: bool = false
     displays_raw: str = ""
     displays_at: u64 = 0
+    displays_until: u64 = 0
     selected_display: str = ""
     drag_display: DisplayDrag = DisplayDrag {}
     confirm_next: Option<str> = .None
@@ -72,24 +75,21 @@ fn SettingsApp.user_has(app: SettingsApp, at: TomlKey) -> bool {
     doc_get(doc, at) is .Some(_)
 }
 
-fn SettingsApp.toggle_picker(mut app: SettingsApp, kind: Picker) {
-    app.picker.kind = if app.picker.kind == kind { .None } else { kind }
-    app.picker.filter = ""
-    app.picker.scroll = 0
+fn SettingsApp.open_list(mut app: SettingsApp, kind: Picker) {
+    app.list = kind
+    app.search = ""
+    app.cursor = 0
+    app.scroll = 0
 }
 
-fn SettingsApp.draft_field(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, current: str, hint: str) -> (str, bool, bool) needs { Host } {
-    let active = u.focus == id
-    let text = if app.edit_id == id { app.edit_text.clone() } else { current.clone() }
-    let changed = u.field(id, r, mut text, hint)
-    if u.focus == id {
-        app.edit_id = id
-        app.edit_text = text.clone()
-    } else if active && app.edit_id == id {
-        app.edit_id = 0
-    }
-    let enter = u.focus == id && u.kind == KEY_DOWN && u.key == KEY_RETURN
-    (text, changed, enter)
+fn SettingsApp.show_page(mut app: SettingsApp, page: Page) {
+    app.page = page
+    app.list = .None
+    app.search = ""
+    app.cursor = 0
+    app.scroll = 0
+    app.edit_id = 0
+    if page == .Displays { app.displays_until = 0; app.displays_at = 0 }
 }
 
 fn SettingsApp.reload(mut app: SettingsApp) needs { std.sys.Fs, std.sys.Env } {
@@ -145,7 +145,7 @@ priv fn SettingsApp.save_due(mut app: SettingsApp, mut u: Ui) needs { Host, std.
                     deadline: Host.ticks() + DISPLAY_REVERT_MS, summary, just_opened: true,
                 }
             }
-            if app.page == .Displays { app.displays_at = 0 }
+            if app.page == .Displays { app.displays_until = 0; app.displays_at = 0 }
             app.reload()
             u.restyle()
             u.refresh()
@@ -184,7 +184,7 @@ priv fn SettingsApp.do_undo(mut app: SettingsApp, mut u: Ui) needs { Host, std.s
         let _ = app.undo.try_remove(app.undo.len() - 1)
         app.reload()
         u.restyle()
-        app.status = "Undid last change."
+        app.status = "Put back"
         app.status_error = false
         u.refresh()
     } catch {
@@ -210,7 +210,7 @@ fn open_in_editor(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Pro
     try {
         let detached = std.sys.spawn_io(cmd, opts)?.detach()
         match move detached {
-            .Ok { .. } => "Opened $path in $prog.",
+            .Ok { .. } => "Opened in $prog",
             .Err { error: std.sys.IoDetachError { child: leftover, .. } } => {
                 std.sys.IoChild.abort(move leftover)
                 "Could not detach $prog."
@@ -250,154 +250,211 @@ fn load_about(mut app: SettingsApp) needs { std.sys.Fs } {
     app.about.graphics = if gpu.is_empty() { "Unknown" } else { gpu }
 }
 
-priv fn draw_page_icon(u: Ui, p: Page, r: Rect, ink: u32) needs { Host } {
-    let cx = r.x + r.w / 2
-    let cy = r.y + r.h / 2
-    match p {
-        .Appearance => u.icon(r, 15, ink, .Moon),
-        .Displays => {
-            u.card(Rect { x: cx - 7, y: cy - 6, w: 14, h: 10 }, 2, 0, ink)
-            u.round(Rect { x: cx - 6, y: cy - 5, w: 12, h: 8 }, 1, u.theme().surface)
-            u.round(Rect { x: cx - 3, y: cy + 5, w: 6, h: 2 }, 1, ink)
-        },
-        .Windows => {
-            u.card(Rect { x: cx - 7, y: cy - 6, w: 14, h: 12 }, 2, u.theme().surface, ink)
-            u.fill(Rect { x: cx - 1, y: cy - 5, w: 1, h: 10 }, ink)
-        },
-        .Panel => {
-            u.card(Rect { x: cx - 7, y: cy - 6, w: 14, h: 12 }, 2, u.theme().surface, ink)
-            u.round(Rect { x: cx - 5, y: cy - 4, w: 10, h: 3 }, 1, ink)
-        },
-        .Keyboard => {
-            u.card(Rect { x: cx - 7, y: cy - 5, w: 14, h: 10 }, 2, u.theme().surface, ink)
-            u.round(Rect { x: cx - 4, y: cy + 1, w: 8, h: 2 }, 1, ink)
-            u.round(Rect { x: cx - 4, y: cy - 2, w: 2, h: 2 }, 1, ink)
-            u.round(Rect { x: cx - 1, y: cy - 2, w: 2, h: 2 }, 1, ink)
-            u.round(Rect { x: cx + 2, y: cy - 2, w: 2, h: 2 }, 1, ink)
-        },
-        .Shortcuts => u.icon(r, 15, ink, .Terminal),
-        .Apps => u.icon(r, 15, ink, .Apps),
-        .LockPower => u.icon(r, 15, ink, .Lock),
-        .Panels => u.icon(r, 15, ink, .Network),
-        .About => u.icon(r, 15, ink, .Settings),
-    }
+priv fn SettingsApp.step_page(mut app: SettingsApp, down: bool) {
+    let at = page_index(app.page)
+    let next = if down { std.num.min(at + 1, PAGES.len - 1) } else { at.saturating_sub(1) }
+    if next != at { app.show_page(PAGES[next]) }
 }
 
-priv fn SettingsApp.draw_sidebar(mut app: SettingsApp, mut u: Ui, side_w: i32) needs { Host, std.sys.Fs, std.sys.Env } {
+priv fn SettingsApp.draw_nav(mut app: SettingsApp, mut u: Ui, wide: i32) needs { Host } {
     let t = u.theme()
-    u.fill(Rect { x: 0, y: 0, w: side_w, h: u.h }, t.surface)
-    u.fill(Rect { x: side_w, y: 0, w: 1, h: u.h }, t.line)
-    let q = app.search.clone()
-    let hint = if side_w < 175 { "Search" } else { "Search settings" }
-    let _ = u.search_field(10, Rect { x: 10, y: 12, w: side_w - 20, h: 34 }, mut q, hint)
-    app.search = q
-    let reserve = if !app.undo.is_empty() { 48 } else { 10 }
-    let nav_h = std.num.clamp((u.h - 56 - reserve) / PAGES.len.to_i32(), 24, 34)
+    let area = Rect { x: 0, y: HEADER, w: wide, h: std.num.max(ROW_TALL, u.h - HEADER - FOOTER) }
+    let total = PAGES.len.to_i32() * ROW_TALL + 8
+    let at = page_index(app.page).to_i32() * ROW_TALL
+    if u.over(area) { app.nav_at += u.wheel * ROW_TALL }
+    if u.kind == KEY_DOWN || u.kind == EXPOSED {
+        if at < app.nav_at { app.nav_at = at }
+        if at + ROW_TALL + 8 > app.nav_at + area.h { app.nav_at = at + ROW_TALL + 8 - area.h }
+    }
+    app.nav_at = std.num.clamp(app.nav_at, 0, std.num.max(0, total - area.h))
+    u.clip(area)
+    let names = wide > 100
     for i in 0..PAGES.len {
         let p = PAGES[i]
-        let r = Rect { x: 8, y: 56 + i.to_i32() * nav_h, w: side_w - 16, h: nav_h - 3 }
-        let sel = app.search.is_empty() && app.page == p
-        let focused = u.reach(20 + i, r)
-        let over = u.over(r)
-        let down = u.pressed_on(focused, r)
-        let clicked = u.activated(focused, r)
-        if focused {
-            u.focus_ring(r, 8)
-            if !sel { u.round(r, 8, t.surface) }
-        }
-        if sel { u.round(r, 8, if down { blend(t.accent, t.surface, 130) } else { t.tint(76) }) }
-        else if down { u.round_alpha(r, 8, 0x28000000 | t.text) }
-        else if over { u.round_alpha(r, 8, 0x14000000 | t.text) }
-        let icon_ink = if sel { t.accent } else if over { t.text } else { t.muted }
-        let text_ink = if sel || over { t.text } else { t.muted }
-        let ic_r = Rect { x: r.x + 8, y: r.y, w: 18, h: r.h }
-        draw_page_icon(u, p, ic_r, icon_ink)
-        u.text(Rect { x: r.x + 32, w: r.w - 38, ..r }, text_ink, page_title(p))
-        if clicked {
-            app.page = p
-            app.search = ""
-            app.scroll = 0
-            app.color_picker = .None
-            app.picker.kind = .None
-            if p == .Displays { app.displays_at = 0 }
-        }
+        let r = Rect { x: INSET, y: area.y + 2 + i.to_i32() * ROW_TALL - app.nav_at, w: wide - 2 * INSET, h: ROW_TALL }
+        let here = app.page == p && (app.search.is_empty() || app.list != .None)
+        if u.item(r, here) == .Click { app.show_page(p); u.focus = SEARCH; u.refresh() }
+        u.disc(Rect { x: r.x + 7, w: 22, ..r }, 22, page_icon(p))
+        if names { u.text(Rect { x: r.x + 39, w: r.w - 42, ..r }, if here { t.title() } else { t.text }, page_title(p)) }
     }
-    if !app.undo.is_empty() && u.h >= 240 {
-        if u.button(50, Rect { x: 10, y: u.h - 44, w: side_w - 20, h: 32 }, "Undo (Ctrl+Z)", false) { app.do_undo(mut u) }
+    u.unclip()
+    u.upright(wide, HEADER + 2, area.h - 10)
+}
+
+priv fn SettingsApp.draw_header(mut app: SettingsApp, mut u: Ui) needs { Host } {
+    let x = if app.list == .None { 21 } else { 51 }
+    if app.list != .None && u.icon_button(11, Rect { x: 14, y: (HEADER - 28) / 2, w: 28, h: 28 }, .Left, 16, false) { app.open_list(.None) }
+    let hint = match app.list {
+        .None => "Search settings…", .Font => "Filter fonts…", .Wallpaper => "Filter wallpapers…",
+        .Layout => "Filter layouts…", .Variant => "Filter variants…", .Options => "Filter options…",
+    }
+    let was = app.search.clone()
+    let _ = u.header_field(SEARCH, Rect { x, y: 0, w: u.w - x - SPINE, h: HEADER }, mut app.search, hint)
+    if app.search != was {
+        app.cursor = 0
+        app.scroll = 0
     }
 }
 
 priv fn SettingsApp.draw_capture(mut app: SettingsApp, mut u: Ui) needs { Host } {
     if !app.capture.active { return }
     let t = u.theme()
-    let body = u.dialog(440, 200, "Shortcut for ${app.capture.label}")
-    if !app.capture.conflict_chord.is_empty() {
-        u.text(Rect { h: 28, ..body }, t.accent, "${app.capture.conflict_chord} is already used by ${app.capture.conflict_name}.")
-        u.text(Rect { y: body.y + 30, h: 26, ..body }, t.muted, "Replace it or press Escape to cancel.")
-        if u.button(9801, Rect { x: body.x, y: body.y + 78, w: 120, h: 34 }, "Replace", true) {
-            let (chord, cmd, is_new) = (app.capture.conflict_chord.clone(), app.capture.cmd.clone(), app.capture.is_new_run)
-            app.capture = CaptureState {}
-            if is_new { app.new_run_cmd = "" }
-            app.due.append_move(move plan_rebind(app.base_cfg, app.user_keys, cmd, chord))
-        }
-        if u.button(9802, Rect { x: body.x + 132, y: body.y + 78, w: 100, h: 34 }, "Cancel", false) || u.shortcut(0, KEY_ESCAPE) {
+    let clash = !app.capture.conflict_chord.is_empty()
+    let body = u.dialog(440, 150, if clash { "${app.capture.conflict_chord} is taken" } else { app.capture.label })
+    let line = Rect { y: body.y - 6, h: 24, ..body }
+    let foot = Rect { y: body.y + body.h - 32, h: 32, ..body }
+    if clash {
+        u.text(line, t.muted, "It is the shortcut for ${app.capture.conflict_name}.")
+        if u.button(9802, Rect { x: foot.x + foot.w - 236, w: 110, ..foot }, "Cancel", false) || u.shortcut(0, KEY_ESCAPE) {
             app.capture = CaptureState {}
             u.kind = 0
         }
+        if u.button(9801, Rect { x: foot.x + foot.w - 116, w: 116, ..foot }, "Use it here", true) {
+            let (chord, cmd) = (app.capture.conflict_chord.clone(), app.capture.cmd.clone())
+            app.capture = CaptureState {}
+            app.due.append_move(move plan_rebind(app.base_cfg, app.user_keys, cmd, chord))
+        }
         return
     }
-    u.text(Rect { y: body.y + 4, h: 28, ..body }, t.text, "Press the new key combination now.")
-    u.text(Rect { y: body.y + 34, h: 26, ..body }, t.muted, "Escape cancels. Backspace clears the shortcut.")
-    if u.button(9803, Rect { x: body.x, y: body.y + 78, w: 100, h: 34 }, "Cancel", false) { app.capture = CaptureState {}; return }
-    if u.button(9804, Rect { x: body.x + 112, y: body.y + 78, w: 100, h: 34 }, "Clear", false) {
+    u.text(line, t.muted, "Press the keys for it now. Backspace takes them away.")
+    if u.button(9804, Rect { x: foot.x + foot.w - 236, w: 110, ..foot }, "No keys", false) || (u.kind == KEY_DOWN && u.key == KEY_BACKSPACE && u.mods == 0) {
         let cmd = app.capture.cmd.clone()
         app.capture = CaptureState {}
+        u.kind = 0
         app.due.append_move(move plan_rebind(app.base_cfg, app.user_keys, cmd, ""))
+        return
+    }
+    if u.button(9803, Rect { x: foot.x + foot.w - 116, w: 116, ..foot }, "Cancel", true) || u.shortcut(0, KEY_ESCAPE) {
+        app.capture = CaptureState {}
+        u.kind = 0
         return
     }
     if u.kind != KEY_DOWN || is_modifier_key(u.key) { return }
     let (key, mods) = (u.key, u.mods)
     u.kind = 0
-    if key == KEY_ESCAPE && mods == 0 { app.capture = CaptureState {}; return }
-    if key == KEY_BACKSPACE && mods == 0 {
-        let cmd = app.capture.cmd.clone()
-        app.capture = CaptureState {}
-        app.due.append_move(move plan_rebind(app.base_cfg, app.user_keys, cmd, ""))
-        return
-    }
     if format_chord(app.cfg.main, mods, key) is .Some(chord) {
         if find_shortcut_conflict(app.cfg, mods, key, app.capture.cmd) is .Some(other) {
             app.capture.conflict_chord = chord
             app.capture.conflict_name = other
         } else {
-            let (cmd, is_new) = (app.capture.cmd.clone(), app.capture.is_new_run)
+            let cmd = app.capture.cmd.clone()
             app.capture = CaptureState {}
-            if is_new { app.new_run_cmd = "" }
             app.due.append_move(move plan_rebind(app.base_cfg, app.user_keys, cmd, chord))
         }
     }
 }
 
-priv fn SettingsApp.draw_banner(mut app: SettingsApp, mut u: Ui, x: i32, top: i32, w: i32) -> i32 needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+// A file that cannot be read is said where the settings would be.
+priv fn SettingsApp.draw_trouble(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some(err) = app.parse_issue else { return }
     let t = u.theme()
-    if app.parse_issue is .Some(err) {
-        let br = Rect { x, y: top, w: std.num.max(120, w), h: 92 }
-        u.card(br, 10, t.surface, t.accent)
-        u.text(Rect { x: br.x + 14, y: br.y + 8, w: br.w - 28, h: 24 }, t.accent, "Cannot save: syntax error at line ${err.line}, column ${err.col}")
-        u.caption(Rect { x: br.x + 14, y: br.y + 32, w: br.w - 28, h: 20 }, t.muted, "${err.path}: ${err.msg}")
-        if u.button(60, Rect { x: br.x + 14, y: br.y + 56, w: 136, h: 28 }, "Open in editor", true) {
-            app.status = open_in_editor(app.user_path); app.status_error = false
+    let line = err.line
+    let what = "Line $line, column ${err.col}: ${err.msg}"
+    if c.row(116) is .Some(r) {
+        let box = Rect { h: 104, ..r }
+        u.film(box, 14, t.veil(13, 9))
+        u.title(Rect { x: box.x + 16, y: box.y + 10, w: box.w - 32, h: 24 }, t.title(), "vampire.toml can't be read")
+        u.caption(Rect { x: box.x + 16, y: box.y + 34, w: box.w - 32, h: 20 }, t.muted, what)
+        if u.button(60, Rect { x: box.x + 16, y: box.y + 62, w: 130, h: 30 }, "Open in editor", true) {
+            app.status = open_in_editor(app.user_path)
+            app.status_error = false
         }
-        if u.button(61, Rect { x: br.x + 158, y: br.y + 56, w: 88, h: 28 }, "Reload", false) { app.reload(); u.restyle() }
-        return 104
+        if u.button(61, Rect { x: box.x + 154, y: box.y + 62, w: 90, h: 30 }, "Try again", false) { app.reload(); u.restyle() }
     }
-    if !app.status.is_empty() {
-        let sr = Rect { x, y: top, w: std.num.max(120, w), h: 34 }
-        u.card(sr, 8, t.surface, if app.status_error { t.accent } else { t.line })
-        u.caption(Rect { x: sr.x + 12, w: sr.w - 24, ..sr }, if app.status_error { t.accent } else { t.muted }, app.status)
-        return 42
+}
+
+priv fn SettingsApp.draw_foot(mut app: SettingsApp, mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let acts: Vec<(str, str)> = []
+    if app.list != .None || !app.search.is_empty() { acts.push((if app.list == .None { "Open" } else { "Choose" }, "Return")); acts.push(("Back", "Esc")) }
+    else if !app.undo.is_empty() { acts.push(("Undo", "Ctrl+Z")) }
+    acts.push(("Actions", "Ctrl+K"))
+    let label = if app.status.is_empty() { "Saved to vampire.toml" } else { app.status.clone() }
+    let open = u.shortcut(CTRL, 'k')
+    if u.footer(FOOT_ACTS, if app.status_error { .Info } else { .Settings }, label, acts) is .Some(i) {
+        match acts[i].0 {
+            "Undo" => app.do_undo(mut u),
+            "Back" => app.leave(),
+            "Actions" => open = true,
+            _ => {},
+        }
+        u.refresh()
     }
-    0
+    if u.chosen(ACTIONS) is .Some(i) {
+        match i {
+            0 => { app.status = open_in_editor(app.user_path); app.status_error = false },
+            1 => { app.reload(); u.restyle() },
+            _ => app.do_undo(mut u),
+        }
+        u.refresh()
+    }
+    if open {
+        let deeds: Vec<Deed> = [Deed { name: "Open vampire.toml" }, Deed { name: "Read it again" }]
+        if !app.undo.is_empty() { deeds.push(Deed { name: "Undo the last change", keys: "Ctrl Z", rule: true }) }
+        u.show_deeds(ACTIONS, Rect { x: u.w - 12, y: u.h - FOOTER + 4, w: 220, h: 0 }, move deeds, 0)
+        u.refresh()
+    }
+}
+
+// One step back: out of a search first, then out of a list.
+priv fn SettingsApp.leave(mut app: SettingsApp) {
+    if !app.search.is_empty() { app.search = "" } else { app.open_list(.None) }
+    app.cursor = 0
+    app.scroll = 0
+}
+
+priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>)
+    needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    if app.parse_issue is .Some(_) {
+        app.draw_trouble(mut u, mut c)
+        return
+    }
+    if app.list != .None {
+        let title = match app.list {
+            .Font => "Font", .Wallpaper => "Wallpaper", .Layout => "Keyboard layout", .Variant => "Keyboard variant", _ => "Keyboard options",
+        }
+        page_heading(u, mut c, title)
+        if app.list == .Wallpaper { app.draw_wallpapers(mut u, mut c, wants); return }
+        let items: Vec<(str, str, bool)> = []
+        if app.list == .Font {
+            if app.fonts.is_empty() { app.fonts = parse_font_families(Host.font_families().to_str() ?? "") }
+            for f in app.fonts { items.push((f.clone(), f.clone(), f == app.cfg.font)) }
+        } else { items = app.xkb_items(app.list) }
+        let .Some(chosen) = app.draw_choices(mut u, mut c, items) else { return }
+        let (section, name) = match app.list {
+            .Font => ("theme", "font"), .Layout => ("keyboard", "layout"), .Variant => ("keyboard", "variant"), _ => ("keyboard", "options"),
+        }
+        let at = TomlKey { section: section.clone(), key: name.clone() }
+        if app.list == .Options {
+            app.change(at, format_toml_str(toggle_csv_option(app.cfg.options, chosen)))
+            return
+        }
+        if chosen.is_empty() { app.reset(at) } else { app.change(at, format_toml_str(chosen)) }
+        app.open_list(.None)
+        return
+    }
+    if !app.search.is_empty() {
+        page_heading(u, mut c, "Found")
+        app.draw_search(mut u, mut c)
+        return
+    }
+    page_heading(u, mut c, page_title(app.page))
+    match app.page {
+        .Appearance => app.draw_appearance(mut u, mut c),
+        .Displays => app.draw_displays(mut u, mut c),
+        .Windows => app.draw_windows(mut u, mut c),
+        .Panel => app.draw_bar(mut u, mut c),
+        .Keyboard => app.draw_keyboard(mut u, mut c),
+        .Shortcuts => app.draw_shortcuts(mut u, mut c),
+        .Apps => app.draw_apps(mut u, mut c),
+        .LockPower => app.draw_lock_power(mut u, mut c),
+        .Network => app.draw_doors(mut u, mut c, [
+            ("Network", "Wi-Fi, Ethernet and the connections you have saved", "network", .Network),
+            ("Bluetooth", "Headphones, keyboards and everything else you have paired", "bluetooth", .Bluetooth),
+        ]),
+        .Sound => app.draw_doors(mut u, mut c, [("Sound", "Volume, and where the sound goes", "quick", .Sound)]),
+        .About => app.draw_about(mut u, mut c),
+    }
 }
 
 fn settings_app(args: Vec<str>) -> u8
@@ -409,15 +466,17 @@ fn settings_app(args: Vec<str>) -> u8
         let .Some(p) = parse_page(args[1]) else { std.sys.Stdio.eprintln("vampire settings: unknown page \"${args[1]}\""); return 1 }
         start_page = p
     }
-    let .Some(u) = Ui.open("vampire-settings", "Settings", 920, 640) else { return 1 }
+    let .Some(u) = Ui.open("vampire-settings", "Settings", 860, 620) else { return 1 }
     let app = SettingsApp {
         user_path: user_config_path()
+        minis: [(.None, 0, 0), (.None, 0, 0)]
         page: start_page
         catalog: setting_catalog()
         thumbs: discover_wallpapers()
         detected_terminal: find_terminal()
     }
     app.reload()
+    u.focus = SEARCH
 
     let wants = std.sync.Channel<Want>.new(0)
     let seen = std.sync.Channel<Seen>.new(0)
@@ -435,6 +494,7 @@ fn settings_app(args: Vec<str>) -> u8
     }
     std.sync.Channel.release(move wants)
     std.sync.Channel.release(move seen)
+    for mini in app.minis { if mini.0 is .Some(tex) { Host.free_texture(tex) } }
     for thumb in app.thumbs { if thumb.tex is .Some(tex) { Host.free_texture(tex) } }
     Host.free_font_families()
     u.close()
@@ -465,52 +525,47 @@ priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Chann
         if (u.kind == FOCUSED || u.kind == DISPLAYS) && file_stamp_of(app.user_path) != app.user_stamp { app.reload(); u.restyle() }
         if app.page == .Displays { app.poll_displays(mut u) }
         let modal = app.capture.active || app.revert.active
-        if !modal {
+        if !modal && u.menu is .None {
             if u.shortcut(CTRL, 'z') { app.do_undo(mut u) }
-            if u.shortcut(CTRL, 'f') { u.focus = 10 }
-            if u.shortcut(0, KEY_ESCAPE) && !app.search.is_empty() { app.search = ""; u.refresh() }
+            if u.shortcut(CTRL, 'f') { u.focus = SEARCH }
+            if u.shortcut(0, KEY_ESCAPE) && (u.focus == SEARCH || app.list != .None) { app.leave(); u.focus = SEARCH }
         }
         u.blocked = modal
-        let side_w = std.num.clamp(u.w / 4, 152, 224)
-        app.draw_sidebar(mut u, side_w)
-
-        let pad = if u.w < 600 { 14 } else { 24 }
-        let main_x = side_w + 1
-        let main_w = u.w - main_x
-        u.title(Rect { x: main_x + pad, y: 12, w: main_w - pad * 2, h: 32 }, u.theme().text,
-            if !app.search.is_empty() { "Search: ${app.search}" } else { page_title(app.page) })
-        let content_top = 52 + app.draw_banner(mut u, main_x + pad, 52, main_w - pad * 2)
-        let view = Rect { x: main_x, y: content_top, w: main_w, h: std.num.max(40, u.h - content_top) }
-        let col = Column { view, x: view.x + pad, y: view.y - app.scroll, w: std.num.min(720, std.num.max(160, view.w - pad * 2 - 12)), top: view.y - app.scroll }
-
-        u.blocked = u.blocked || app.parse_issue is .Some(_)
-        u.clip(Rect { w: view.w - 12, ..view })
-        if !app.search.is_empty() { app.draw_search(mut u, mut col) }
-        else {
-            match app.page {
-                .Appearance => app.draw_appearance(mut u, mut col, wants),
-                .Displays => app.draw_displays(mut u, mut col),
-                .Windows => app.draw_catalog_page(mut u, mut col, .Windows),
-                .Panel => app.draw_catalog_page(mut u, mut col, .Panel),
-                .Keyboard => app.draw_keyboard(mut u, mut col),
-                .Shortcuts => app.draw_shortcuts(mut u, mut col),
-                .Apps => app.draw_apps(mut u, mut col),
-                .LockPower => app.draw_lock_power(mut u, mut col),
-                .Panels => app.draw_panels(mut u, mut col),
-                .About => app.draw_about(mut u, mut col),
-            }
+        let walking = u.focus == SEARCH && app.search.is_empty() && app.list == .None && u.menu is .None
+        if !modal && walking && u.kind == KEY_DOWN && u.mods == 0 {
+            if u.key == KEY_ARROW_DOWN { app.step_page(true) }
+            if u.key == KEY_ARROW_UP { app.step_page(false) }
         }
+        app.draw_header(mut u)
+        let side = if u.w < NAV_FROM { 60 } else { NAV_WIDE }
+        app.draw_nav(mut u, side)
+
+        let room = u.w - side - 20 - SPINE
+        let wide = std.num.min(room, PAGE_MOST)
+        let view = Rect { x: side + 2, y: HEADER, w: u.w - side - 4, h: std.num.max(40, u.h - HEADER - FOOTER) }
+        let x = side + 20 + (room - wide) / 2
+        let col = Column { view, x, y: view.y + 2 - app.scroll, w: std.num.max(160, wide), top: view.y - app.scroll }
+        u.clip(view)
+        app.follow = .None
+        app.draw_page(mut u, mut col, wants)
         u.unclip()
-        u.blocked = modal
         let sc = app.scroll
         let total = col.height()
         u.scroll(99, view, total, mut sc)
-        if !modal && u.kind == KEY_DOWN {
-            let most = std.num.max(0, total - view.h)
-            if u.key == KEY_PAGE_UP { sc = std.num.clamp(sc - view.h * 3 / 4, 0, most) }
-            if u.key == KEY_PAGE_DOWN { sc = std.num.clamp(sc + view.h * 3 / 4, 0, most) }
+        if app.follow is .Some(y) {
+            if y < sc { sc = y }
+            if y + ROW_TALL + 8 > sc + view.h { sc = y + ROW_TALL + 8 - view.h }
         }
-        app.scroll = sc
+        if !modal && u.kind == KEY_DOWN && u.menu is .None {
+            if u.key == KEY_PAGE_UP { sc -= view.h * 3 / 4 }
+            if u.key == KEY_PAGE_DOWN { sc += view.h * 3 / 4 }
+        }
+        sc = std.num.clamp(sc, 0, std.num.max(0, total - view.h))
+        if sc != app.scroll {
+            app.scroll = sc
+            u.refresh()
+        }
+        app.draw_foot(mut u)
         app.draw_capture(mut u)
         app.draw_display_revert(mut u)
         app.save_due(mut u)

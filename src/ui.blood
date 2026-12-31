@@ -4,10 +4,13 @@ namespace vampire
 @derive(Copy, Eq, Show)
 enum Press { None, Click, Double, Menu }
 
-struct Menu { id: u64, at: Rect, names: Vec<str>, choice: u64, first: u64, rows: u64, armed: Option<u64> = .None }
+struct Menu { id: u64, at: Rect, names: Vec<str>, choice: u64, first: u64, rows: u64, armed: Option<u64> = .None, deeds: Vec<Deed> = [] }
+
+// A row of a menu of actions: what it does, the keys that do it too, and whether a line stands above it.
+struct Deed { name: str, keys: str = "", rule: bool = false }
 
 priv const MENU_ROW: i32 = 30
-priv const MENU_ROWS: u64 = 12
+priv const MENU_ROWS: u64 = 20
 priv const TEXT_INPUT: i32 = 26
 priv const TEXT_EDIT: i32 = 27
 const LINE: i32 = 32
@@ -61,6 +64,8 @@ fn Ui.screen(u: Ui, r: Rect) -> Rect {
 
 fn units(size: i32, pixel: i32) -> i32 { (pixel * 28 + 13) / (size * 2) }
 
+fn Ui.firm_width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.firm().width(s) * 14 + u.s.size - 1) / u.s.size }
+fn Ui.caption_width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.caption().width(s) * 14 + u.s.size - 1) / u.s.size }
 fn Ui.width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.width(s) * 14 + u.s.size - 1) / u.s.size }
 
 fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, std.sys.Fs, std.sys.Env } {
@@ -300,8 +305,15 @@ fn Ui.row_ground(u: Ui, r: Rect, chosen: bool, down: bool) needs { Host } {
     if down { u.round(r, R_ROW, t.chip()) } else if chosen { u.selected(r) } else if u.over(r) { u.film(r, R_ROW, t.veil(13, 9)) }
 }
 
-fn Ui.footer(u: Ui, icon: Icon, label: str, acts: [(str, str)]) needs { Host } {
-    u.s.canvas.footer(u.screen(Rect { x: 0, y: 0, w: u.w, h: u.h }), icon, label, acts)
+// The foot of a window. Its acts can be pressed as well as typed: gives back the one that was.
+fn Ui.footer(mut u: Ui, id: u64, icon: Icon, label: str, acts: [(str, str)]) -> Option<u64> needs { Host } {
+    let c = u.s.canvas
+    let p = u.screen(Rect { x: 0, y: 0, w: u.w, h: u.h })
+    c.footer(p, icon, label, acts)
+    if u.blocked || u.menu is .Some(_) { return .None }
+    let .Some(i) = c.footer_at(p, label, acts, pixels(u.s.size, u.x), pixels(u.s.size, u.y)) else { return .None }
+    if u.pressed { u.armed = id + i }
+    if u.released && u.armed == id + i { .Some(i) } else { .None }
 }
 
 // Ways to look at a list, side by side. One of them is chosen. Gives back the one that was pressed.
@@ -338,7 +350,10 @@ fn Ui.dot(u: Ui, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } { u.fi
 fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words(u.screen(r), rgb, s) }
 fn Ui.text_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words_right(u.screen(r), rgb, s) }
 fn Ui.firm(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words(u.screen(r), rgb, s) }
+fn Ui.firm_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_right(u.screen(r), rgb, s) }
 fn Ui.firm_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_mid(u.screen(r), rgb, s) }
+// Words that end the same at the right, at the size of the label beside them.
+fn Ui.label_line(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words_right(u.screen(r), rgb, s) }
 fn Ui.title(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.title().words(u.screen(r), rgb, s) }
 fn Ui.caption(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words(u.screen(r), rgb, s) }
 fn Ui.caption_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words_right(u.screen(r), rgb, s) }
@@ -447,6 +462,19 @@ fn Ui.show_menu(mut u: Ui, id: u64, at: Rect, names: Vec<str>, choice: u64) need
     u.menu = .Some(Menu { id, at: Rect { x, y, w: wide, h: tall }, names: names.clone(), choice, first, rows })
 }
 
+fn Ui.show_deeds(mut u: Ui, id: u64, at: Rect, move deeds: Vec<Deed>, choice: u64) needs { Host } {
+    let names: Vec<str> = []
+    let wide = at.w
+    let small = u.s.canvas.caption()
+    for d in deeds {
+        names.push(d.name.clone())
+        let keys = if d.keys.is_empty() { 0 } else { (small.width(d.keys) * 14 + u.s.size - 1) / u.s.size + 28 }
+        wide = std.num.max(wide, u.width(d.name) + 34 + keys)
+    }
+    u.show_menu(id, Rect { w: wide, ..at }, names, choice)
+    if std.mem.take(mut u.menu) is .Some(m) { u.menu = .Some(Menu { deeds, ..m }) }
+}
+
 fn Ui.chosen(u: Ui, id: u64) -> Option<u64> { if u.picked == id && id != 0 { .Some(u.pick) } else { .None } }
 
 priv fn Ui.menu_row(u: Ui, m: Menu, i: u64) -> Rect {
@@ -512,6 +540,11 @@ priv fn Ui.draw_menu(u: Ui) needs { Host } {
         let active = m.first + i == m.choice
         if active { u.film(r, 7, t.veil(33, 20)) }
         u.text(Rect { x: r.x + 10, w: r.w - 20, ..r }, if active { t.title() } else { t.text }, m.names[m.first + i])
+        if m.first + i >= m.deeds.len() { continue }
+        let keys = m.deeds[m.first + i].keys.clone()
+        let end = Rect { x: r.x + 10, w: r.w - 20, ..r }
+        if keys == "Check" { u.icon(Rect { x: r.x + r.w - 26, w: 16, ..r }, 13, t.icon(), .Check) } else { u.caption_right(end, t.muted, keys) }
+        if m.deeds[m.first + i].rule && i > 0 { u.rule(m.at.x + 14, r.y, m.at.w - 28) }
     }
     if m.names.len() > rows {
         let inner_h = m.at.h - 16
@@ -699,6 +732,3 @@ fn Ui.dialog(mut u: Ui, w: i32, h: i32, title: str) -> Rect needs { Host } {
     u.s.canvas.search().words(u.screen(Rect { x: r.x + SPINE, y: r.y, w: r.w - 2 * SPINE, h: HEADER }), t.title(), title)
     Rect { x: r.x + SPINE, y: r.y + HEADER, w: r.w - 2 * SPINE, h: tall - HEADER - SPINE }
 }
-// TEMP
-fn Ui.card(u: Ui, r: Rect, radius: i32, fill: u32, border: u32) needs { Host } { u.round(r, radius, border); u.round(inset(r, 1), radius - 1, fill) }
-fn Ui.search_field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } { u.field(id, r, mut text, empty) }

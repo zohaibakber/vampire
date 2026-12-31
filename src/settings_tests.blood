@@ -102,7 +102,7 @@ test "random edits on a messy file never corrupt comments, unknown settings or T
                 let tk = theme_keys[t.pick(4)].clone()
                 let v = if tk == "font_size" { "${8 + t.pick(24)}" }
                     else if tk == "wallpaper" { wall_vals[t.pick(3)].clone() }
-                    else { format_toml_str(format_hex(t.pick(0x1000000).to_u32())) }
+                    else { format_toml_str("#${std.text.fmt_hex_u64(t.pick(0x1000000), 6)}") }
                 (tk, v)
             },
             "layout" => {
@@ -201,22 +201,6 @@ test "every command in the shared table parses and every named key round-trips" 
     }
 }
 
-test "colour hex and hsv conversions round-trip accurately" {
-    assert format_hex(0xFF617B) == "#ff617b"
-    assert format_hex(0x000A0F) == "#000a0f"
-    assert parse_hex("#FF617b") == .Some(0xFF617B)
-    assert parse_hex("123456") == .Some(0x123456)
-    assert parse_hex("#12345") is .None && parse_hex("gggggg") is .None
-    for c in [0xFF0000u32, 0x00FF00, 0x0000FF, 0xFFFFFF, 0x000000, 0xFF617B, 0x38BDF8] {
-        let (h, s, v) = rgb_to_hsv(c)
-        let back = hsv_to_rgb(h, s, v)
-        let dr = ((c >> 16) & 255).to_i32() - ((back >> 16) & 255).to_i32()
-        let dg = ((c >> 8) & 255).to_i32() - ((back >> 8) & 255).to_i32()
-        let db = (c & 255).to_i32() - (back & 255).to_i32()
-        assert dr >= -5 && dr <= 5 && dg >= -5 && dg <= 5 && db >= -5 && db <= 5
-    }
-}
-
 test "font families, evdev.lst parser, shortcuts, search and about parsers" {
     let f = parse_font_families("Noto Sans\nDejaVu Sans\nNoto Sans\nsans-serif\n  \nAdwaita Sans\n")
     assert f == ["sans-serif", "serif", "monospace", "Adwaita Sans", "DejaVu Sans", "Noto Sans"]
@@ -243,7 +227,7 @@ test "font families, evdev.lst parser, shortcuts, search and about parsers" {
     assert l2.config.lookup(SUPER, KEY_RETURN) == .Terminal && l2.config.lookup(SUPER, 't') == .Ignore
 
     assert parse_page("appearance") == .Some(.Appearance) && parse_page("displays") == .Some(.Displays)
-    assert parse_page("sound") == .Some(.Panels) && parse_page("nope") is .None
+    assert parse_page("sound") == .Some(.Sound) && parse_page("bluetooth") == .Some(.Network) && parse_page("nope") is .None
     assert !search_settings(setting_catalog(), "wallpaper").is_empty()
     assert !search_settings(setting_catalog(), "resolution").is_empty()
     assert search_settings(setting_catalog(), "zzzz_no_match").is_empty()
@@ -336,43 +320,21 @@ test "display settings resolutions, refresh rates, layout scaling, reordering, o
     assert revert_seconds_left(rev, 25_000) == 0 && revert_expired(rev, 25_000)
 }
 
-test "plan_appearance switches dark and light bases while preserving accent" {
-    let dark_cfg = Config { theme: Theme { accent: 0x38BDF8 } }
-    let to_light = plan_appearance(dark_cfg, false)
-    let .Some(light_toml) = apply_changes("[theme]\naccent = \"#38bdf8\"\n", to_light) else { assert false; return }
-    let light_loaded = merge([Layer { path: "u", doc: toml.parse(light_toml)? }], SUPER)
-    assert light_loaded.problems.is_empty()
-    assert light_loaded.config.appearance == "light"
-    assert !light_loaded.config.prefer_dark()
-    assert light_loaded.config.theme.accent == 0x38BDF8
-    let paper = base_theme_for(false)
-    assert light_loaded.config.theme.background == paper.background
-    assert light_loaded.config.theme.surface == paper.surface
-    assert light_loaded.config.theme.raised == paper.raised
-    assert light_loaded.config.theme.line == paper.line
-    assert light_loaded.config.theme.text == paper.text
-    assert light_loaded.config.theme.muted == paper.muted
+test "dark and light change one line, and colours of one's own come back with the appearance they were made for" {
+    let own = "[theme]\nbackground = \"#101418\"\nsurface = \"#181c20\"\nraised = \"#202428\"\nline = \"#30343a\"\ntext = \"#f0f0f0\"\nmuted = \"#90959a\"\naccent = \"green\"\n"
+    let .Some(light) = apply_changes(own, plan_appearance(false)) else { assert false; return }
+    let pale = merge([Layer { path: "u", doc: toml.parse(light)? }], SUPER)
+    assert pale.problems.is_empty() && !pale.config.prefer_dark()
+    assert pale.config.theme.background == PALE.background && pale.config.theme.text == PALE.text
+    assert pale.config.theme.accent == 0x24844B
 
-    let to_dark = plan_appearance(light_loaded.config, true)
-    let .Some(dark_toml) = apply_changes(light_toml, to_dark) else { assert false; return }
-    let dark_loaded = merge([Layer { path: "u", doc: toml.parse(dark_toml)? }], SUPER)
-    assert dark_loaded.problems.is_empty()
-    assert dark_loaded.config.appearance == "dark"
-    assert dark_loaded.config.prefer_dark()
-    assert dark_loaded.config.theme.accent == 0x38BDF8
-    let vamp = base_theme_for(true)
-    assert dark_loaded.config.theme.background == vamp.background
-    assert dark_loaded.config.theme.text == vamp.text
+    let .Some(dark) = apply_changes(light, plan_appearance(true)) else { assert false; return }
+    let back = merge([Layer { path: "u", doc: toml.parse(dark)? }], SUPER)
+    assert back.config.prefer_dark() && back.config.theme.background == 0x101418
+    assert back.config.theme.accent == 0x55B97A
+}
 
-    // Matching background luminance only sets theme.appearance.
-    let same_dark = Config { theme: Theme { background: 0x0F141B, accent: 0x4ADE80 } }
-    let only_flag = plan_appearance(same_dark, true)
-    assert only_flag.len() == 1
-    let .Some(flag_toml) = apply_changes("", only_flag) else { assert false; return }
-    let flag_doc = toml.parse(flag_toml)?
-    assert doc_get(flag_doc, k("theme", "appearance")) is .Some(.Str { v: "dark" })
-    assert doc_get(flag_doc, k("theme", "background")) is .None
-
-    let hits = search_settings(setting_catalog(), "system")
-    assert hits.find_index({ idx => setting_catalog()[idx].title == "Appearance" }) is .Some(_)
+test "every page has something to search for" {
+    let catalog = setting_catalog()
+    for page in PAGES { assert catalog.find_index({ d => d.page == page }) is .Some(_) }
 }

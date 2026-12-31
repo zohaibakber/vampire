@@ -757,7 +757,7 @@ priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
         l.d.notice = "Fix the syntax error in vampire.toml to switch appearance."
         return
     }
-    let edits = plan_appearance(l.d.cfg, want_dark)
+    let edits = plan_appearance(want_dark)
     match save_changes(path, text, stamp, edits) {
         .Saved { .. } => {
             l.reload()

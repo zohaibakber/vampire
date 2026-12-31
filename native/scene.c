@@ -350,7 +350,7 @@ static int cut(const Corner *in, int n, Corner *out, int axis, float at, bool ke
     return m;
 }
 
-static void draw_piece(SDL_Renderer *r, const Image *image, const Corner *shape, int n) {
+static void draw_piece(SDL_Renderer *r, const Image *image, const Corner *shape, int n, bool premultiplied) {
     Corner a[EDGE + 8], b[EDGE + 8];
     SDL_FRect to = image->to;
     n = cut(shape, n, a, 0, to.x, false);
@@ -364,7 +364,8 @@ static void draw_piece(SDL_Renderer *r, const Image *image, const Corner *shape,
     for (int i = 0; i < n; i++) {
         float u = image->from.x + (b[i].x - to.x) / to.w * image->from.w;
         float v = image->from.y + (b[i].y - to.y) / to.h * image->from.h;
-        vertices[i] = (SDL_Vertex){{b[i].x, b[i].y}, {b[i].a, b[i].a, b[i].a, b[i].a}, {u / tw, v / th}};
+        float ink = premultiplied ? b[i].a : 1;
+        vertices[i] = (SDL_Vertex){{b[i].x, b[i].y}, {ink, ink, ink, b[i].a}, {u / tw, v / th}};
         if (i > 1) { order[count++] = 0; order[count++] = i - 1; order[count++] = i; }
     }
     SDL_RenderGeometry(r, image->texture, vertices, n, order, count);
@@ -387,13 +388,14 @@ static void outline(SDL_Rect tile, int radius, Corner inside[EDGE], Corner outsi
 static void draw_rounded(SDL_Renderer *r, const Image *image, SDL_Rect tile, int radius) {
     Corner inside[EDGE], outside[EDGE];
     outline(tile, radius, inside, outside);
-    draw_piece(r, image, inside, EDGE);
     SDL_BlendMode mode = SDL_BLENDMODE_NONE;
     SDL_GetTextureBlendMode(image->texture, &mode);
+    bool premultiplied = mode != SDL_BLENDMODE_BLEND;
+    draw_piece(r, image, inside, EDGE, premultiplied);
     if (mode == SDL_BLENDMODE_NONE) SDL_SetTextureBlendMode(image->texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
     for (int i = 0; i < EDGE; i++) {
         int n = (i + 1) % EDGE;
-        draw_piece(r, image, (Corner[]){inside[i], inside[n], outside[n], outside[i]}, 4);
+        draw_piece(r, image, (Corner[]){inside[i], inside[n], outside[n], outside[i]}, 4, premultiplied);
     }
     if (mode == SDL_BLENDMODE_NONE) SDL_SetTextureBlendMode(image->texture, mode);
 }
@@ -892,6 +894,26 @@ const Area *scene_end(void) {
 
 void scene_picture(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_FRect *from, const SDL_FRect *to) {
     scene_image(renderer, &(Image){.texture = texture, .from = *from, .to = *to, .id = (uintptr_t)texture | 1ull << 63});
+}
+
+// A photograph with rounded corners.
+void scene_photo(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_FRect *from, const SDL_FRect *to, int radius) {
+    SDL_Rect tile = whole(*to, false);
+    radius = SDL_clamp(radius, 0, SDL_min(tile.w, tile.h) / 2);
+    Image image = {.texture = texture, .from = *from, .to = *to, .id = (uintptr_t)texture | 1ull << 63};
+    if (!scene.recording) {
+        if (radius) draw_rounded(renderer, &image, tile, radius);
+        else scene_image(renderer, &image);
+        return;
+    }
+    bool clipped = scene.clipped;
+    int corner = scene.corner;
+    SDL_Rect clip = scene.clip;
+    scene_clip_round(&tile, radius);
+    scene_image(renderer, &image);
+    scene.clipped = clipped;
+    scene.corner = corner;
+    scene.clip = clip;
 }
 
 void scene_free_texture(SDL_Texture *texture) {

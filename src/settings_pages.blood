@@ -1,881 +1,429 @@
 namespace vampire
 
-@derive(Copy)
-struct Column { view: Rect, x: i32, y: i32, w: i32, top: i32 }
+priv fn key(section: str, name: str) -> TomlKey { TomlKey { section: section.clone(), key: name.clone() } }
 
-fn Column.row(mut c: Column, h: i32) -> Option<Rect> {
-    let r = Rect { x: c.x, y: c.y, w: c.w, h }
-    c.y += h
-    if r.y + r.h >= c.view.y && r.y <= c.view.y + c.view.h { .Some(r) } else { .None }
-}
-
-fn Column.gap(mut c: Column, h: i32) { c.y += h }
-fn Column.height(c: Column) -> i32 { c.y - c.top + 16 }
-
-priv fn section_heading(u: Ui, mut c: Column, text: str) needs { Host } {
-    if c.row(24) is .Some(r) { u.caption(Rect { x: r.x + 2, ..r }, u.theme().muted, text) }
-}
-
-priv fn SettingsApp.setting_row(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, reset_id: u64
-) needs { Host } {
-    let .Some(r) = c.row(28) else { return }
-    let mod = app.user_has(at)
-    let lx = r.x
-    if mod {
-        u.round(Rect { x: lx, y: r.y + 11, w: 6, h: 6 }, 3, u.theme().accent)
-        lx += 12
-    }
-    let reset_w = if mod { 64 } else { 0 }
-    u.text(Rect { x: lx, w: r.w - (lx - r.x) - reset_w - 8, ..r }, u.theme().text, label)
-    if mod && u.button(reset_id, Rect { x: r.x + r.w - reset_w, y: r.y + 1, w: reset_w, h: 26 }, "Reset", false) {
-        app.reset(at)
-    }
-}
-
-priv fn SettingsApp.draw_slider(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, id: u64, at: TomlKey,
-    lo: i32, hi: i32, step: i32, unit: str, current: i32
-) needs { Host } {
-    let .Some(r) = c.row(LINE) else { return }
-    let val = if app.slider_id == id { app.slider_val } else { current }
-    let val_w = 72
-    let changed = u.slider(id, Rect { w: std.num.max(80, r.w - val_w - 8), ..r }, mut val, lo, hi, step)
-    let scale = at.key == "app_scale"
-    let value = if scale { "${val / 100}.${val / 10 % 10}${val % 10}" } else { "$val" }
-    let readout = if scale && app.cfg.app_scale == 0 && app.slider_id != id && !changed { "Auto" }
-        else if at.section == "lock" && val == 0 { "Off" } else { "$val$unit" }
-    u.text_right(Rect { x: r.x + r.w - val_w, w: val_w, ..r }, u.theme().muted, readout)
-    if changed {
-        if u.drag == id && u.held {
-            app.slider_id = id
-            app.slider_val = val
-        } else {
-            app.slider_id = 0
-            app.change(at, value)
+// A little desktop, to choose between dark and light by.
+priv fn draw_mini(u: Ui, r: Rect, th: Theme, ground: Option<Texture>, chosen: bool, focused: bool) needs { Host } {
+    let t = u.theme()
+    u.round(r, 10, th.far())
+    if ground is .Some(tex) { draw_filling(u, tex, r, 10) }
+    let gap = 5
+    let wide = (r.w - 16 - gap) / 2
+    let tall = r.h - 19
+    let small = (tall - gap) / 2
+    let tiles: [Rect; 3] = [
+        Rect { x: r.x + 8, y: r.y + 11, w: wide, h: tall }
+        Rect { x: r.x + 8 + wide + gap, y: r.y + 11, w: wide, h: small }
+        Rect { x: r.x + 8 + wide + gap, y: r.y + 11 + small + gap, w: wide, h: tall - small - gap }
+    ]
+    for i in 0..tiles.len {
+        let b = tiles[i]
+        u.round(b, 4, if i == 0 { th.background } else { th.far() })
+        u.ring(b, 4, 1, if th.light() { 0x14000000 } else if i == 0 { 0x30FFFFFF } else { 0x14FFFFFF })
+        for k in 0..3i32 {
+            let ink = blend(if i == 0 { th.background } else { th.far() }, th.text, if k == 0 { 140 } else { 64 })
+            if 9 + k * 6 < b.h - 4 { u.round(Rect { x: b.x + 6, y: b.y + 7 + k * 6, w: (b.w - 12) * (75 - 18 * k) / 100, h: 2 }, 1, ink) }
         }
     }
-    if app.slider_id == id && !u.held {
-        app.slider_id = 0
-        app.change(at, value)
-    }
+    if chosen || focused { u.ring(inset(r, -3), 13, 2, if chosen { 0xFF000000 | t.accent } else { t.veil(90, 80) }) }
+    else { u.ring(r, 10, 1, t.veil(if u.over(r) { 40 } else { 20 }, if u.over(r) { 40 } else { 20 })) }
 }
 
-priv fn SettingsApp.draw_catalog_entry(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, idx: u64
-) needs { Host } {
-    let def = app.catalog[idx]
-    let at = TomlKey { section: def.section.clone(), key: def.key.clone() }
-    let base_id = 2000 + idx * 10
-    match def.kind {
-        .Slider { lo, hi, step, unit } => {
-            app.setting_row(mut u, mut c, def.title, at, base_id + 1)
-            app.draw_slider(mut u, mut c, base_id, at, lo, hi, step, unit, config_int(app.cfg, def.section, def.key))
-            c.gap(12)
-        },
-        .Toggle { desc } => {
-            let h = if desc.is_empty() { 52 } else { 66 }
-            if c.row(h) is .Some(r) {
-                let t = u.theme()
-                u.card(r, 10, t.surface, t.line)
-                let mod = app.user_has(at)
-                let lx = r.x + 14 + if mod { 12 } else { 0 }
-                if mod { u.round(Rect { x: r.x + 14, y: r.y + (if desc.is_empty() { 23 } else { 20 }), w: 6, h: 6 }, 3, t.accent) }
-                let reset_w = if mod { 64 } else { 0 }
-                let tw = std.num.max(80, r.w - 72 - reset_w - (lx - r.x))
-                if desc.is_empty() {
-                    u.text(Rect { x: lx, y: r.y + 11, w: tw, h: 30 }, t.text, def.title)
-                } else {
-                    u.text(Rect { x: lx, y: r.y + 9, w: tw, h: 24 }, t.text, def.title)
-                    u.caption(Rect { x: lx, y: r.y + 34, w: tw, h: 22 }, t.muted, desc)
-                }
-                if mod && u.button(base_id + 1, Rect { x: r.x + r.w - reset_w - 68, y: r.y + (h - 26) / 2, w: reset_w, h: 26 }, "Reset", false) {
-                    app.reset(at)
-                }
-                let on = config_bool(app.cfg, def.section, def.key)
-                if u.toggle(base_id, Rect { x: r.x + r.w - 56, y: r.y + (h - 34) / 2, w: 44, h: 34 }, mut on) {
-                    app.change(at, if on { "true" } else { "false" })
-                }
+priv fn SettingsApp.draw_modes(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    let wide = (c.w - 14) / 2
+    let tall = std.num.min(std.num.max(104, wide * 45 / 100), 150)
+    let dark = app.cfg.prefer_dark()
+    c.gap(4)
+    if c.row(tall + 34) is .Some(band) {
+        for i in 0..2u64 {
+            let r = Rect { x: band.x + i.to_i32() * (wide + 14), y: band.y, w: wide, h: tall }
+            let whole = Rect { h: tall + 28, ..r }
+            let focused = u.reach(990 + i, whole)
+            let light = i == 1
+            let room = u.screen(r)
+            if app.minis[i].1 != room.w || app.minis[i].2 != room.h {
+                if app.minis[i].0 is .Some(old) { Host.free_texture(old) }
+                app.minis[i] = (Host.folds(u.s.canvas.r, room.w, room.h, light), room.w, room.h)
             }
-            c.gap(10)
-        },
-        .Choice { options } => {
-            app.setting_row(mut u, mut c, def.title, at, base_id + 1)
-            if c.row(36) is .Some(r) {
-                let cur = config_str(app.cfg, def.section, def.key)
-                let bw = std.num.min(110, (r.w - 8 * (options.len().to_i32() - 1)) / std.num.max(1, options.len().to_i32()))
-                for i in 0..options.len() {
-                    if u.button(base_id + 2 + i, Rect { x: r.x + i.to_i32() * (bw + 8), y: r.y, w: bw, h: 34 }, options[i], cur == options[i]) {
-                        app.change(at, format_toml_str(options[i]))
-                    }
-                }
-            }
-            c.gap(10)
-        },
-        .Custom => {},
+            let chosen = dark != light
+            draw_mini(u, r, if light { PALE } else { Theme {} }, app.minis[i].0, chosen, focused)
+            u.firm_mid(Rect { y: r.y + tall + 5, h: 24, ..r }, if chosen { u.theme().text } else { u.theme().muted }, if light { "Light" } else { "Dark" })
+            if u.activated(focused, whole) && !chosen { app.due.append_move(move plan_appearance(!light)) }
+        }
     }
 }
 
-fn SettingsApp.draw_catalog_page(mut app: SettingsApp, mut u: Ui, mut c: Column, page: Page) needs { Host } {
-    for i in 0..app.catalog.len() {
-        if app.catalog[i].page == page { app.draw_catalog_entry(mut u, mut c, i) }
+priv fn SettingsApp.draw_accents(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    let at = key("theme", "accent")
+    let .Some(r) = app.line(mut u, mut c, "Accent", at, 1100) else { return }
+    let now = accent_index(app.cfg.theme.accent)
+    let light = u.theme().light()
+    let row = Rect { x: r.x + r.w - 6 * 23 - 4, w: 6 * 23 + 4, ..r }
+    let focused = u.reach(1100, row)
+    let next = now
+    for i in 0..ACCENTS.len {
+        let spot = Rect { x: r.x + r.w - 8 - (5 - i.to_i32()) * 23 - 11, y: r.y + r.h / 2 - 11, w: 22, h: 22 }
+        let rgb = if light { ACCENTS[i].2 } else { ACCENTS[i].1 }
+        u.round(Rect { x: spot.x + 4, y: spot.y + 4, w: 15, h: 15 }, 8, rgb)
+        if now == .Some(i) { u.ring(Rect { x: spot.x + 1, y: spot.y + 1, w: 21, h: 21 }, 11, if focused { 2 } else { 1 }, 0xFF000000 | rgb) }
+        else if u.over(spot) { u.ring(Rect { x: spot.x + 1, y: spot.y + 1, w: 21, h: 21 }, 11, 1, 0x80000000 | rgb) }
+        if u.pressed && u.over(spot) { next = .Some(i) }
+    }
+    if now is .None {
+        let own = Rect { x: r.x + r.w - 8 - 6 * 23 - 11, y: r.y + r.h / 2 - 11, w: 22, h: 22 }
+        u.round(Rect { x: own.x + 4, y: own.y + 4, w: 15, h: 15 }, 8, app.cfg.theme.accent)
+        u.ring(Rect { x: own.x + 1, y: own.y + 1, w: 21, h: 21 }, 11, 1, 0xFF000000 | app.cfg.theme.accent)
+    }
+    if focused && u.menu is .None && u.kind == KEY_DOWN {
+        let i = now ?? 0
+        if u.key == KEY_ARROW_LEFT && i > 0 { next = .Some(i - 1) }
+        if u.key == KEY_ARROW_RIGHT && i + 1 < ACCENTS.len { next = .Some(i + 1) }
+    }
+    if next is .Some(i) && next != now { app.change(at, format_toml_str(ACCENTS[i].0)) }
+}
+
+fn wallpaper_name(path: str) -> str {
+    match path { "folds" => "Folds", "none" => "None", _ => readable(leaf_name(bytes_of(path))) }
+}
+
+fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    app.draw_modes(mut u, mut c)
+    app.slider_row(mut u, mut c, "Text size", key("theme", "font_size"), 2100, 10, 28, 1, app.cfg.font_size, { v => "$v px" }, { v => "$v" })
+    app.draw_accents(mut u, mut c)
+    if app.line(mut u, mut c, "Wallpaper", key("theme", "wallpaper"), 1220) is .Some(r) {
+        if choice(mut u, 1220, r, wallpaper_name(app.cfg.wallpaper)) { app.open_list(.Wallpaper) }
+    }
+    app.toggle_row(mut u, mut c, "Reduce motion", key("panel", "reduce_motion"), 2110, app.cfg.reduce_motion)
+    app.slider_row(mut u, mut c, "Window gap", key("layout", "gap"), 2120, 0, 32, 1, app.cfg.gap, { v => "$v px" }, { v => "$v" })
+    if app.line(mut u, mut c, "Font", key("theme", "font"), 1201) is .Some(r) {
+        if choice(mut u, 1201, r, app.cfg.font) { app.open_list(.Font) }
+    }
+    let own = app.cfg.app_scale != 0
+    app.slider_row(mut u, mut c, "Size of other apps", key("theme", "app_scale"), 2130, 100, 300, 5, config_int(app.cfg, "theme", "app_scale"),
+        { v => if own { "$v%" } else { "Auto" } }, { v => "${v / 100}.${v / 10 % 10}${v % 10}" })
+    let painted: Vec<TomlKey> = []
+    for name in ["background", "surface", "raised", "line", "text", "muted"] {
+        if app.user_has(key("theme", name)) { painted.push(key("theme", name)) }
+    }
+    if painted.is_empty() { return }
+    if app.line(mut u, mut c, "Colors", key("", ""), 1240) is .Some(r) {
+        u.caption_right(Rect { w: r.w - 150, ..r }, u.theme().muted, "Your own")
+        if u.button(1240, Rect { x: r.x + r.w - 140, y: r.y + 4, w: 140, h: 28 }, "Use Vampire's colors", false) {
+            for at in painted { app.reset(at) }
+        }
     }
 }
 
-priv fn SettingsApp.draw_list_picker(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, items: Vec<(str, str, bool)>
-) -> Option<str> needs { Host } {
-    let .Some(box) = c.row(228) else { return .None }
-    c.gap(10)
+// Every wallpaper as a picture of itself.
+fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>) needs { Host } {
     let t = u.theme()
-    u.card(box, 10, t.surface, t.line)
-    let flt = app.picker.filter.clone()
-    let _ = u.search_field(4900, Rect { x: box.x + 8, y: box.y + 8, w: box.w - 16, h: 32 }, mut flt, "Filter...")
-    app.picker.filter = flt
-    let q = std.text.lower(app.picker.filter.trim())
-    let hits: Vec<u64> = []
-    for i in 0..items.len() {
-        if q.is_empty() || std.text.lower(items[i].0).contains(q) || std.text.lower(items[i].1).contains(q) { hits.push(i) }
-    }
-    let list = Rect { x: box.x + 8, y: box.y + 48, w: box.w - 16, h: box.h - 56 }
-    let row_h = 30
-    let sc = app.picker.scroll
-    u.scroll(4901, list, hits.len().to_i32() * row_h, mut sc)
-    app.picker.scroll = sc
-    let prev = u.clip
-    u.clip(Rect { w: list.w - 12, ..list })
-    let first = std.num.max(0, app.picker.scroll / row_h).to_u64()
-    let last = std.num.min(hits.len(), first + (list.h / row_h + 2).to_u64())
+    let at = key("theme", "wallpaper")
+    let q = std.text.lower(app.search.trim())
+    let shown: Vec<u64> = []
+    for i in 0..app.thumbs.len() { if q.is_empty() || std.text.lower(app.thumbs[i].name).contains(q) { shown.push(i) } }
+    let cols = std.num.clamp(c.w / 170, 2, 4)
+    let wide = (c.w - 14 * (cols - 1)) / cols
+    let tall = wide * 10 / 16
     let picked: Option<str> = .None
-    for idx in first..last {
-        let it = items[hits[idx]]
-        let r = Rect { x: list.x, y: list.y + idx.to_i32() * row_h - app.picker.scroll, w: list.w - 12, h: row_h }
-        if u.item(r, it.2) == .Click { picked = .Some(it.0.clone()) }
-        u.text(Rect { x: r.x + 10, w: r.w - (if it.2 { 34 } else { 18 }), ..r }, if it.2 { t.text } else { t.text }, it.1)
-        if it.2 { u.icon(Rect { x: r.x + r.w - 24, y: r.y, w: 18, h: r.h }, 13, t.accent, .Check) }
-    }
-    u.clip(prev)
-    picked
-}
-
-priv fn draw_theme_preview(u: Ui, r: Rect, th: Theme, active: bool, focused: bool, name: str) needs { Host } {
-    let t = u.theme()
-    if focused { u.focus_ring(r, 10) }
-    else if active { u.round_alpha(inset(r, -2), 12, 0x55000000 | t.accent) }
-    u.card(r, 10, th.surface, if active { t.accent } else if u.over(r) { blend(t.line, t.text, 40) } else { t.line })
-
-    // True miniature desktop scene inside the preset card.
-    let pv = Rect { x: r.x + 6, y: r.y + 6, w: r.w - 12, h: 46 }
-    u.card(pv, 6, th.background, th.line)
-    // Mini top bar
-    let bar = Rect { x: pv.x + 1, y: pv.y + 1, w: pv.w - 2, h: 8 }
-    u.round(bar, 3, blend(th.background, th.surface, 170))
-    u.round(Rect { x: bar.x + 4, y: bar.y + 3, w: 6, h: 2 }, 1, th.accent)
-    u.round(Rect { x: bar.x + 12, y: bar.y + 3, w: 3, h: 2 }, 1, th.muted)
-    u.round(Rect { x: bar.x + 17, y: bar.y + 3, w: 3, h: 2 }, 1, th.muted)
-    u.round(Rect { x: bar.x + bar.w - 12, y: bar.y + 3, w: 8, h: 2 }, 1, th.muted)
-    // Mini window with sidebar and content
-    let win = Rect { x: pv.x + 6, y: pv.y + 13, w: pv.w - 12, h: pv.h - 19 }
-    u.card(win, 4, th.surface, th.line)
-    let side_w = std.num.max(12, win.w * 28 / 100)
-    u.round(Rect { x: win.x + 1, y: win.y + 1, w: side_w, h: win.h - 2 }, 3, th.raised)
-    u.round(Rect { x: win.x + 3, y: win.y + 5, w: std.num.max(4, side_w - 5), h: 3 }, 1, th.accent)
-    u.round(Rect { x: win.x + 3, y: win.y + 11, w: std.num.max(4, side_w - 7), h: 2 }, 1, th.muted)
-    u.round(Rect { x: win.x + 3, y: win.y + 16, w: std.num.max(4, side_w - 6), h: 2 }, 1, th.muted)
-    let cx = win.x + side_w + 5
-    let cw = std.num.max(8, win.w - side_w - 9)
-    u.round(Rect { x: cx, y: win.y + 5, w: std.num.min(cw, 26), h: 3 }, 1, th.text)
-    u.round(Rect { x: cx, y: win.y + 11, w: std.num.min(cw, 34), h: 2 }, 1, th.muted)
-    u.round(Rect { x: cx, y: win.y + win.h - 9, w: std.num.min(cw, 16), h: 5 }, 2, th.accent)
-
-    let foot = Rect { x: r.x + 8, y: r.y + 54, w: r.w - (if active { 26 } else { 14 }), h: 18 }
-    u.caption(foot, th.text, name)
-    if active {
-        let chk = Rect { x: r.x + r.w - 22, y: r.y + 56, w: 14, h: 14 }
-        u.round(chk, 7, t.accent)
-        u.icon(chk, 10, 0xFFFFFF, .Check)
-    }
-}
-
-priv fn SettingsApp.draw_appearance_mode(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    section_heading(u, mut c, "Appearance")
-    let prefer_dark = app.cfg.prefer_dark()
-    if c.row(84) is .Some(band) {
-        let card_w = (band.w - 8) / 2
-        let modes: [(str, bool); 2] = [("Dark", true), ("Light", false)]
-        for i in 0..modes.len {
-            let (label, want_dark) = modes[i]
-            let r = Rect { x: band.x + i.to_i32() * (card_w + 8), y: band.y, w: card_w, h: 76 }
-            let focused = u.reach(990 + i, r)
-            let clicked = u.activated(focused, r)
-            let base = base_theme_for(want_dark)
-            let preview = Theme { accent: app.cfg.theme.accent, ..base }
-            draw_theme_preview(u, r, preview, prefer_dark == want_dark, focused, label)
-            if clicked {
-                app.due.append_move(move plan_appearance(app.cfg, want_dark))
-            }
-        }
-    }
-    c.gap(8)
-}
-
-priv fn SettingsApp.draw_presets(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    section_heading(u, mut c, "Theme")
-    let presets = theme_presets()
-    let cols = std.num.max(2, std.num.min(6, c.w / 92))
-    let card_w = (c.w - 8 * (cols - 1)) / cols
-    let rows = (presets.len().to_i32() + cols - 1) / cols
-    for row in 0..rows {
-        if c.row(84) is .Some(band) {
-            for col in 0..cols {
-                let i = (row * cols + col).to_u64()
-                if i >= presets.len() { break }
-                let p = presets[i]
-                let r = Rect { x: band.x + col * (card_w + 8), y: band.y, w: card_w, h: 76 }
-                let focused = u.reach(1000 + i, r)
-                let clicked = u.activated(focused, r)
-                draw_theme_preview(u, r, p.theme, app.cfg.theme == p.theme, focused, p.name)
-                if clicked {
-                    let edits: Vec<TomlChange> = [
-                        .Set {
-                            at: TomlKey { section: "theme", key: "appearance" }
-                            value: format_toml_str(if is_light_rgb(p.theme.background) { "light" } else { "dark" })
-                        }
-                    ]
-                    for k in 0..COLOR_KEYS.len {
-                        edits.push(.Set {
-                            at: TomlKey { section: "theme", key: COLOR_KEYS[k].0.clone() }
-                            value: format_toml_str(format_hex(theme_color_at(p.theme, k)))
-                        })
-                    }
-                    app.due.append_move(move edits)
-                }
-            }
-        }
-    }
-    c.gap(8)
-}
-
-priv fn SettingsApp.draw_color_picker(mut app: SettingsApp, mut u: Ui, mut c: Column, key: str) needs { Host } {
-    let narrow = c.w < 380
-    let .Some(box) = c.row(if narrow { 246 } else { 154 }) else { c.gap(8); return }
-    c.gap(8)
-    let t = u.theme()
-    u.card(box, 10, t.surface, t.line)
-    let sv = Rect { x: box.x + 12, y: box.y + 10, w: if narrow { std.num.min(180, box.w - 50) } else { 156 }, h: 108 }
-    for gy in 0..10i32 {
-        let y0 = sv.y + gy * sv.h / 10
-        let h0 = sv.y + (gy + 1) * sv.h / 10 - y0
-        for gx in 0..12i32 {
-            let x0 = sv.x + gx * sv.w / 12
-            u.fill(Rect { x: x0, y: y0, w: sv.x + (gx + 1) * sv.w / 12 - x0, h: h0 }, hsv_to_rgb(app.hsv.h, gx * 100 / 11, 100 - gy * 100 / 9))
-        }
-    }
-    u.outline(sv, t.line)
-    if u.pressed && u.over(sv) { u.drag = 1180 }
-    if u.drag == 1180 {
-        app.hsv.s = std.num.clamp((u.x - sv.x) * 100 / std.num.max(1, sv.w), 0, 100)
-        app.hsv.v = std.num.clamp(100 - (u.y - sv.y) * 100 / std.num.max(1, sv.h), 0, 100)
-        app.hsv_dirty = true
-    }
-    u.card(Rect { x: sv.x + app.hsv.s * sv.w / 100 - 5, y: sv.y + (100 - app.hsv.v) * sv.h / 100 - 5, w: 10, h: 10 }, 5, hsv_to_rgb(app.hsv.h, app.hsv.s, app.hsv.v), 0xFFFFFF)
-
-    let hue = Rect { x: sv.x + sv.w + 10, y: sv.y, w: 22, h: sv.h }
-    for b in 0..18i32 {
-        let y0 = hue.y + b * hue.h / 18
-        u.fill(Rect { x: hue.x, y: y0, w: hue.w, h: hue.y + (b + 1) * hue.h / 18 - y0 }, hsv_to_rgb(b * 360 / 18, 100, 100))
-    }
-    if u.pressed && u.over(hue) { u.drag = 1181 }
-    if u.drag == 1181 {
-        app.hsv.h = std.num.clamp((u.y - hue.y) * 359 / std.num.max(1, hue.h), 0, 359)
-        app.hsv_dirty = true
-    }
-    u.card(Rect { x: hue.x - 2, y: hue.y + app.hsv.h * hue.h / 360 - 3, w: hue.w + 4, h: 6 }, 3, hsv_to_rgb(app.hsv.h, 100, 100), 0xFFFFFF)
-
-    let rx = if narrow { box.x + 12 } else { hue.x + hue.w + 14 }
-    let ry = if narrow { sv.y + sv.h + 10 } else { box.y + 10 }
-    let rw = if narrow { box.w - 24 } else { box.x + box.w - rx - 12 }
-    let hh = app.hsv.h
-    let ss = app.hsv.s
-    let vv = app.hsv.v
-    let chg = u.slider(1182, Rect { x: rx + 22, y: ry, w: std.num.max(60, rw - 22), h: 24 }, mut hh, 0, 359, 5)
-    chg = u.slider(1183, Rect { x: rx + 22, y: ry + 26, w: std.num.max(60, rw - 22), h: 24 }, mut ss, 0, 100, 2) || chg
-    chg = u.slider(1184, Rect { x: rx + 22, y: ry + 52, w: std.num.max(60, rw - 22), h: 24 }, mut vv, 0, 100, 2) || chg
-    u.caption(Rect { x: rx, y: ry, w: 20, h: 24 }, t.muted, "H")
-    u.caption(Rect { x: rx, y: ry + 26, w: 20, h: 24 }, t.muted, "S")
-    u.caption(Rect { x: rx, y: ry + 52, w: 20, h: 24 }, t.muted, "V")
-    if chg {
-        app.hsv = Hsv { h: hh, s: ss, v: vv }
-        if u.held { app.hsv_dirty = true }
-        else { app.change(TomlKey { section: "theme", key: key.clone() }, format_toml_str(format_hex(hsv_to_rgb(hh, ss, vv)))) }
-    }
-    if app.hsv_dirty && !u.held && u.drag != 1180 && u.drag != 1181 {
-        app.hsv_dirty = false
-        app.change(TomlKey { section: "theme", key: key.clone() }, format_toml_str(format_hex(hsv_to_rgb(app.hsv.h, app.hsv.s, app.hsv.v))))
-    }
-    let sw_sz = std.num.min(20, (rw - 22) / 12)
-    for k in 0..QUICK_SWATCHES.len {
-        let sr = Rect { x: rx + k.to_i32() * (sw_sz + 3), y: ry + 82, w: sw_sz, h: 20 }
-        let focused = u.reach(1190 + k, sr)
-        let clicked = u.activated(focused, sr)
-        if focused { u.focus_ring(sr, 6) }
-        u.card(sr, 6, QUICK_SWATCHES[k], blend(QUICK_SWATCHES[k], 0x000000, 32))
-        if clicked {
-            let (nh, ns, nv) = rgb_to_hsv(QUICK_SWATCHES[k])
-            app.hsv = Hsv { h: nh, s: ns, v: nv }
-            app.change(TomlKey { section: "theme", key: key.clone() }, format_toml_str(format_hex(QUICK_SWATCHES[k])))
-        }
-    }
-    if !narrow {
-        let preview = hsv_to_rgb(app.hsv.h, app.hsv.s, app.hsv.v)
-        u.card(Rect { x: box.x + 12, y: sv.y + sv.h + 8, w: 48, h: 20 }, 6, preview, t.line)
-        u.caption(Rect { x: box.x + 68, y: sv.y + sv.h + 5, w: 120, h: 26 }, t.muted, format_hex(preview))
-    }
-}
-
-priv fn SettingsApp.draw_color_row(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, i: u64, prominent: bool
-) needs { Host } {
-    let (key, label) = COLOR_KEYS[i]
-    let rgb = theme_color_at(app.cfg.theme, i)
-    let at = TomlKey { section: "theme", key: key.clone() }
-    let t = u.theme()
-    let narrow = c.w < 420
-    let row_h = if prominent { if narrow { 86 } else { 58 } } else { 44 }
-    if c.row(row_h) is .Some(r) {
-        if prominent { u.card(r, 10, t.surface, t.line) }
-        let pad_x = if prominent { 14 } else { 12 }
-        let mod = app.user_has(at)
-        let lx = r.x + pad_x + if mod { 12 } else { 0 }
-        let reset_w = if mod { 60 } else { 0 }
-        if prominent && narrow {
-            if mod { u.round(Rect { x: r.x + pad_x, y: r.y + 18, w: 6, h: 6 }, 3, t.accent) }
-            u.text(Rect { x: lx, y: r.y + 8, w: std.num.max(60, r.w - pad_x * 2 - reset_w - 8), h: 26 }, t.text, "$label colour")
-            if mod && u.button(1140 + i, Rect { x: r.x + r.w - pad_x - reset_w, y: r.y + 8, w: reset_w, h: 26 }, "Reset", false) {
-                app.reset(at)
-            }
-            let sw_r = Rect { x: r.x + pad_x, y: r.y + 42, w: 34, h: 32 }
-            let sw_focused = u.reach(1100 + i, sw_r)
-            let sw_clicked = u.activated(sw_focused, sw_r)
-            if sw_focused { u.focus_ring(sw_r, 8) }
-            u.card(sw_r, 8, rgb, blend(t.line, t.text, if u.over(sw_r) { 40 } else { 0 }))
-            if sw_clicked {
-                app.color_picker = if app.color_picker == .Some(i) { .None } else {
-                    let (nh, ns, nv) = rgb_to_hsv(rgb)
-                    app.hsv = Hsv { h: nh, s: ns, v: nv }
-                    app.hsv_dirty = false
-                    .Some(i)
-                }
-            }
-            let (hval, chg, submit) = app.draft_field(mut u, 1120 + i, Rect { x: sw_r.x + 42, y: r.y + 41, w: 104, h: 34 }, format_hex(rgb), "#rrggbb")
-            if (chg || submit) && parse_hex(hval) is .Some(parsed) {
-                if parsed != rgb || submit { app.change(at, format_toml_str(format_hex(parsed))) }
-            }
-        } else {
-            let cy = r.y + (r.h - 32) / 2
-            if mod { u.round(Rect { x: r.x + pad_x, y: r.y + r.h / 2 - 3, w: 6, h: 6 }, 3, t.accent) }
-            let sw_x = r.x + r.w - pad_x - (if prominent { 214 } else { 210 })
-            if prominent {
-                u.text(Rect { x: lx, y: r.y + 10, w: std.num.max(60, sw_x - lx - 12), h: 22 }, t.text, "$label colour")
-                u.caption(Rect { x: lx, y: r.y + 32, w: std.num.max(60, sw_x - lx - 12), h: 18 }, t.muted, "Highlights, controls and selection")
-            } else {
-                u.text(Rect { x: lx, y: cy, w: std.num.max(60, sw_x - lx - 8), h: 32 }, t.text, label)
-            }
-            let sw_r = Rect { x: sw_x, y: cy, w: 34, h: 32 }
-            let sw_focused = u.reach(1100 + i, sw_r)
-            let sw_clicked = u.activated(sw_focused, sw_r)
-            if sw_focused { u.focus_ring(sw_r, 8) }
-            u.card(sw_r, 8, rgb, blend(t.line, t.text, if u.over(sw_r) { 40 } else { 0 }))
-            if sw_clicked {
-                app.color_picker = if app.color_picker == .Some(i) { .None } else {
-                    let (nh, ns, nv) = rgb_to_hsv(rgb)
-                    app.hsv = Hsv { h: nh, s: ns, v: nv }
-                    app.hsv_dirty = false
-                    .Some(i)
-                }
-            }
-            let (hval, chg, submit) = app.draft_field(mut u, 1120 + i, Rect { x: sw_x + 42, y: cy - 1, w: 104, h: 34 }, format_hex(rgb), "#rrggbb")
-            if (chg || submit) && parse_hex(hval) is .Some(parsed) {
-                if parsed != rgb || submit { app.change(at, format_toml_str(format_hex(parsed))) }
-            }
-            if mod && u.button(1140 + i, Rect { x: r.x + r.w - pad_x - reset_w, y: cy + 2, w: reset_w, h: 28 }, "Reset", false) {
-                app.reset(at)
-            }
-        }
-    }
-    if prominent { c.gap(6) }
-    if app.color_picker == .Some(i) { app.draw_color_picker(mut u, mut c, key) }
-}
-
-priv fn SettingsApp.draw_colors(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    section_heading(u, mut c, "Accent")
-    app.draw_color_row(mut u, mut c, 0, true)
-    // Inline quick accent swatches right under the accent card for instant access.
-    if c.row(30) is .Some(sr) {
-        let gap = if sr.w < 340 { 5 } else { 6 }
-        let sw = if sr.w < 340 { 20 } else { 22 }
-        let count = std.num.min(QUICK_SWATCHES.len.to_i32(), std.num.max(6, (sr.w - 2 + gap) / (sw + gap)))
-        let x = sr.x + 2
-        for k in 0..count.to_u64() {
-            let color = QUICK_SWATCHES[k]
-            let r = Rect { x, y: sr.y + (26 - sw) / 2 + 2, w: sw, h: sw }
-            let focused = u.reach(1158 + k, r)
-            let clicked = u.activated(focused, r)
-            let active = app.cfg.theme.accent == color
-            if focused { u.focus_ring(r, sw / 2) }
-            else if active { u.round_alpha(inset(r, -2), sw / 2 + 2, 0x70000000 | color) }
-            u.card(r, sw / 2, color, if active { 0xFFFFFF } else { blend(color, 0x000000, 32) })
-            if active { u.icon(r, 11, 0xFFFFFF, .Check) }
-            if clicked {
-                app.change(TomlKey { section: "theme", key: "accent" }, format_toml_str(format_hex(color)))
-            }
-            x += sw + gap
-        }
-    }
-    c.gap(8)
-    // Progressive disclosure for the remaining 6 palette colours.
-    let overrides = 0i32
-    for i in 1..COLOR_KEYS.len {
-        if app.user_has(TomlKey { section: "theme", key: COLOR_KEYS[i].0.clone() }) { overrides += 1 }
-    }
-    if c.row(42) is .Some(r) {
-        let t = u.theme()
-        let focused = u.reach(1155, r)
-        let clicked = u.activated(focused, r)
-        if focused { u.focus_ring(r, 10) }
-        let fill = if u.pressed_on(focused, r) { blend(t.surface, t.background, 40) }
-            else if u.over(r) { blend(t.surface, t.text, 14) }
-            else { t.surface }
-        u.card(r, 10, fill, t.line)
-        let chev = if app.palette_open { "▾" } else { "▸" }
-        let label = if overrides > 0 { "$chev  Palette colours ($overrides custom)" } else { "$chev  Palette colours" }
-        u.text(Rect { x: r.x + 14, w: std.num.max(80, r.w - 130), ..r }, t.text, label)
-        let dx = r.x + r.w - 14 - 6 * 14
-        for i in 1..COLOR_KEYS.len {
-            let dot = Rect { x: dx + (i.to_i32() - 1) * 14, y: r.y + (r.h - 12) / 2, w: 12, h: 12 }
-            u.card(dot, 6, theme_color_at(app.cfg.theme, i), t.line)
-        }
-        if clicked {
-            app.palette_open = !app.palette_open
-            if !app.palette_open && app.color_picker is .Some(ci) && ci > 0 { app.color_picker = .None }
-        }
-    }
-    if app.palette_open {
-        c.gap(4)
-        for i in 1..COLOR_KEYS.len {
-            app.draw_color_row(mut u, mut c, i, false)
-        }
-    }
-    c.gap(12)
-}
-
-priv fn SettingsApp.draw_wallpaper(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>) needs { Host } {
-    let at = TomlKey { section: "theme", key: "wallpaper" }
-    section_heading(u, mut c, "Wallpaper")
-    app.setting_row(mut u, mut c, "Wallpaper source", at, 1220)
-    if c.row(42) is .Some(r) {
-        let bw = std.num.min(110, (r.w - 16) / 3)
-        if u.button(1221, Rect { x: r.x, y: r.y, w: bw, h: 34 }, "Night", app.cfg.wallpaper == "night") { app.change(at, "\"night\"") }
-        if u.button(1222, Rect { x: r.x + bw + 8, y: r.y, w: bw, h: 34 }, "None", app.cfg.wallpaper == "none") { app.change(at, "\"none\"") }
-        let pic = app.cfg.wallpaper != "night" && app.cfg.wallpaper != "none"
-        u.text(Rect { x: r.x + (bw + 8) * 2 + 4, y: r.y, w: std.num.max(40, r.w - (bw + 8) * 2 - 4), h: 34 },
-            if pic { u.theme().accent } else { u.theme().muted }, if pic { "Picture selected" } else { "Or choose a picture below" })
-    }
-    if c.row(44) is .Some(r) {
-        let (wp, _, enter) = app.draft_field(mut u, 1223, Rect { x: r.x, y: r.y, w: std.num.max(80, r.w - 84), h: 34 }, app.cfg.wallpaper, "/path/to/image.png")
-        if (u.button(1224, Rect { x: r.x + r.w - 76, y: r.y, w: 76, h: 34 }, "Apply", false) || enter) && !wp.trim().is_empty() {
-            app.change(at, format_toml_str(wp.trim()))
-        }
-    }
-    if app.thumbs.is_empty() {
-        if c.row(30) is .Some(r) { u.text(r, u.theme().muted, "No pictures found in Pictures or /usr/share/backgrounds.") }
-        return
-    }
-    let cols = std.num.max(2, std.num.min(4, c.w / 140))
-    let tw = (c.w - 10 * (cols - 1)) / cols
-    let rows = (app.thumbs.len().to_i32() + cols - 1) / cols
-    for row in 0..rows {
-        let .Some(band) = c.row(106) else { continue }
+    c.gap(4)
+    let total = shown.len().to_i32() + if q.is_empty() { 2 } else { 0 }
+    let first = if q.is_empty() { 2 } else { 0 }
+    for row in 0..(total + cols - 1) / cols {
+        let .Some(band) = c.row(tall + 36) else { continue }
         for col in 0..cols {
-            let i = (row * cols + col).to_u64()
-            if i >= app.thumbs.len() { break }
-            if app.thumbs[i].step == .Unseen {
-                app.thumbs[i].step = .Asked
-                let _ = wants.try_send(Want { path: bytes_of(app.thumbs[i].path), size: 0, time: 0, w: 512, h: 512 })
-            }
-            let r = Rect { x: band.x + col * (tw + 10), y: band.y, w: tw, h: 96 }
-            let sel = app.cfg.wallpaper == app.thumbs[i].path
-            let focused = u.reach(1300 + i, r)
-            let clicked = u.activated(focused, r)
-            if focused { u.focus_ring(r, 10) }
-            else if sel { u.round_alpha(inset(r, -2), 12, 0x55000000 | u.theme().accent) }
-            u.card(r, 10, u.theme().surface, if sel { u.theme().accent } else if u.over(r) { blend(u.theme().line, u.theme().text, 30) } else { u.theme().line })
-            let img = Rect { x: r.x + 4, y: r.y + 4, w: r.w - 8, h: r.h - 28 }
-            u.fill(img, u.theme().background)
-            if app.thumbs[i].tex is .Some(tex) {
-                let to = u.screen(img)
-                let sw = 0.0f32
-                let sh = 0.0f32
-                if Host.texture_size(tex, mut sw, mut sh) && sw > 0.0 && sh > 0.0 {
-                    let scale = std.num.max(img.w.to_f32() / sw, img.h.to_f32() / sh)
-                    let (cw, ch) = (img.w.to_f32() / scale, img.h.to_f32() / scale)
-                    let _ = Host.draw_texture(u.s.canvas.r, tex, BoxF { x: (sw - cw) / 2.0, y: (sh - ch) / 2.0, w: cw, h: ch },
-                        BoxF { x: to.x.to_f32(), y: to.y.to_f32(), w: to.w.to_f32(), h: to.h.to_f32() })
+            let n = row * cols + col
+            if n >= total { break }
+            let r = Rect { x: band.x + col * (wide + 14), y: band.y, w: wide, h: tall }
+            let path = "none"
+            let name = "None"
+            let picture: Option<Texture> = .None
+            if n >= first {
+                let i = shown[(n - first).to_u64()]
+                if app.thumbs[i].step == .Unseen {
+                    app.thumbs[i].step = .Asked
+                    let _ = wants.try_send(Want { path: bytes_of(app.thumbs[i].path), size: 0, time: 0, w: 512, h: 512 })
                 }
-            } else {
-                u.caption(Rect { x: img.x + 8, y: img.y + img.h / 2 - 12, w: img.w - 16, h: 24 }, u.theme().muted,
-                    if app.thumbs[i].step == .Read { "Unavailable" } else { "Loading…" })
+                path = app.thumbs[i].path.clone()
+                name = app.thumbs[i].name.clone()
+                picture = app.thumbs[i].tex
+            } else if n == 0 {
+                path = "folds"
+                name = "Folds"
+                picture = app.minis[if t.light() { 1u64 } else { 0 }].0
             }
-            u.caption(Rect { x: r.x + 8, y: r.y + r.h - 22, w: r.w - (if sel { 28 } else { 14 }), h: 18 }, if sel { u.theme().accent } else { u.theme().text }, app.thumbs[i].name)
-            if sel {
-                let chk = Rect { x: r.x + r.w - 22, y: r.y + r.h - 20, w: 14, h: 14 }
-                u.round(chk, 7, u.theme().accent)
-                u.icon(chk, 10, 0xFFFFFF, .Check)
-            }
-            if clicked { app.change(at, format_toml_str(app.thumbs[i].path)) }
+            let whole = Rect { h: tall + 28, ..r }
+            let focused = u.reach(1300 + n.to_u64(), whole)
+            let chosen = app.cfg.wallpaper == path
+            u.round(r, 10, t.chip())
+            if picture is .Some(tex) { draw_filling(u, tex, r, 10) }
+            if chosen || focused { u.ring(inset(r, -3), 13, 2, if chosen { 0xFF000000 | t.accent } else { t.veil(90, 80) }) }
+            else { u.ring(r, 10, 1, t.veil(if u.over(r) { 50 } else { 20 }, if u.over(r) { 50 } else { 20 })) }
+            u.caption_mid(Rect { y: r.y + tall + 5, h: 22, ..r }, if chosen { t.text } else { t.muted }, name)
+            if u.activated(focused, whole) { picked = .Some(path) }
         }
     }
+    if q.is_empty() {
+        app.words_row(mut u, mut c, "Another picture", at, 1223, if app.cfg.wallpaper.starts_with("/") { app.cfg.wallpaper } else { "" }, "/path/to/a/picture.jpg")
+    }
+    if picked is .Some(path) { app.change(at, format_toml_str(path)) }
 }
 
-fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>) needs { Host } {
-    if app.fonts.is_empty() { app.fonts = parse_font_families(Host.font_families().to_str() ?? "") }
-    app.draw_appearance_mode(mut u, mut c)
-    app.draw_presets(mut u, mut c)
-    app.draw_colors(mut u, mut c)
-    section_heading(u, mut c, "Typography")
-    app.setting_row(mut u, mut c, "Font family", TomlKey { section: "theme", key: "font" }, 1201)
-    if c.row(42) is .Some(r) {
-        if u.button(1202, Rect { h: LINE, ..r }, "${app.cfg.font}   ▾", false) { app.toggle_picker(.Font) }
-    }
-    if app.picker.kind == .Font {
-        let items: Vec<(str, str, bool)> = []
-        for f in app.fonts { items.push((f.clone(), f.clone(), f == app.cfg.font)) }
-        if app.draw_list_picker(mut u, mut c, items) is .Some(chosen) {
-            app.picker.kind = .None
-            app.change(TomlKey { section: "theme", key: "font" }, format_toml_str(chosen))
-        }
-    }
-    for i in 0..app.catalog.len() {
-        if app.catalog[i].page == .Appearance && app.catalog[i].kind is .Slider { .. } { app.draw_catalog_entry(mut u, mut c, i) }
-    }
-    app.draw_wallpaper(mut u, mut c, wants)
+fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    app.slider_row(mut u, mut c, "Workspaces", key("layout", "workspaces"), 2200, 1, 10, 1, app.cfg.workspaces.to_i32(), { v => "$v" }, { v => "$v" })
+    app.slider_row(mut u, mut c, "Window gap", key("layout", "gap"), 2210, 0, 32, 1, app.cfg.gap, { v => "$v px" }, { v => "$v" })
+    app.slider_row(mut u, mut c, "Width of the first window", key("layout", "split_percent"), 2220, 20, 80, 1, app.cfg.split, { v => "$v%" }, { v => "$v" })
 }
 
-priv fn SettingsApp.draw_xkb_row(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, key: str, hint: str, kind: Picker, id: u64
-) needs { Host } {
-    let at = TomlKey { section: "keyboard", key: key.clone() }
-    app.setting_row(mut u, mut c, label, at, id)
-    if c.row(42) is .Some(r) {
-        let (val, _, enter) = app.draft_field(mut u, id + 1, Rect { w: std.num.max(80, r.w - 166), h: 34, ..r }, config_str(app.cfg, "keyboard", key), hint)
-        if u.button(id + 2, Rect { x: r.x + r.w - 158, y: r.y, w: 68, h: 34 }, "Apply", false) || enter {
-            app.change(at, format_toml_str(val.trim()))
-        }
-        let open = app.picker.kind == kind
-        if u.button(id + 3, Rect { x: r.x + r.w - 82, y: r.y, w: 82, h: 34 }, if open { "Close" } else { "Browse" }, open) {
-            app.toggle_picker(kind)
-        }
-    }
-    if app.picker.kind != kind { return }
+fn SettingsApp.draw_bar(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    app.toggle_row(mut u, mut c, "Show the top bar", key("panel", "show"), 2300, app.cfg.bar)
+    app.toggle_row(mut u, mut c, "24-hour clock", key("panel", "clock_24h"), 2310, app.cfg.clock_24h)
+    app.toggle_row(mut u, mut c, "Reminders of the keys at the foot of the screen", key("panel", "hints"), 2320, app.cfg.hints)
+    u.rule(c.x, c.y, c.w)
+    c.gap(6)
+    remark(u, mut c, "Hide the top bar to run one of your own, such as Waybar.")
+}
+
+fn SettingsApp.xkb_items(mut app: SettingsApp, kind: Picker) -> Vec<(str, str, bool)> needs { std.sys.Fs } {
+    if app.xkb.layouts.is_empty() { app.xkb = parse_evdev_lst(std.sys.Fs.read_text("/usr/share/X11/xkb/rules/evdev.lst") ?? "") }
     let items: Vec<(str, str, bool)> = []
     match kind {
-        .Layout => for it in app.xkb.layouts { items.push((it.code.clone(), "${it.code}  —  ${it.desc}", app.cfg.layout == it.code)) },
-        .Variant => {
-            let primary = app.cfg.layout.splitn(",", 2)[0].trim()
-            let rest: Vec<(str, str, bool)> = []
-            for it in app.xkb.variants {
-                let row = (it.code.clone(), "${it.code}  —  ${it.parent}: ${it.desc}", app.cfg.variant == it.code)
-                if !primary.is_empty() && it.parent == primary { items.push(row) } else { rest.push(row) }
-            }
-            if items.is_empty() || !app.picker.filter.trim().is_empty() { items.append_move(move rest) }
+        .Layout => {
+            items.push(("", "The system's own", app.cfg.layout.is_empty()))
+            for it in app.xkb.layouts { items.push((it.code.clone(), "${it.desc} (${it.code})", app.cfg.layout == it.code)) }
         },
-        .Options => for it in app.xkb.options { items.push((it.code.clone(), "${it.code}  —  ${it.desc}", csv_contains(app.cfg.options, it.code))) },
+        .Variant => {
+            items.push(("", "The usual one", app.cfg.variant.is_empty()))
+            let primary = app.cfg.layout.splitn(",", 2)[0].trim()
+            for it in app.xkb.variants {
+                if it.parent == primary || (primary.is_empty() && it.parent == "us") { items.push((it.code.clone(), "${it.desc} (${it.code})", app.cfg.variant == it.code)) }
+            }
+        },
+        .Options => for it in app.xkb.options { items.push((it.code.clone(), it.desc.clone(), csv_contains(app.cfg.options, it.code))) },
         _ => {},
     }
-    if app.draw_list_picker(mut u, mut c, items) is .Some(chosen) {
-        if kind == .Options {
-            app.change(at, format_toml_str(toggle_csv_option(app.cfg.options, chosen)))
-        } else {
-            app.picker.kind = .None
-            app.change(at, format_toml_str(chosen))
-        }
-    }
+    items
 }
 
-fn SettingsApp.draw_keyboard(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs } {
-    if app.xkb.layouts.is_empty() {
-        app.xkb = parse_evdev_lst(std.sys.Fs.read_text("/usr/share/X11/xkb/rules/evdev.lst") ?? "")
-    }
-    for i in 0..app.catalog.len() {
-        if app.catalog[i].section == "keyboard" && app.catalog[i].key == "mod" { app.draw_catalog_entry(mut u, mut c, i) }
-    }
-    if c.row(38) is .Some(r) {
-        u.card(Rect { h: 32, ..r }, 8, u.theme().surface, u.theme().line)
-        u.caption(Rect { x: r.x + 12, w: r.w - 24, h: 32, ..r }, u.theme().muted, "Layout, variant and options apply at your next login.")
-    }
-    app.draw_xkb_row(mut u, mut c, "Layout", "layout", "System default (e.g. us or de,us)", .Layout, 4010)
-    app.draw_xkb_row(mut u, mut c, "Variant", "variant", "Default variant", .Variant, 4020)
-    app.draw_xkb_row(mut u, mut c, "Options", "options", "e.g. caps:escape,grp:alt_shift_toggle", .Options, 4030)
-    for i in 0..app.catalog.len() {
-        if app.catalog[i].section == "keyboard" && (app.catalog[i].key == "repeat_rate" || app.catalog[i].key == "repeat_delay") {
-            app.draw_catalog_entry(mut u, mut c, i)
+fn SettingsApp.draw_keyboard(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    if app.line(mut u, mut c, "Mod key", key("keyboard", "mod"), 4001) is .Some(r) {
+        let names: Vec<str> = ["Super", "Alt", "Ctrl"]
+        let now = config_str(app.cfg, "keyboard", "mod")
+        if menu_choice(mut u, 4001, r, names, names.find_index({ n => n == now }) ?? 0, now) is .Some(i) {
+            app.change(key("keyboard", "mod"), format_toml_str(names[i]))
         }
     }
-    if c.row(26) is .Some(r) { u.caption(r, u.theme().muted, "Try repeat rate and delay") }
-    if c.row(42) is .Some(r) {
+    let rows: [(str, str, str, Picker, u64); 3] = [
+        ("Layout", "layout", "The system's own", .Layout, 4010), ("Variant", "variant", "The usual one", .Variant, 4020),
+        ("Options", "options", "None", .Options, 4030),
+    ]
+    for row in rows {
+        if app.line(mut u, mut c, row.0, key("keyboard", row.1), row.4) is .Some(r) {
+            let now = config_str(app.cfg, "keyboard", row.1)
+            if choice(mut u, row.4, r, if now.is_empty() { row.2.clone() } else { now }) { app.open_list(row.3) }
+        }
+    }
+    app.slider_row(mut u, mut c, "Repeat rate", key("keyboard", "repeat_rate"), 4040, 0, 100, 1, app.cfg.repeat_rate,
+        { v => if v == 0 { "Off" } else { "$v a sec" } }, { v => "$v" })
+    app.slider_row(mut u, mut c, "Repeat delay", key("keyboard", "repeat_delay"), 4042, 100, 1000, 25, app.cfg.repeat_delay, { v => "$v ms" }, { v => "$v" })
+    if app.line(mut u, mut c, "Try it", key("", ""), 4044) is .Some(r) {
+        let wide = std.num.min(300, r.w * 55 / 100)
         let sample = app.repeat_test.clone()
-        let _ = u.field(4044, Rect { h: 34, ..r }, mut sample, "Click here and hold a key to test...")
+        let _ = u.field(4044, Rect { x: r.x + r.w - wide, y: r.y + 4, w: wide, h: r.h - 8 }, mut sample, "Hold a key here")
         app.repeat_test = sample
     }
+    u.rule(c.x, c.y, c.w)
+    c.gap(6)
+    remark(u, mut c, "Layout, variant and options change the next time you log in.")
 }
 
-priv fn SettingsApp.draw_shortcut_row(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, id: u64, reset_id: u64,
-    label: str, cmd: str, chord: str, modified: bool, removable: bool
-) needs { Host } {
-    let .Some(r) = c.row(38) else { return }
-    let t = u.theme()
-    let act_w = if removable { 72 } else { 64 }
-    let key_w = std.num.min(176, std.num.max(96, r.w / 3))
-    let badge_x = r.x + r.w - act_w - 8 - key_w
-    let left_r = Rect { w: std.num.max(60, badge_x - r.x - 6), ..r }
-    let badge_r = Rect { x: badge_x, y: r.y + 4, w: key_w, h: 30 }
-    let clicked = u.item(left_r, false) == .Click || u.button(id, badge_r, "", false)
-    u.caption(Rect { x: badge_r.x + 10, y: badge_r.y, w: badge_r.w - 20, h: badge_r.h }, t.text, chord)
-    if clicked {
-        app.capture = CaptureState { active: true, cmd: cmd.clone(), label: label.clone(), is_new_run: false }
-    }
-    let lx = r.x + 6
-    if modified {
-        u.round(Rect { x: lx, y: r.y + 16, w: 6, h: 6 }, 3, t.accent)
-        lx += 12
-    }
-    u.text(Rect { x: lx, y: r.y + 4, w: std.num.max(40, left_r.x + left_r.w - lx - 4), h: 30 }, t.text, label)
-    let act_r = Rect { x: r.x + r.w - act_w, y: r.y + 5, w: act_w, h: 28 }
-    if removable {
-        if u.button(reset_id, act_r, "Remove", false) { app.due.append_move(move plan_rebind(app.base_cfg, app.user_keys, cmd, "")) }
-    } else if modified && u.button(reset_id, act_r, "Reset", false) {
-        app.due.append_move(move plan_reset_shortcut(app.base_cfg, app.user_keys, cmd))
-    }
+priv fn draw_chord(u: Ui, r: Rect, chord: str) needs { Host } {
+    if chord.is_empty() { u.caption_right(r, u.theme().faint(), "None"); return }
+    let b = u.screen(r)
+    let _ = u.s.canvas.keys(b.x + b.w, b, chord)
 }
 
 fn SettingsApp.draw_shortcuts(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    if c.row(28) is .Some(r) { u.caption(r, u.theme().muted, "Click any row to assign a new key combination.") }
-    if c.row(44) is .Some(r) {
-        let txt = app.new_run_cmd.clone()
-        let _ = u.field(5001, Rect { w: std.num.max(80, r.w - 112), h: 34, ..r }, mut txt, "Add command shortcut (e.g. firefox)")
-        app.new_run_cmd = txt
-        let enter = u.focus == 5001 && u.kind == KEY_DOWN && u.key == KEY_RETURN
-        if (u.button(5002, Rect { x: r.x + r.w - 104, y: r.y, w: 104, h: 34 }, "Set key…", true) || enter) && !app.new_run_cmd.trim().is_empty() {
-            let trimmed = app.new_run_cmd.trim()
-            app.capture = CaptureState { active: true, cmd: "run $trimmed", label: "run $trimmed", is_new_run: true }
-        }
-    }
     let cmds = all_shortcut_commands()
     for i in 0..cmds.len() {
         let (label, cmd) = cmds[i]
         let eff = chords_for_command(app.cfg, cmd)
         let base = chords_for_command(app.base_cfg, cmd)
-        let shown = if eff.is_empty() { "Not set" } else { std.text.join(eff, ", ") }
-        app.draw_shortcut_row(mut u, mut c, 5100 + i, 5200 + i, label, cmd, shown, eff != base, false)
-    }
-    c.gap(12)
-    section_heading(u, mut c, "Custom command shortcuts")
-    let idx = 0u64
-    for b in app.cfg.binds.clone() {
-        if b.action is .Run { slot } {
-            if slot < app.cfg.commands.len() {
-                let cmd = "run ${app.cfg.commands[slot]}"
-                app.draw_shortcut_row(mut u, mut c, 5400 + idx, 5500 + idx, cmd, cmd, b.chord, false, true)
-                idx += 1
+        let .Some(r) = c.row(LINE_ROW) else { continue }
+        u.rule(r.x, r.y, r.w)
+        if row_button(mut u, 5100 + i, r) { app.capture = CaptureState { active: true, cmd: cmd.clone(), label: label.clone() } }
+        u.text(Rect { w: r.w / 2, ..r }, u.theme().text, label)
+        draw_chord(u, r, if eff.is_empty() { "" } else { eff[0] })
+        if eff != base {
+            let back = Rect { x: r.x + u.width(label) + 8, y: r.y + 7, w: 22, h: 22 }
+            if u.icon_button(5200 + i, back, .Restart, 13, false) {
+                app.capture = CaptureState {}
+                app.due.append_move(move plan_reset_shortcut(app.base_cfg, app.user_keys, cmd))
             }
         }
     }
-    if idx == 0 {
-        if c.row(28) is .Some(r) { u.text(r, u.theme().muted, "No custom command shortcuts yet.") }
+    section(u, mut c, "Your own commands")
+    let idx = 0u64
+    for b in app.cfg.binds.clone() {
+        if !(b.action is .Run { slot } && slot < app.cfg.commands.len()) { continue }
+        let .Run { slot } = b.action else { continue }
+        let cmd = "run ${app.cfg.commands[slot]}"
+        let .Some(r) = c.row(LINE_ROW) else { idx += 1; continue }
+        u.rule(r.x, r.y, r.w)
+        let row = Rect { w: r.w - 30, ..r }
+        if row_button(mut u, 5400 + idx, row) { app.capture = CaptureState { active: true, cmd: cmd.clone(), label: app.cfg.commands[slot].clone() } }
+        u.text(Rect { w: r.w / 2, ..r }, u.theme().text, app.cfg.commands[slot])
+        draw_chord(u, row, b.chord)
+        if u.icon_button(5500 + idx, Rect { x: r.x + r.w - 22, y: r.y + 7, w: 22, h: 22 }, .Close, 12, false) {
+            app.capture = CaptureState {}
+            app.due.append_move(move plan_rebind(app.base_cfg, app.user_keys, cmd, ""))
+        }
+        idx += 1
     }
-}
-
-priv fn SettingsApp.draw_text_setting(
-    mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, hint: str, id: u64
-) needs { Host } {
-    app.setting_row(mut u, mut c, label, at, id)
-    if c.row(44) is .Some(r) {
-        let (val, _, enter) = app.draft_field(mut u, id + 1, Rect { w: std.num.max(80, r.w - 80), h: 34, ..r }, config_str(app.cfg, at.section, at.key), hint)
-        if u.button(id + 2, Rect { x: r.x + r.w - 72, y: r.y, w: 72, h: 34 }, "Apply", false) || enter {
-            app.change(at, format_toml_str(val.trim()))
+    if app.line(mut u, mut c, "Add a command", key("", ""), 5001) is .Some(r) {
+        let wide = std.num.min(300, r.w * 55 / 100)
+        if app.words(mut u, 5001, Rect { x: r.x + r.w - wide, y: r.y + 4, w: wide, h: r.h - 8 }, "", "firefox") is .Some(line) {
+            let plain = line.trim()
+            if !plain.is_empty() { app.capture = CaptureState { active: true, cmd: "run $plain", label: plain.clone() } }
         }
     }
 }
 
 fn SettingsApp.draw_apps(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    let launch_at = TomlKey { section: "apps", key: "launcher" }
-    app.setting_row(mut u, mut c, "App launcher", launch_at, 6001)
-    if c.row(40) is .Some(r) {
-        let bw = std.num.min(124, (r.w - 8) / 2)
-        if u.button(6002, Rect { w: bw, h: 32, ..r }, "switchblade", app.cfg.launcher == "switchblade") { app.change(launch_at, "\"switchblade\"") }
-        if u.button(6003, Rect { x: r.x + bw + 8, y: r.y, w: bw, h: 32 }, "builtin", app.cfg.launcher == "builtin") { app.change(launch_at, "\"builtin\"") }
-    }
-    if c.row(44) is .Some(r) {
-        let (val, _, enter) = app.draft_field(mut u, 6004, Rect { w: std.num.max(80, r.w - 80), h: 34, ..r }, app.cfg.launcher, "switchblade, builtin, or a command")
-        if u.button(6005, Rect { x: r.x + r.w - 72, y: r.y, w: 72, h: 34 }, "Apply", false) || enter {
-            app.change(launch_at, format_toml_str(val.trim()))
+    let launch = key("apps", "launcher")
+    let known = app.cfg.launcher == "builtin" || app.cfg.launcher == "switchblade"
+    if app.line(mut u, mut c, "Launcher", launch, 6001) is .Some(r) {
+        let names: Vec<str> = ["Built in", "Switchblade", "A command of my own"]
+        let now = if app.own_launcher || !known { 2u64 } else if app.cfg.launcher == "builtin" { 0 } else { 1 }
+        if menu_choice(mut u, 6001, r, names, now, names[now]) is .Some(i) {
+            app.own_launcher = i == 2
+            if i < 2 { app.change(launch, if i == 0 { "\"builtin\"" } else { "\"switchblade\"" }) }
         }
     }
-    let thint = if app.detected_terminal.is_empty() { "Automatic (first installed)" } else { "Automatic (${app.detected_terminal})" }
-    app.draw_text_setting(mut u, mut c, "Terminal", TomlKey { section: "apps", key: "terminal" }, thint, 6010)
-    app.draw_text_setting(mut u, mut c, "Screenshots folder", TomlKey { section: "screenshot", key: "folder" }, "Default (Pictures/Screenshots)", 6015)
+    if app.own_launcher || !known { app.words_row(mut u, mut c, "Launcher command", key("apps", "launcher"), 6004, if known { "" } else { app.cfg.launcher }, "fuzzel") }
+    let hint = if app.detected_terminal.is_empty() { "The first one installed" } else { app.detected_terminal.clone() }
+    app.words_row(mut u, mut c, "Terminal", key("apps", "terminal"), 6010, app.cfg.terminal, hint)
+    app.words_row(mut u, mut c, "Screenshots go to", key("screenshot", "folder"), 6015, app.cfg.shots, "~/Pictures/Screenshots")
 
-    let at = TomlKey { section: "session", key: "autostart" }
-    app.setting_row(mut u, mut c, "Run at start", at, 6020)
-    if app.cfg.autostart.is_empty() {
-        if c.row(30) is .Some(r) { u.text(r, u.theme().muted, "No startup commands.") }
-    } else {
-        for i in 0..app.cfg.autostart.len() {
-            let .Some(r) = c.row(40) else { continue }
-            u.card(Rect { h: 34, ..r }, 8, u.theme().surface, u.theme().line)
-            u.text(Rect { x: r.x + 12, w: std.num.max(60, r.w - 148), h: 34, ..r }, u.theme().text, app.cfg.autostart[i])
-            let up_x = r.x + r.w - 136
-            let next = app.cfg.autostart.clone()
-            if i > 0 && u.button(6100 + i * 3, Rect { x: up_x, y: r.y + 3, w: 28, h: 28 }, "↑", false) { next.swap(i, i - 1) }
-            if i + 1 < next.len() && u.button(6101 + i * 3, Rect { x: up_x + 32, y: r.y + 3, w: 28, h: 28 }, "↓", false) { next.swap(i, i + 1) }
-            if u.button(6102 + i * 3, Rect { x: r.x + r.w - 68, y: r.y + 3, w: 68, h: 28 }, "Remove", false) { let _ = next.try_remove(i) }
-            if next != app.cfg.autostart { app.change(at, format_toml_array(next)) }
-        }
+    section(u, mut c, "Start with Vampire")
+    let at = key("session", "autostart")
+    for i in 0..app.cfg.autostart.len() {
+        let .Some(r) = c.row(LINE_ROW) else { continue }
+        u.rule(r.x, r.y, r.w)
+        u.text(Rect { w: r.w - 90, ..r }, u.theme().text, app.cfg.autostart[i])
+        let next = app.cfg.autostart.clone()
+        if i > 0 && u.icon_button(6100 + i * 3, Rect { x: r.x + r.w - 52, y: r.y + 7, w: 22, h: 22 }, .Up, 13, false) { next.swap(i, i - 1) }
+        if u.icon_button(6102 + i * 3, Rect { x: r.x + r.w - 22, y: r.y + 7, w: 22, h: 22 }, .Close, 12, false) { let _ = next.try_remove(i) }
+        if next != app.cfg.autostart { app.change(at, format_toml_array(next)) }
     }
-    if c.row(44) is .Some(r) {
-        let cmd_in = app.autostart_input.clone()
-        let _ = u.field(6021, Rect { w: std.num.max(80, r.w - 80), h: 34, ..r }, mut cmd_in, "Command to run at login (e.g. mako)")
-        app.autostart_input = cmd_in
-        let enter = u.focus == 6021 && u.kind == KEY_DOWN && u.key == KEY_RETURN
-        if (u.button(6022, Rect { x: r.x + r.w - 72, y: r.y, w: 72, h: 34 }, "Add", true) || enter) && !app.autostart_input.trim().is_empty() {
-            let next = app.cfg.autostart.clone()
-            next.push(app.autostart_input.trim())
-            app.autostart_input = ""
-            app.change(at, format_toml_array(next))
+    if app.line(mut u, mut c, "Add a command", key("", ""), 6021) is .Some(r) {
+        let wide = std.num.min(300, r.w * 55 / 100)
+        if app.words(mut u, 6021, Rect { x: r.x + r.w - wide, y: r.y + 4, w: wide, h: r.h - 8 }, "", "nm-applet") is .Some(line) {
+            if !line.trim().is_empty() {
+                let next = app.cfg.autostart.clone()
+                next.push(line.trim())
+                app.change(at, format_toml_array(next))
+            }
         }
     }
 }
 
 fn SettingsApp.draw_lock_power(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    let at = TomlKey { section: "lock", key: "after_minutes" }
-    app.setting_row(mut u, mut c, "Lock screen after idle", at, 7001)
-    let cur = if app.slider_id == 7020 { app.slider_val } else { app.cfg.lock_after }
-    if c.row(30) is .Some(r) {
-        let desc = if cur == 0 { "Automatic locking is off. Sleeping always locks." } else { "Locks after $cur minutes without input. Sleeping always locks." }
-        u.caption(r, u.theme().muted, desc)
-    }
-    let choices: [(str, i32); 6] = [("Off", 0), ("5 min", 5), ("10 min", 10), ("15 min", 15), ("30 min", 30), ("60 min", 60)]
-    let cols = std.num.max(3, std.num.min(6, c.w / 72))
-    let bw = (c.w - 8 * (cols - 1)) / cols
-    for row in 0..((choices.len.to_i32() + cols - 1) / cols) {
-        if c.row(40) is .Some(band) {
-            for col in 0..cols {
-                let i = (row * cols + col).to_u64()
-                if i >= choices.len { break }
-                if u.button(7010 + i, Rect { x: band.x + col * (bw + 8), y: band.y, w: bw, h: 34 }, choices[i].0, app.cfg.lock_after == choices[i].1) {
-                    app.change(at, "${choices[i].1}")
-                }
-            }
+    let at = key("lock", "after_minutes")
+    if app.line(mut u, mut c, "Lock when nothing is touched", at, 7001) is .Some(r) {
+        let waits: [i32; 7] = [0, 2, 5, 10, 15, 30, 60]
+        let names: Vec<str> = []
+        for w in waits { names.push(if w == 0 { "Never" } else { "After $w minutes" }) }
+        let now = app.cfg.lock_after
+        let at_now = names.len()
+        for i in 0..waits.len { if waits[i] == now { at_now = i } }
+        if menu_choice(mut u, 7001, r, names, at_now, if at_now < names.len() { names[at_now].clone() } else { "After $now minutes" }) is .Some(i) {
+            app.change(at, "${waits[i]}")
         }
     }
+    u.rule(c.x, c.y, c.w)
     c.gap(6)
-    app.draw_slider(mut u, mut c, 7020, at, 0, std.num.max(120, app.cfg.lock_after), 1, " min", app.cfg.lock_after)
+    remark(u, mut c, "Vampire always locks before it sleeps.")
 }
 
-fn SettingsApp.draw_panels(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Env, std.sys.Process } {
+// Things the desktop itself shows are opened there and not copied here.
+fn SettingsApp.draw_doors(mut app: SettingsApp, mut u: Ui, mut c: Column, doors: [(str, str, str, Icon)]) needs { Host, std.sys.Env, std.sys.Process } {
     let connected = std.sys.Env.var_non_empty("VAMPIRE_SOCKET") is .Some(_)
+    for i in 0..doors.len() {
+        let .Some(r) = c.row(56) else { continue }
+        u.rule(r.x, r.y, r.w)
+        let t = u.theme()
+        if connected && row_button(mut u, 8001 + i, Rect { y: r.y + 4, h: r.h - 7, ..r }) {
+            let (ok, line) = invoke_ctl_panel(doors[i].2)
+            app.status = if ok { "" } else { line }
+            app.status_error = !ok
+        }
+        u.disc(Rect { x: r.x, y: r.y, w: 32, h: r.h }, 30, doors[i].3)
+        u.text(Rect { x: r.x + 44, y: r.y + 9, w: r.w - 70, h: 20 }, t.text, doors[i].0)
+        u.caption(Rect { x: r.x + 44, y: r.y + 28, w: r.w - 70, h: 18 }, t.muted, doors[i].1)
+        if connected { u.icon(Rect { x: r.x + r.w - 14, w: 14, ..r }, 13, t.icon(), .Right) }
+    }
+    u.rule(c.x, c.y, c.w)
     if !connected {
-        if c.row(42) is .Some(r) {
-            u.card(Rect { h: 34, ..r }, 8, u.theme().surface, u.theme().line)
-            u.caption(Rect { x: r.x + 12, w: r.w - 24, h: 34, ..r }, u.theme().muted, "Open Settings inside a Vampire desktop to launch these panels.")
-        }
+        c.gap(6)
+        remark(u, mut c, "These open in a Vampire desktop.")
     }
-    let items: [(str, str, str, Icon); 3] = [
-        ("Network", "Wi-Fi, Ethernet and saved connections", "network", .Network),
-        ("Bluetooth", "Pair and connect Bluetooth devices", "bluetooth", .Bluetooth),
-        ("Sound", "Output, input and volume controls", "sound", .Sound),
-    ]
-    for i in 0..items.len {
-        let .Some(r) = c.row(76) else { continue }
-        let card = Rect { h: 66, ..r }
-        u.card(card, 10, u.theme().surface, u.theme().line)
-        let badge = Rect { x: card.x + 14, y: card.y + 15, w: 36, h: 36 }
-        u.round(badge, 9, u.theme().tint(55))
-        u.icon(badge, 18, u.theme().accent, items[i].3)
-        u.text(Rect { x: card.x + 62, y: card.y + 10, w: std.num.max(60, card.w - 192), h: 24 }, u.theme().text, items[i].0)
-        u.caption(Rect { x: card.x + 62, y: card.y + 34, w: std.num.max(60, card.w - 192), h: 22 }, u.theme().muted, items[i].1)
-        if connected {
-            if u.button(8001 + i, Rect { x: card.x + card.w - 116, y: card.y + 16, w: 102, h: 34 }, "Open", true) {
-                let (ok, msg) = invoke_ctl_panel(items[i].2)
-                app.status = msg
-                app.status_error = !ok
-            }
-        } else {
-            u.caption_right(Rect { x: card.x + card.w - 116, y: card.y + 19, w: 102, h: 28 }, u.theme().muted, "Unavailable")
-        }
-    }
+}
+
+priv fn homely(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/"
+    if path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
 }
 
 fn SettingsApp.draw_about(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
     if app.about.system.is_empty() { load_about(mut app) }
-    let info: [(str, str); 5] = [
-        ("Version", "Vampire 0.1.0"), ("System", app.about.system.clone()),
-        ("Processor", app.about.processor.clone()), ("Memory", app.about.memory.clone()),
-        ("Graphics", app.about.graphics.clone()),
+    let t = u.theme()
+    if c.row(84) is .Some(r) {
+        u.disc(Rect { x: r.x, y: r.y + 4, w: 56, h: 56 }, 56, .Mark)
+        u.s.canvas.search().words(u.screen(Rect { x: r.x + 72, y: r.y + 8, w: r.w - 72, h: 26 }), t.title(), "Vampire")
+        u.firm(Rect { x: r.x + 72, y: r.y + 34, w: r.w - 72, h: 20 }, t.muted, "Version 0.1.0")
+    }
+    let info: [(str, str); 4] = [
+        ("System", app.about.system.clone()), ("Processor", app.about.processor.clone()),
+        ("Memory", app.about.memory.clone()), ("Graphics", app.about.graphics.clone()),
     ]
-    let lw = std.num.min(130, c.w / 3)
     for row in info {
-        if c.row(32) is .Some(r) {
-            u.text(Rect { w: lw, ..r }, u.theme().muted, row.0)
-            u.text(Rect { x: r.x + lw + 8, w: std.num.max(60, r.w - lw - 8), ..r }, u.theme().text, row.1)
-        }
+        if app.line(mut u, mut c, row.0, key("", ""), 0) is .Some(r) { u.caption_right(Rect { x: r.x + 100, w: r.w - 100, ..r }, t.muted, row.1) }
     }
-    c.gap(12)
-    section_heading(u, mut c, "Configuration files")
-    let listed_user = false
-    for p in app.config_files {
-        if p == app.user_path { listed_user = true }
-        if c.row(28) is .Some(r) {
-            let resolved = resolve_config_target(p)
-            u.text(r, u.theme().text, if resolved != p { "$p  →  $resolved" } else { p.clone() })
-        }
-    }
-    if !listed_user {
-        if c.row(28) is .Some(r) { u.text(r, u.theme().muted, "${app.user_path} (not created yet)") }
-    }
-    c.gap(10)
-    if c.row(40) is .Some(r) {
-        if u.button(9001, Rect { w: std.num.min(190, r.w), h: 34, ..r }, "Open configuration file", false) {
+    section(u, mut c, "Where your settings are")
+    let files = app.config_files.clone()
+    if files.find_index({ p => p == app.user_path }) is .None { files.push(app.user_path.clone()) }
+    for p in files {
+        let own = p == app.user_path
+        let .Some(r) = c.row(LINE_ROW) else { continue }
+        u.rule(r.x, r.y, r.w)
+        if own && row_button(mut u, 9001, r) {
             app.status = open_in_editor(app.user_path)
             app.status_error = false
         }
+        let real = resolve_config_target(p)
+        u.text(Rect { w: r.w - 110, ..r }, t.text, if real != p { "${homely(p)} is ${homely(real)}" } else { homely(p) })
+        u.caption_right(r, t.muted, if own { "Open in editor" } else { "The system's" })
     }
 }
 
 fn SettingsApp.draw_search(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    let t = u.theme()
     let hits = search_settings(app.catalog, app.search)
-    if hits.is_empty() {
-        if c.row(34) is .Some(r) { u.text(r, u.theme().muted, "No matching settings.") }
-        return
-    }
+    app.walk(u, hits.len(), ROW_TALL)
+    if hits.is_empty() { remark(u, mut c, "No setting is called that.") }
     for i in 0..hits.len() {
         let m = app.catalog[hits[i]]
-        let .Some(r) = c.row(52) else { continue }
-        let row_r = Rect { h: 46, ..r }
-        let t = u.theme()
-        u.card(row_r, 10, t.surface, t.line)
-        let left_r = Rect { x: row_r.x + 1, y: row_r.y + 1, w: std.num.max(60, row_r.w - 82), h: row_r.h - 2 }
-        if u.item(left_r, false) == .Click || u.button(9500 + i, Rect { x: row_r.x + row_r.w - 76, y: row_r.y + 8, w: 68, h: 30 }, "Open", false) {
-            app.page = m.page
-            if m.section == "theme" && !m.key.is_empty() && m.key != "appearance" && m.key != "accent" && m.key != "font" && m.key != "font_size" && m.key != "app_scale" && m.key != "wallpaper" {
-                app.palette_open = true
-            }
-            app.search = ""
-            app.scroll = 0
+        let page = m.page
+        let .Some(r) = c.row(ROW_TALL) else { continue }
+        let on = Rect { x: r.x - 12, w: r.w + 24, ..r }
+        let press = u.item(on, i == app.cursor)
+        u.disc(Rect { x: r.x - 5, y: r.y, w: 22, h: r.h }, 22, page_icon(page))
+        u.text(Rect { x: r.x + 28, w: r.w - 150, ..r }, if i == app.cursor { t.title() } else { t.text }, m.title)
+        u.caption_right(r, t.muted, page_title(page))
+        if press == .Click || (i == app.cursor && app.entered(u)) {
+            app.show_page(page)
             u.refresh()
+            return
         }
-        u.text(Rect { x: row_r.x + 14, y: row_r.y + 5, w: std.num.max(60, row_r.w - 100), h: 22 }, t.text, m.title)
-        u.caption(Rect { x: row_r.x + 14, y: row_r.y + 25, w: std.num.max(60, row_r.w - 100), h: 18 }, t.muted, page_title(m.page))
     }
 }

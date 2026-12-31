@@ -1,0 +1,488 @@
+namespace vampire
+
+// What the Files window looks like: a header to filter with, the places, the list, a preview beside it and the foot.
+
+const LIST: u64 = 1
+priv const PLACES: u64 = 2
+priv const BACK: u64 = 3
+const PATH: u64 = 7
+priv const SCROLL: u64 = 12
+priv const FOOT: u64 = 40
+
+const ROW: i32 = 36
+const TOP: i32 = 92
+priv const WORDS_AT: i32 = 51
+priv const CHIPS_AT: i32 = 55
+priv const CHIP_TALL: i32 = 24
+priv const LINE_TALL: i32 = 22
+priv const PANE_FROM: i32 = 600
+priv const PANE_MOST: i32 = 680
+
+fn list_tall(h: i32) -> i32 { std.num.max(ROW, h - TOP - FOOTER - 4) }
+
+// A narrow window has room for the list alone.
+fn list_wide(w: i32) -> i32 { if w < PANE_FROM { w } else { std.num.clamp(w * 425 / 1000, 250, 440) } }
+
+fn items_text(n: u64) -> str { if n == 1 { "1 item" } else { "$n items" } }
+
+fn Files.draw_window(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>)
+    needs { Host, Jobs, Posix, std.sys.Fs }
+{
+    let wide = list_wide(u.w)
+    let list = Rect { x: 0, y: TOP, w: wide, h: list_tall(u.h) }
+    f.draw_header(mut u)
+    f.draw_places(mut u)
+    f.draw_list(mut u, list)
+    if wide < u.w {
+        u.upright(wide - 1, TOP, list.h)
+        if !(f.dialog is .Preview) { f.draw_pane(mut u, Rect { x: wide + 15, y: TOP, w: u.w - wide - 15 - SPINE, h: list.h }) }
+    }
+    f.draw_foot(mut u, wire, jobs)
+}
+
+priv fn Files.here(f: Files) -> str {
+    if f.spot.trash { return "Trash" }
+    if same_bytes(f.spot.path, f.home) { return "Home" }
+    if f.spot.path.len() <= 1 { return "File system" }
+    readable(leaf_name(f.spot.path))
+}
+
+priv fn Files.draw_header(mut f: Files, mut u: Ui) needs { Host } {
+    let t = u.theme()
+    let up = !f.spot.trash && f.spot.path.len() > 1
+    let back = Rect { x: 14, y: (HEADER - 28) / 2, w: 28, h: 28 }
+    if !f.back.is_empty() || up || f.leaving() {
+        if u.icon_button(BACK, back, .Left, 16, false) { f.step_back() }
+    } else { u.icon(back, 16, t.faint(), .Left) }
+    let field = Rect { x: WORDS_AT, y: 0, w: u.w - WORDS_AT - SPINE, h: HEADER }
+    if f.typing {
+        let _ = u.header_field(PATH, field, mut f.path_text, "Go to a folder…")
+        if u.focus != PATH || (u.kind == KEY_DOWN && u.key == KEY_ESCAPE) {
+            f.typing = false
+            u.focus = LIST
+        } else if u.kind == KEY_DOWN && (u.key == KEY_RETURN || u.key == KEY_KP_ENTER) {
+            if f.path_text != f.path_was {
+                let to = typed_path(f.path_text, if f.spot.trash { f.home } else { f.spot.path }, f.home)
+                f.go(Spot { path: to, trash: false })
+            }
+            f.typing = false
+            u.focus = LIST
+        }
+        return
+    }
+    let count = if f.picked > 1 { "${f.picked} of ${f.shown.len()} selected" }
+        else if !f.filter.is_empty() { "${f.shown.len()} of ${f.entries.len()}" }
+        else { items_text(f.shown.len()) }
+    let wide = if f.loaded { u.firm_width(count) } else { 0 }
+    if f.loaded { u.firm_right(field, t.muted, count) }
+    let empty = if f.pending is .Some(p) && p.said { "Opening ${if p.spot.trash { "Trash" } else { readable(leaf_name(p.spot.path)) }}…" }
+        else { "Filter ${f.here()}…" }
+    let c = u.s.canvas
+    c.header(c.px(WORDS_AT), u.screen(field), c.px(std.num.max(40, field.w - wide - 16)), f.filter, empty, u.active && (u.focus == LIST || u.focus == 0))
+}
+
+// The place that holds what is open: the deepest of them.
+priv fn Files.place_here(f: Files) -> u64 {
+    let best = std.u64.MAX
+    let deep = 0u64
+    for i in 0..f.places.len() {
+        let p = f.places[i]
+        if p.trash || f.spot.trash {
+            if p.trash && f.spot.trash { return i }
+            continue
+        }
+        if within(f.spot.path, p.path) && p.path.len() >= deep {
+            best = i
+            deep = p.path.len()
+        }
+    }
+    best
+}
+
+// Places stand side by side. The one you are in opens up to show the folders between it and here.
+priv fn Files.draw_places(mut f: Files, mut u: Ui) needs { Host } {
+    let t = u.theme()
+    let area = Rect { x: INSET, y: CHIPS_AT, w: u.w - 2 * INSET, h: CHIP_TALL }
+    let focused = u.reach(PLACES, area)
+    let go: Option<Spot> = .None
+    let here = f.place_here()
+    if focused && u.kind == KEY_DOWN && u.mods & (CTRL | ALT | SUPER) == 0 && u.menu is .None {
+        match u.key {
+            KEY_ARROW_LEFT => if f.side > 0 { f.side -= 1 },
+            KEY_ARROW_RIGHT => if f.side + 1 < f.places.len() { f.side += 1 },
+            KEY_RETURN | KEY_SPACE | KEY_KP_ENTER => go = .Some(Spot { path: f.places[f.side].path.clone(), trash: f.places[f.side].trash }),
+            _ => {},
+        }
+    }
+    let trail: Vec<(str, Vec<u8>, i32)> = []
+    if here < f.places.len() && !f.spot.trash {
+        let base = f.places[here].path.clone()
+        let room = area.w * 3 / 5
+        let used = 0i32
+        let first = f.crumbs.len()
+        while first > 0 && f.crumbs[first - 1].1.len() > base.len() {
+            let wide = std.num.min(u.firm_width(f.crumbs[first - 1].0), 220)
+            if used + wide > room && first < f.crumbs.len() {
+                trail.push(("…", f.crumbs[first - 1].1.clone(), u.firm_width("…")))
+                break
+            }
+            used += wide + 18
+            first -= 1
+        }
+        for k in first..f.crumbs.len() {
+            trail.push((f.crumbs[k].0.clone(), f.crumbs[k].1.clone(), std.num.min(u.firm_width(f.crumbs[k].0), 220)))
+        }
+    }
+    let total = -6i32
+    let lefts: Vec<(i32, i32)> = []
+    for i in 0..f.places.len() {
+        let wide = u.firm_width(f.places[i].label) + 22
+        if i == here { for part in trail { wide += part.2 + 18 } }
+        lefts.push((total + 6, wide))
+        total += wide + 6
+    }
+    let most = std.num.max(0, total - area.w)
+    if u.over(area) { f.side_at += u.wheel * 60 }
+    let watch = if focused { f.side } else { here }
+    if watch < lefts.len() && (watch != f.side_seen || total != f.side_wide) {
+        if lefts[watch].0 + lefts[watch].1 > f.side_at + area.w { f.side_at = lefts[watch].0 + lefts[watch].1 - area.w }
+        if lefts[watch].0 < f.side_at { f.side_at = lefts[watch].0 }
+        f.side_seen = watch
+        f.side_wide = total
+    }
+    f.side_at = std.num.clamp(f.side_at, 0, most)
+    if most > 0 { u.clip(Rect { x: area.x - 3, y: area.y - 4, w: area.w + 6, h: area.h + 8 }) }
+    for i in 0..f.places.len() {
+        let r = Rect { x: area.x + lefts[i].0 - f.side_at, y: area.y, w: lefts[i].1, h: area.h }
+        if r.x + r.w < 0 || r.x > u.w { continue }
+        let lit = i == here
+        let deep = lit && !trail.is_empty()
+        let name = if deep { Rect { w: u.firm_width(f.places[i].label) + 22, ..r } } else { r }
+        let over = u.over(name)
+        if lit { u.round(r, 12, t.chip()) } else if over { u.film(r, 12, t.veil(16, 11)) }
+        if focused && f.side == i { u.focus_ring(r, 12) }
+        let onto: Dest = if f.places[i].trash { .Trash } else { .Folder { path: f.places[i].path.clone() } }
+        if f.aim(u, name, onto) { u.ring(name, 12, 2, 0xFF000000 | t.accent) }
+        let ink = if lit && !deep { t.title() } else if over || deep { t.text } else { t.muted }
+        u.firm(Rect { x: name.x + 11, w: name.w - 11, ..name }, ink, f.places[i].label)
+        if u.pressed && over { go = .Some(Spot { path: f.places[i].path.clone(), trash: f.places[i].trash }) }
+        if !deep { continue }
+        let x = name.x + name.w - 11
+        for k in 0..trail.len() {
+            u.icon(Rect { x: x + 2, w: 14, ..r }, 9, t.muted, .Right)
+            x += 18
+            let part = Rect { x, w: trail[k].2, ..r }
+            let on = Rect { x: x - 4, w: part.w + 8, ..part }
+            let last = k + 1 == trail.len()
+            if f.aim(u, on, .Folder { path: trail[k].1.clone() }) { u.ring(on, 10, 2, 0xFF000000 | t.accent) }
+            u.firm(Rect { w: part.w + 2, ..part }, if last || u.over(on) { t.title() } else { t.text }, trail[k].0)
+            if u.pressed && u.over(on) && !last { go = .Some(Spot { path: trail[k].1.clone(), trash: false }) }
+            x += part.w
+        }
+    }
+    if most > 0 { u.unclip() }
+    if go is .Some(to) {
+        if u.pressed || !focused { u.focus = LIST }
+        f.go(to)
+    }
+}
+
+priv fn Files.row_picture(mut f: Files, u: Ui, at: Rect, i: u64) -> bool needs { Host } {
+    if f.entries[i].kind != .Image || f.entries[i].cut { return false }
+    let room = u.screen(at)
+    let want = Want { path: f.path_of(i), size: f.entries[i].size, time: f.entries[i].time, w: 2 * room.w, h: 2 * room.h }
+    f.peek.row(u, at, move want)
+}
+
+// What stands at the end of a row: how much a folder holds, or whatever the list is sorted by.
+priv fn Files.row_detail(mut f: Files, i: u64) -> str needs { Posix } {
+    if f.sort.column == 2 {
+        if f.spot.trash { return f.trashed[i].deleted[0..std.num.min(10, f.trashed[i].deleted.len())].clone() }
+        let t = local_time(f.entries[i].time)
+        return when_text(t).split(",")[0].clone()
+    }
+    if f.entries[i].kind != .Folder { return size_text(f.entries[i].size) }
+    if f.entries[i].link { return "" }
+    f.peek.holds(Want { path: f.path_of(i), size: f.entries[i].size, time: f.entries[i].time, w: 0, h: 0, folder: true })
+}
+
+priv fn Files.draw_list(mut f: Files, mut u: Ui, list: Rect) needs { Host, Jobs, Posix, std.sys.Fs } {
+    let t = u.theme()
+    let focused = u.reach(LIST, list)
+    let waiting = f.pending is .Some(p) && p.said
+    let count = f.shown.len().to_i32()
+    if f.at < 0 { f.at = std.num.max(0, (-1 - f.at) * ROW - list.h / 2) }
+    u.scroll(SCROLL, Rect { w: list.w - 1, ..list }, count * ROW, mut f.at)
+    u.clip(list)
+    let into_here = !f.spot.trash
+    let pressed: Option<(u64, Press)> = .None
+    let first = (f.at / ROW).to_u64()
+    let last = std.num.min(f.shown.len(), ((f.at + list.h) / ROW + 1).to_u64())
+    let end = list.x + list.w - 20
+    for k in first..last {
+        let i = f.shown[k]
+        let r = Rect { x: list.x + INSET, y: list.y + k.to_i32() * ROW - f.at, w: list.w - 2 * INSET, h: ROW }
+        let folder = f.entries[i].kind == .Folder
+        let aimed = !f.spot.trash && folder && f.dragging() && u.over(r)
+        if aimed { into_here = false }
+        let onto = aimed && f.aim(u, r, .Folder { path: f.path_of(i) })
+        let press = u.item(r, f.entries[i].chosen)
+        if press != .None { pressed = .Some((k, press)) }
+        if onto { u.ring(r, R_ROW, 2, 0xFF000000 | t.accent) }
+        else if focused && k == f.cursor && !f.entries[i].chosen && f.picked > 0 { u.ring(r, R_ROW, 1, t.veil(70, 60)) }
+        let icon = Rect { x: r.x + 7, y: r.y + (ROW - 22) / 2, w: 22, h: 22 }
+        if !f.row_picture(u, icon, i) { u.picture(icon, 22, kind_picture(f.entries[i].name, f.entries[i].kind)) }
+        if f.entries[i].link { link_mark(u, icon) }
+        let dim = f.entries[i].cut || f.entries[i].name.view_of()[0] == '.'
+        if f.entries[i].cut { u.round_alpha(icon, 4, 0xA0000000 | (if f.entries[i].chosen { t.selection() } else { u.ground() })) }
+        if folder { u.icon(Rect { x: end - 10, w: 10, ..r }, 13, t.icon(), .Right) }
+        let detail = f.row_detail(i)
+        let stop = if folder { end - 15 } else { end }
+        let wide = u.caption_width(detail)
+        if !detail.is_empty() { u.caption_right(Rect { x: r.x, w: stop - r.x, ..r }, t.muted, detail) }
+        u.text(Rect { x: r.x + WORDS_AT - INSET, w: stop - wide - 12 - r.x - WORDS_AT + INSET, ..r }, if dim { t.muted } else { t.text }, f.entries[i].label)
+    }
+    if waiting { u.round_alpha(list, 0, 0x99000000 | u.ground()) }
+    if f.shown.is_empty() && f.loaded && !waiting {
+        let (why, more) = if !f.filter.is_empty() { ("Nothing matches", "Esc clears the filter") }
+            else if f.spot.trash { ("The Trash is empty", "") }
+            else if !f.entries.is_empty() { ("Only hidden files here", "Ctrl H shows them") }
+            else { ("This folder is empty", "") }
+        let mid = list.y + list.h * 2 / 5
+        u.firm_mid(Rect { x: list.x, y: mid - 20, w: list.w, h: 20 }, t.text, why)
+        u.caption_mid(Rect { x: list.x, y: mid + 2, w: list.w, h: 20 }, t.muted, more)
+    }
+    u.unclip()
+    if into_here && f.aim(u, list, .Folder { path: f.spot.path.clone() }) { u.ring(Rect { x: 6, y: list.y, w: list.w - 12, h: list.h }, R_ROW, 2, 0xFF000000 | t.accent) }
+    if f.leaving() { return }
+    if pressed is .Some(hit) {
+        let k = hit.0
+        let id = f.key_of(f.shown[k])
+        if hit.1 == .Menu {
+            if !f.entries[f.shown[k]].chosen { f.only(k) }
+            f.cursor = k
+            f.show_actions(mut u, u.x, u.y, false)
+        } else if u.mods & CTRL != 0 {
+            f.toggle(k)
+        } else if u.mods & SHIFT != 0 {
+            f.cursor = k
+            f.select_range(f.anchor, k)
+        } else {
+            let twice = hit.1 == .Double && same_bytes(id, f.clicked)
+            let keep = !twice && f.picked > 1 && f.entries[f.shown[k]].chosen
+            if keep { f.cursor = k } else { f.only(k) }
+            if twice { f.open() }
+            else { f.grip(u, k, keep) }
+        }
+        if u.mods & (CTRL | SHIFT) != 0 && hit.1 != .Menu { f.grip(u, k, false) }
+        f.clicked = id
+        u.focus = LIST
+    } else if u.over(list) && (u.pressed || u.menu_pressed) && u.x < list.x + list.w - 12 && u.y >= list.y + count * ROW - f.at {
+        f.select_none()
+        if u.menu_pressed { f.show_actions(mut u, u.x, u.y, false) }
+    }
+}
+
+// A link carries a small arrow in the corner of its picture.
+priv fn link_mark(u: Ui, icon: Rect) needs { Host } {
+    let t = u.theme()
+    let at = Rect { x: icon.x + 12, y: icon.y + 12, w: 12, h: 12 }
+    u.round(at, 6, u.ground())
+    u.round(inset(at, 1), 5, t.chip())
+    u.icon(at, 8, t.text, .Exit)
+}
+
+priv fn draw_lines(u: Ui, x: i32, y: i32, w: i32, lines: [(str, str)], most: u64) needs { Host } {
+    let t = u.theme()
+    for k in 0..std.num.min(most, lines.len()) {
+        let r = Rect { x, y: y + k.to_i32() * LINE_TALL, w, h: LINE_TALL }
+        u.firm(Rect { w: 90, ..r }, t.muted, lines[k].0)
+        let wide = std.num.min(w - 96, (u.s.canvas.width(lines[k].1) * 14 + u.s.size - 1) / u.s.size + 1)
+        u.label_line(Rect { x: x + w - wide, w: wide, ..r }, t.text, lines[k].1)
+    }
+}
+
+fn Files.short_path(f: Files, path: [u8]) -> str {
+    if f.home.len() > 1 && same_bytes(path, f.home) { return "Home" }
+    if f.home.len() > 1 && within(path, f.home) { return "~${readable(path[f.home.len()..path.len()])}" }
+    readable(path)
+}
+
+// What there is to say about one item.
+fn Files.about(f: Files, i: u64) -> Vec<(str, str)> needs { Posix } {
+    let kind: Kind = f.entries[i].kind
+    let out: Vec<(str, str)> = []
+    let what = kind_text(f.entries[i].name, kind)
+    out.push(("Kind", if f.entries[i].link { "Link to a ${std.text.lower(what)}" } else { what }))
+    if f.peek.shown is .Some(s) && same_bytes(s.want.path, f.path_of(i)) {
+        if s.pixels is .Some(size) { out.push(("Dimensions", "${size.0} × ${size.1}")) }
+        if s.sight is .Folder { items, hidden, more } {
+            let held = if more { "More than ${items_text(items)}" } else { items_text(items) }
+            out.push(("Holds", if hidden > 0 { "$held, $hidden hidden" } else { held }))
+        }
+    }
+    if kind != .Folder { out.push(("Size", size_text(f.entries[i].size))) }
+    if f.spot.trash {
+        out.push(("Deleted", f.trashed[i].deleted.replace("T", " ")))
+        if !f.trashed[i].origin.is_empty() { out.push(("Was in", f.short_path(parent_path(f.trashed[i].origin)))) }
+    } else {
+        out.push(("Modified", when_text(local_time(f.entries[i].time))))
+        out.push(("Where", f.short_path(f.spot.path)))
+    }
+    out
+}
+
+priv fn Files.draw_pane(mut f: Files, mut u: Ui, room: Rect) needs { Host, Posix } {
+    let t = u.theme()
+    let wide = std.num.min(room.w, PANE_MOST)
+    let pane = Rect { x: room.x + (room.w - wide) / 2, w: wide, ..room }
+    if pane.w < 120 || pane.h < 120 || !f.loaded { return }
+    let title = ""
+    let lines: Vec<(str, str)> = []
+    let one = std.u64.MAX
+    if f.picked == 1 {
+        for i in f.shown { if f.entries[i].chosen { one = i } }
+        title = f.entries[one].label.clone()
+        lines = f.about(one)
+    } else if f.picked > 1 {
+        title = "${f.picked} items"
+        let folders = 0u64
+        for i in f.shown { if f.entries[i].chosen && f.entries[i].kind == .Folder { folders += 1 } }
+        if folders > 0 { lines.push(("Folders", "$folders")) }
+        if f.picked > folders {
+            lines.push(("Files", "${f.picked - folders}"))
+            lines.push(("Size", size_text(f.picked_bytes)))
+        }
+    } else {
+        title = f.here()
+        lines.push(("Holds", items_text(f.shown.len())))
+        if !f.spot.trash {
+            lines.push(("Modified", when_text(local_time(f.dir.sec))))
+            lines.push(("Where", f.short_path(if f.spot.path.len() > 1 { parent_path(f.spot.path) } else { f.spot.path.clone() })))
+        }
+    }
+    let fits = lines.len()
+    let need = 53 + 22 * (fits.to_i32() - 1) + 14
+    while fits > 1 && pane.h - need < std.num.min(256, pane.w * 645 / 1000) {
+        fits -= 1
+        need -= LINE_TALL
+    }
+    let stage = Rect { h: std.num.min(pane.w * 645 / 1000, pane.h - need), ..pane }
+    if one < f.entries.len() {
+        let on = u.screen(stage)
+        let folder = f.entries[one].kind == .Folder
+        let want = Want {
+            path: f.path_of(one), size: f.entries[one].size, time: f.entries[one].time, w: on.w, h: on.h * 21 / 20, folder, preview: true
+        }
+        f.peek.look(want)
+        f.peek.draw_body(mut u, stage, want.path, kind_picture(f.entries[one].name, f.entries[one].kind), false)
+    } else if f.picked > 1 {
+        let c = Rect { x: stage.x + stage.w / 2 - 56, y: stage.y + stage.h / 2 - 48, w: 96, h: 96 }
+        u.picture(Rect { x: c.x + 24, y: c.y - 10, ..c }, 80, .Page)
+        u.picture(Rect { x: c.x + 4, y: c.y + 6, ..c }, 80, .Text)
+    } else { u.picture(stage, 104, .Folder) }
+    let y = stage.y + stage.h
+    u.title(Rect { x: pane.x, y: y + 14, w: pane.w, h: 24 }, t.title(), title)
+    draw_lines(u, pane.x, y + 53 - LINE_TALL / 2, pane.w, lines, fits)
+}
+
+priv fn Files.draw_foot(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>)
+    needs { Host, Jobs, Posix, std.sys.Fs }
+{
+    let t = u.theme()
+    if f.finished < f.sent {
+        let label = f.doing[f.finished]
+        let done = wire.bytes.load(.Relaxed)
+        let total = wire.total.load(.Relaxed)
+        let count = wire.count.load(.Relaxed)
+        let line = if total > 0 { "$label ${f.step}, ${size_text(done)} of ${size_text(total)}" }
+            else if count > 0 { "$label ${f.step}, ${items_text(count)}" } else { "$label ${f.step}" }
+        if f.sent - f.finished > 1 { line.push(", ${f.sent - f.finished - 1} waiting") }
+        let part = u.w - 2 * SPINE
+        let track = u.screen(Rect { x: SPINE, y: u.h - FOOTER, w: part, h: 3 })
+        if total > 0 { u.s.canvas.level(track, (100 * std.num.min(done, total) / total).to_i32(), t.fill()) }
+        if u.footer(FOOT, .Disk, line, [("Stop", "Ctrl+.")]) is .Some(_) || u.shortcut(CTRL, '.') {
+            wire.stop.store(f.finished + 1, .Relaxed)
+            u.focus = LIST
+        }
+        return
+    }
+    let label = if !f.message.is_empty() { f.message.clone() } else if f.free is .Some(n) { "${size_text(n)} free" } else { "" }
+    let icon: Icon = if f.message.is_empty() { .Disk } else { .Info }
+    let acts: Vec<(str, str)> = []
+    if f.pending is .Some(p) && p.said { acts.push(("Stop", "Esc")) }
+    else {
+        if !f.shown.is_empty() {
+            acts.push(("Open", "Return"))
+            if f.filter.is_empty() { acts.push(("Preview", "Space")) }
+        }
+        acts.push(("Actions", "Ctrl+K"))
+    }
+    let .Some(i) = u.footer(FOOT, icon, label, acts) else { return }
+    match acts[i].0 {
+        "Open" => f.open_cursor(),
+        "Preview" => f.preview_soon = true,
+        "Stop" => f.abandon(),
+        _ => f.show_actions(mut u, u.w - 12, u.h - FOOTER + 4, false),
+    }
+    u.focus = LIST
+}
+
+// Every action is in one menu, with the keys that do the same.
+fn Files.show_actions(mut f: Files, mut u: Ui, x: i32, y: i32, keyboard: bool) needs { Host, std.sys.Fs } {
+    if f.leaving() { return }
+    let offer: Vec<(Do, str, str)> = []
+    let paste = !f.read_clip().1.is_empty()
+    let rules: Vec<u64> = []
+    if f.spot.trash {
+        if f.picked > 0 {
+            offer = [(.Restore, "Restore", ""), (.Open, "Open", "Enter"), (.CopyItems, "Copy", "Ctrl C"),
+                (.Delete, "Delete for good", "Del"), (.Properties, "Properties", "Alt Enter")]
+            rules = [3, 4]
+        } else {
+            offer = [(.EmptyTrash, "Empty Trash", ""), (.SelectAll, "Select all", "Ctrl A"), (.Reload, "Reload", "F5")]
+        }
+    } else {
+        if f.picked > 0 {
+            offer = [(.Open, "Open", "Enter")]
+            if f.picked == 1 { offer.push((.Rename, "Rename", "F2")) }
+            rules.push(offer.len())
+            for d in [(Do.Cut, "Cut", "Ctrl X"), (.CopyItems, "Copy", "Ctrl C")] { offer.push((d.0, d.1.clone(), d.2.clone())) }
+            if paste { offer.push((.Paste, "Paste", "Ctrl V")) }
+            offer.push((.Duplicate, "Duplicate", "Ctrl D"))
+            offer.push((.CopyPath, "Copy path", "Ctrl Shift C"))
+            rules.push(offer.len())
+            offer.push((.Trash, "Move to Trash", "Del"))
+            offer.push((.Delete, "Delete for good", "Shift Del"))
+            rules.push(offer.len())
+            offer.push((.Properties, "Properties", "Alt Enter"))
+        }
+        if f.picked == 0 || keyboard {
+            rules.push(offer.len())
+            offer.push((.NewFolder, "New folder", "Ctrl Shift N"))
+            offer.push((.NewFile, "New file", "Ctrl N"))
+            if paste && f.picked == 0 { offer.push((.Paste, "Paste", "Ctrl V")) }
+            offer.push((.SelectAll, "Select all", "Ctrl A"))
+            rules.push(offer.len())
+            for (column, name) in [(0u64, "Sort by name"), (1u64, "Sort by size"), (2u64, "Sort by date")] {
+                offer.push((Do.Sort { column }, name.clone(), if f.sort.column == column { "Check" } else { "" }))
+            }
+            offer.push((.ShowHidden, if f.hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl H"))
+            rules.push(offer.len())
+            offer.push((.GoTo, "Go to a folder", "Ctrl L"))
+        }
+        offer.push((.Terminal, "Open terminal here", "F4"))
+        if f.picked == 0 {
+            offer.push((.CopyPath, "Copy path", "Ctrl Shift C"))
+            offer.push((.Reload, "Reload", "F5"))
+            offer.push((.Properties, "Properties", "Alt Enter"))
+        }
+    }
+    let deeds: Vec<Deed> = []
+    f.menu.clear()
+    for i in 0..offer.len() {
+        f.menu.push(offer[i].0)
+        deeds.push(Deed { name: offer[i].1.clone(), keys: offer[i].2.clone(), rule: rules.contains(i) })
+    }
+    u.show_deeds(MENU, Rect { x, y, w: 210, h: 0 }, move deeds, if keyboard { 0 } else { std.u64.MAX })
+}

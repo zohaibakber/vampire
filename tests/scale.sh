@@ -213,7 +213,7 @@ print("PASS: GTK4 at 150%")
 PY
 fi
 
-selected() { color "$1" "$2" 252526; }
+selected() { color "$1" "$2" 282829; }
 SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings_pid=$!
 pids+=("$settings_pid")

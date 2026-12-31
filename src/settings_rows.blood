@@ -132,7 +132,7 @@ fn row_button(mut u: Ui, id: u64, r: Rect) -> bool needs { Host } {
     let around = Rect { x: r.x - 8, w: r.w + 16, ..r }
     let focused = u.reach(id, around)
     if focused { u.focus_ring(inset(around, 1), R_ROW - 1) }
-    if u.over(around) { u.film(around, R_ROW, u.theme().veil(13, 9)) }
+    if u.over(around) { u.film(around, R_ROW, u.theme().veil(9, 6)) }
     u.activated(focused, around)
 }
 

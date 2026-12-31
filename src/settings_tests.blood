@@ -338,3 +338,12 @@ test "every page has something to search for" {
     let catalog = setting_catalog()
     for page in PAGES { assert catalog.find_index({ d => d.page == page }) is .Some(_) }
 }
+
+test "a sharp screen's own text size reads as the usual one, and every step comes back as it was picked" {
+    assert usual_size("28") == 28 && usual_size("") == 14 && usual_size("900") == 14
+    for usual in 14..33i32 {
+        assert plain_size(usual, usual) == 14
+        for v in 10..29i32 { assert plain_size(sharp_size(v, usual), usual) == v }
+    }
+    assert plain_size(19, 14) == 19 && sharp_size(28, 32) == 64
+}

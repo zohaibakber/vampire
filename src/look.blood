@@ -119,6 +119,15 @@ fn density_size(scale: f32) -> i32 {
     (14.0 * scale + 0.5).to_i32()
 }
 
+// Text sizes are kept in the screen's own pixels and shown as they would be on a plain screen, where 14 is the usual one.
+// So a sharp screen's usual size also reads 14.
+fn usual_size(told: str) -> i32 {
+    let size = std.num.parse_i32(told) ?? 14
+    if size < 14 || size > 32 { 14 } else { size }
+}
+fn plain_size(size: i32, usual: i32) -> i32 { (size * 28 + usual) / (usual * 2) }
+fn sharp_size(size: i32, usual: i32) -> i32 { (size * usual * 2 + 14) / 28 }
+
 fn physical_size(w: i32, h: i32, mm_w: i32, mm_h: i32) -> i32 {
     if mm_w < 100 || mm_h < 60 || mm_w > 3000 || mm_h > 2000 { return 14 }
     let x = w.to_f32() / mm_w.to_f32()

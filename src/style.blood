@@ -23,7 +23,7 @@ fn Theme.light(t: Theme) -> bool { is_light_rgb(t.background) }
 // Every other colour comes from the seven in the theme, so a theme of one's own stays consistent.
 priv fn Theme.lean(t: Theme, dark: u32, light: u32) -> u32 { blend(t.background, t.text, if t.light() { light } else { dark }) }
 fn Theme.far(t: Theme) -> u32 { if t.light() { blend(t.background, t.text, 7) } else { blend(t.background, 0x000000, 51) } }
-fn Theme.selection(t: Theme) -> u32 { t.lean(26, 21) }
+fn Theme.selection(t: Theme) -> u32 { t.lean(30, 24) }
 fn Theme.chip(t: Theme) -> u32 { t.lean(51, 37) }
 fn Theme.cap(t: Theme) -> u32 { t.lean(24, 13) }
 fn Theme.button(t: Theme) -> u32 { t.lean(32, 18) }

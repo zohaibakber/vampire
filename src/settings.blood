@@ -33,6 +33,8 @@ struct SettingsApp {
     due: Vec<TomlChange> = []
     catalog: Vec<SettingDef> = []
 
+    // The text size this screen has when none is chosen.
+    usual: i32 = 14
     page: Page = .Appearance
     scroll: i32 = 0
     search: str = ""
@@ -471,6 +473,7 @@ fn settings_app(args: Vec<str>) -> u8
         user_path: user_config_path()
         minis: [(.None, 0, 0), (.None, 0, 0)]
         page: start_page
+        usual: usual_size(std.sys.Env.var("VAMPIRE_TEXT") ?? "")
         catalog: setting_catalog()
         thumbs: discover_wallpapers()
         detected_terminal: find_terminal()

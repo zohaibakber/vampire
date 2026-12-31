@@ -49,7 +49,8 @@ Seven colours make a theme and the rest are mixed from them (`src/style.blood`),
 | `muted` | `#8E8E93` | `#6E6E74` |
 | `accent` | `#4C94FF` | `#1A73E8` |
 
-- The chosen row is the background leaned 10% towards the text. A row under the pointer is half as strong.
+- The chosen row is the background leaned 12% towards the text in dark, 9% in light. A row under the pointer is a third as strong,
+  so the two are never taken for each other.
 - A window without the keyboard steps back: its ground is a shade darker in dark, a shade greyer in light.
 - Accents: blue, violet, pink, orange, green and graphite. Each has a deeper partner for light mode. Any other colour can be
   set in `vampire.toml`.

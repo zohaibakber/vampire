@@ -77,6 +77,7 @@ extern service Host {
     fn present(r: Renderer) -> bool = "SDL_RenderPresent"
     fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
     fn has_touch() -> bool = "vp_has_touch"
+    fn usual_text(size: i32) = "vp_usual_text"
 
     fn standalone() -> bool = "vp_standalone"
     fn sleep_ready() = "vp_sleep_ready"

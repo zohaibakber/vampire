@@ -88,7 +88,8 @@ fn wallpaper_name(path: str) -> str {
 
 fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
     app.draw_modes(mut u, mut c)
-    app.slider_row(mut u, mut c, "Text size", key("theme", "font_size"), 2100, 10, 28, 1, app.cfg.font_size, { v => "$v px" }, { v => "$v" })
+    let usual = app.usual
+    app.slider_row(mut u, mut c, "Text size", key("theme", "font_size"), 2100, 10, 28, 1, plain_size(app.cfg.font_size, usual), { v => "$v px" }, { v => "${sharp_size(v, usual)}" })
     app.draw_accents(mut u, mut c)
     if app.line(mut u, mut c, "Wallpaper", key("theme", "wallpaper"), 1220) is .Some(r) {
         if choice(mut u, 1220, r, wallpaper_name(app.cfg.wallpaper)) { app.open_list(.Wallpaper) }

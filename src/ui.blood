@@ -308,7 +308,7 @@ fn Ui.selected(u: Ui, r: Rect) needs { Host } { u.s.canvas.selection(u.screen(r)
 // A row under the pointer, or chosen.
 fn Ui.row_ground(u: Ui, r: Rect, chosen: bool) needs { Host } {
     let t = u.theme()
-    if chosen { u.selected(r) } else if u.over(r) { u.film(r, R_ROW, t.veil(13, 9)) }
+    if chosen { u.selected(r) } else if u.over(r) { u.film(r, R_ROW, t.veil(9, 6)) }
 }
 
 // The foot of a window. Its acts can be pressed as well as typed: gives back the one that was.

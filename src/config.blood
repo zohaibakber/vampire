@@ -475,7 +475,7 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
                 },
                 "theme.font" => l.config.font = quoted(mut l, v, name, d.font),
                 "theme.font_size" => {
-                    l.config.font_size = whole(mut l, v, name, 8, 32, d.font_size)
+                    l.config.font_size = whole(mut l, v, name, 8, 64, d.font_size)
                     l.explicit_size = true
                 },
                 "theme.app_scale" => l.config.app_scale = app_scale(mut l, v),

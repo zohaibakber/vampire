@@ -146,6 +146,7 @@ priv fn run(mode: Mode) -> u8
     let first = lay_out(plugged(), cfg.displays, Outputs.lid_closed())
     let normal = default_size(win, if first.is_empty() { Screen {} } else { first[0].clone() }, d.standalone)
     if !loaded.explicit_size { cfg.font_size = normal }
+    Host.usual_text(normal)
     let problems = loaded.problems.clone()
     let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, TEXT), true) else { return host_error() }
     let look = Look {

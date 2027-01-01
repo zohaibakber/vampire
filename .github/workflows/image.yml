@@ -53,9 +53,17 @@ jobs:
 
   image:
     needs: packages
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --privileged
     timeout-minutes: 30
     steps:
+      - name: Install the image tools
+        run: |
+          pacman -Syu --needed --noconfirm git mkosi btrfs-progs cpio dosfstools mtools systemd-ukify \
+            clang qemu-system-x86 qemu-hw-display-virtio-vga qemu-hw-usb-host edk2-ovmf
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -65,14 +73,11 @@ jobs:
           name: packages
           path: image/mkosi.packages
 
-      - uses: systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b
-
       - name: Build the image
         working-directory: image
         run: |
           mkdir -p mkosi.pkgcache
-          sudo mkosi build
-          sudo chown "$USER" mkosi.output/*
+          mkosi build
           ls -lh mkosi.output
 
       - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
@@ -82,7 +87,6 @@ jobs:
       - name: Start it
         working-directory: tools/vm
         run: |
-          sudo apt-get install -qq --no-install-recommends qemu-system-x86 ovmf >/dev/null
           blood run -- "$RUNNER_TEMP/vm" ../../image/mkosi.output/vampire.raw -- \
             "wait=report is complete" shot=desktop key=meta_l-i sleep=3 shot=settings off
 

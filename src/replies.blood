@@ -18,6 +18,7 @@ fn Loop.replies(mut l: Loop) needs { Host, std.sys.Fs } {
             _ => if l.services.event(mut l.d, id, ok, text) { news = true },
         }
     }
+    if !l.sockets.bus.live() { l.services.status.upower = false }
     let devices = std.mem.take(mut l.sockets.device_news)
     if devices != 0 && l.services.live && l.services.status.devices(devices, Host.ticks()) { news = true }
     if news && l.services.sync(mut l.d) { l.d.redraw() }

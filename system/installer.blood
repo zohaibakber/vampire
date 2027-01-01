@@ -1,14 +1,14 @@
 /// What the installer's window asks for. It runs as an ordinary person, so it asks over a socket that only the USB stick has.
 namespace vampire_system
 
-/// One question on each connection: with no plan it asks for the disks.
+/// A line that asks for something. With no plan it asks for the disks.
 @derive(std.Json)
 struct Request { install: Option<Plan> = .None }
 
 @derive(std.Json)
 struct Trouble { failed: str, reason: str }
 
-/// Answers in lines of JSON. What went wrong is an answer too, because the window has nowhere else to hear it.
+/// Each answer is a line of JSON. What went wrong is an answer too, because the window has nowhere else to hear it.
 fn answer(text: str) needs { Machine } {
     try {
         match std.json.decode<Request>(text)?.install {
@@ -19,4 +19,10 @@ fn answer(text: str) needs { Machine } {
         Failed { step, reason } => Machine.tell(std.json.encode(Trouble { failed: step, reason })),
         std.json.Bad { .. } => Machine.tell(std.json.encode(Trouble { failed: "request", reason: "could not be read" })),
     }
+}
+
+/// Answers until the window closes.
+fn serve() needs { Machine, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let asked = std.io.StdinLineReader.new(.default())
+    while asked.next_line()? is .Some(line) { answer(line) }
 }

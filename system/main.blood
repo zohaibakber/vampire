@@ -10,11 +10,11 @@ priv const USAGE: str = "usage: vampire-system disks         list the disks Vamp
        vampire-system back NUMBER   start that version from now on
        vampire-system start-file    remake the start-up file of this version"
 
-priv fn work(args: Vec<str>, copy: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn work(args: Vec<str>, copy: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError, std.Malformed, std.json.Bad, std.io.TooLong } {
     match args[0] {
         "disks" => Machine.tell(std.json.encode(disks()?)),
         "install" => install(std.json.decode<Plan>(std.sys.Stdio.read_all_bytes(65536)?.to_str()?)?)?,
-        "installer" => answer(std.sys.Stdio.read_all_bytes(65536)?.to_str()?),
+        "installer" => serve()?,
         "update" => {
             let version = update()?
             Machine.tell("Version $version is ready. It starts the next time you restart.")
@@ -46,7 +46,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 std.sys.Stdio.eprintln("vampire-system: $step: $reason")
                 return 1
             },
-            std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => {
+            std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } | std.io.TooLong { .. } => {
                 std.sys.Stdio.eprintln("vampire-system: the settings could not be read")
                 return 1
             },

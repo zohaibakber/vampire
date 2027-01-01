@@ -24,7 +24,7 @@ fn Loop.replies(mut l: Loop) needs { Host, std.sys.Fs } {
 }
 
 // Hands the bus what the desktop asked for. What the bus cannot take fails at once.
-fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys } {
+fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys, std.sys.Fs } {
     let ops = std.mem.take(mut l.d.outbox)
     ops.append_move(l.services.outgoing())
     for op in move ops {
@@ -43,8 +43,22 @@ fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys } {
     }
 }
 
-priv fn Loop.refused(mut l: Loop, id: u32) {
-    if id == CAN_SLEEP { l.d.sleep = .Unknown } else { l.services.unsent(id) }
+fn bus_refused(mut d: Desktop, mut services: Services, id: u32) needs { std.sys.Fs } {
+    match id {
+        CAN_SLEEP => {
+            d.sleep = .Unknown
+            d.redraw_focused()
+        },
+        POWERED => {
+            d.notice = "The system refused that power action."
+            d.redraw_focused()
+        },
+        _ => if services.unsent(id) && services.sync(mut d) { d.redraw() },
+    }
+}
+
+priv fn Loop.refused(mut l: Loop, id: u32) needs { std.sys.Fs } {
+    bus_refused(mut l.d, mut l.services, id)
 }
 
 // Whether the desktop goes on. The login screen is done once someone is let in.

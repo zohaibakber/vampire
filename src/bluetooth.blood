@@ -274,6 +274,10 @@ fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
             x.flow = .None
             x.error_msg = "Could not pair device"
         },
+        BT_TRUST => {
+            x.flow = .None
+            x.error_msg = "Could not trust device"
+        },
         BT_CONNECT => {
             x.flow = .None
             x.error_msg = "Could not connect device"

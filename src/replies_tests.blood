@@ -1,0 +1,171 @@
+namespace vampire
+
+priv fn clear_dirty(mut d: Desktop) {
+    for s in mut d.screens { s.dirty = false }
+}
+
+priv fn any_dirty(d: Desktop) -> bool {
+    d.screens.any({ s => s.dirty })
+}
+
+test "refused power queries update state, notice and redraw" {
+    provide { std.sys.MemFs() } {
+        let d = Desktop { screens: [Screen { w: 1040, h: 660 }], sleep: .Ready }
+        let services = Services {}
+        clear_dirty(mut d)
+        bus_refused(mut d, mut services, CAN_SLEEP)
+        assert d.sleep == .Unknown && any_dirty(d)
+
+        clear_dirty(mut d)
+        d.notice = ""
+        bus_refused(mut d, mut services, POWERED)
+        assert d.notice == "The system refused that power action." && any_dirty(d)
+    }
+}
+
+test "refused network and bluetooth calls clear busy, sync rows, set error and redraw" {
+    provide { std.sys.MemFs() } {
+        let ops: Vec<BusOp> = []
+        let net = net_loaded(mut ops)
+        net.step_choose(0, mut ops)
+        assert net.radio_busy
+        let d = Desktop { screens: [Screen { w: 1040, h: 660 }], overlay: .Network }
+        let services = Services { net }
+        let _ = services.sync(mut d)
+        assert d.rows[0].busy
+        clear_dirty(mut d)
+        bus_refused(mut d, mut services, NET_RADIO)
+        assert !services.net.radio_busy && !d.rows[0].busy
+        assert d.notice == "Could not change Wi-Fi state" && any_dirty(d)
+
+        let bt_ops: Vec<BusOp> = []
+        let blue = bt_loaded(mut bt_ops)
+        bt_ops.clear()
+        blue.step_choose(4, mut bt_ops)
+        assert bt_answer(mut blue, mut bt_ops, DEV_MOUSE, "Pair", true, bus_reply(""))
+        assert blue.flow is .Some(f) && f.step == .Trusting
+        d.overlay = .Bluetooth
+        d.notice = ""
+        services.blue = blue
+        let _ = services.sync(mut d)
+        assert d.rows[4].busy && d.rows[4].detail == "Connecting…"
+        clear_dirty(mut d)
+        bus_refused(mut d, mut services, BT_TRUST)
+        assert services.blue.flow is .None && !d.rows[4].busy && d.rows[4].detail == ""
+        assert d.notice == "Could not trust device" && any_dirty(d)
+    }
+}
+
+test "refused brightness, session and UPower status requests use normal failure handling" {
+    provide { std.sys.MemFs() } {
+        let dir = "/fake/sys/class/backlight/intel"
+        put_file(dir, "type", "raw\n")?
+        put_file(dir, "max_brightness", "1000\n")?
+        put_file(dir, "brightness", "500\n")?
+        let bat = "/fake/sys/class/power_supply/BAT0"
+        put_file(bat, "type", "Battery\n")?
+        put_file(bat, "capacity", "50\n")?
+
+        let status = Status { sysfs: "/fake/sys" }
+        status.backlight = pick_backlight(status.sysfs)
+        assert status.devices(DEVICE_SUPPLY, 1000) && status.wait(1000) == 60_000
+        status.set_brightness(40, 10)
+        assert status.backlight.pending == .Some(400) && !status.backlight.sending
+
+        let d = Desktop { screens: [Screen { w: 1040, h: 660 }], overlay: .Quick }
+        let services = Services { status }
+        let _ = services.sync(mut d)
+        assert d.gauges.brightness == 40
+        clear_dirty(mut d)
+
+        bus_refused(mut d, mut services, STATUS_GET_SESSION)
+        assert services.status.backlight.pending is .None && !services.status.backlight.sending
+        assert services.status.backlight.percent == 50 && d.gauges.brightness == 50
+        assert services.status.take_message().contains("brightness") && any_dirty(d)
+
+        // Startup session query with nothing pending fails silently without setting an error.
+        clear_dirty(mut d)
+        bus_refused(mut d, mut services, STATUS_GET_SESSION)
+        assert services.status.take_message().is_empty() && !any_dirty(d)
+
+        // Sending brightness that is locally refused clears sending and pending, resyncs and sets error.
+        services.status.backlight.session = "/org/freedesktop/login1/session/_31"
+        services.status.set_brightness(80, 20)
+        assert services.status.backlight.sending
+        services.status.set_brightness(90, 25)
+        assert services.status.backlight.pending == .Some(900)
+        let _ = services.sync(mut d)
+        assert d.gauges.brightness == 90
+        clear_dirty(mut d)
+        bus_refused(mut d, mut services, STATUS_SET_BRIGHTNESS)
+        assert !services.status.backlight.sending && services.status.backlight.pending is .None
+        assert services.status.backlight.percent == 50 && d.gauges.brightness == 50
+        assert services.status.take_message().contains("brightness") && any_dirty(d)
+
+        // Refused UPower query keeps the battery timer running.
+        services.status.osd = Osd {}
+        bus_refused(mut d, mut services, STATUS_ASK_UPOWER)
+        assert !services.status.upower && services.status.battery_at == 61_000 && services.status.wait(1000) == 60_000
+    }
+}
+
+test "UPower query emitted by Status is accepted by SystemBus and timer waits for reply" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let root = std.test.TempDir.with_prefix("upower")?
+        defer std.test.TempDir.close_quiet(move root)
+        let bat = std.path.join(root.path(), "class/power_supply/BAT0")
+        put_file(bat, "type", "Battery\n")?
+        put_file(bat, "capacity", "50\n")?
+
+        let path = std.path.join(root.path(), "bus")
+        let listener = std.sys.Unix.listen_with_mode(path, 1, 0o600)?
+        defer std.sys.Net.close_quiet(move listener)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+
+        let peer = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.set_nonblocking(peer, true) ?? ()
+
+        let status = Status { sysfs: root.path().clone() }
+        assert status.devices(DEVICE_SUPPLY, 1000) && status.wait(1000) == 60_000
+        let ops = std.mem.take(mut status.outbox)
+        assert ops.len() == 1
+        let .Call { id, fields } = ops[0] else { assert false }
+        assert id == STATUS_ASK_UPOWER
+        assert b.call(id, fields.view_of(), 1000, q)
+        assert status.wait(1000) == 60_000
+
+        let heard = std.bytes.Bytes.new()
+        while (std.sys.Net.recv_upto(peer, mut heard, 65536) ?? 0) > 0 {}
+        std.sys.Net.send(peer, "OK 1\r\n")?
+        for fd in q.news() { b.hear(fd, 1001, q) }
+        b.hear(-1, 1001, q)
+
+        heard.clear()
+        while (std.sys.Net.recv_upto(peer, mut heard, 65536) ?? 0) > 0 {}
+        let view = heard.view_of()
+        let begin = view.find_byte(0, view.len(), 'B')
+        if begin < view.len() && (heard.to_str_range(begin, begin + 7) ?? "") == "BEGIN\r\n" { heard.consume(begin + 7) }
+        let sent: Vec<Message> = []
+        while message_size(heard.view_of())? is .Some(size) && heard.len() >= size {
+            sent.push(Message.decode(heard.view_of()[..size])?)
+            heard.consume(size)
+        }
+        assert sent.len() == 2 && sent[1].member == "GetCriticalAction"
+        assert sent[1].destination == "org.freedesktop.UPower" && sent[1].signature == ""
+
+        let reply = Message { kind: MESSAGE_RETURN, reply_to: sent[1].serial, signature: "s", body: [] }
+        let body = std.bytes.Bytes.new()
+        write_body(mut body, "s", ["HybridSleep"])?
+        reply.body = body.view_of().to_vec()
+        std.sys.Net.send(peer, reply.encode(101).view_of())?
+        for fd in q.news() { b.hear(fd, 1002, q) }
+        b.hear(-1, 1002, q)
+        assert b.replies.len() == 1 && b.replies[0].id == STATUS_ASK_UPOWER && b.replies[0].ok
+        assert !status.event(b.replies[0].id, b.replies[0].ok, b.replies[0].text)
+        assert status.upower && status.wait(1000) == -1
+    }
+}

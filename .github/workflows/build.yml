@@ -54,7 +54,7 @@ jobs:
           make -j"$(nproc)" build
           ./switchblade ext validate packaging/switchblade.toml
           ./switchblade commands | grep -Fq 'switchblade://command/search_files'
-          tar -czf vampire-linux-x86_64.tar.gz vampire switchblade packaging/LICENSE.* packaging/switchblade.toml
+          tar -czf vampire-linux-x86_64.tar.gz vampire switchblade packaging/switchblade/LICENSE* packaging/switchblade.toml
 
       - name: Check, test and lint
         env:

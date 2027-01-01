@@ -1,25 +1,50 @@
+# The desktop. VAMPIRE_SOURCE names another commit or a local checkout: git+file:///path#commit=...
 pkgname=vampire
 pkgver=0.1.0
-pkgrel=2
+pkgrel=1
 pkgdesc='A Wayland desktop with its own compositor, shell and greeter'
 arch=(x86_64)
-license=(custom MIT)
+url='https://github.com/zohaibakber/vampire'
+license=('custom:unreleased')
+depends=(cairo dbus fontconfig glib2 glibc greetd libdrm libinput libjpeg-turbo libpulse librsvg libwebp libxcb
+         libxkbcommon mesa noto-fonts pam sdl3 sdl3_ttf switchblade systemd systemd-libs wayland xdg-desktop-portal)
+makedepends=(blood clang git wayland-protocols)
+optdepends=('xorg-xwayland: X11 apps' 'foot: terminal' 'xdg-desktop-portal-gtk: file chooser')
+backup=(etc/pam.d/vampire)
 options=(!strip !debug)
-depends=(libxcb sdl3 sdl3_ttf wayland libxkbcommon libinput systemd systemd-libs pam
-         fontconfig glib2 libdrm mesa libjpeg-turbo libwebp libpulse dbus noto-fonts greetd
-         xdg-desktop-portal cairo librsvg curl freetype2 harfbuzz hicolor-icon-theme libgcc libpng
-         vulkan-icd-loader xdg-utils)
-makedepends=(wayland wayland-protocols)
-optdepends=('xorg-xwayland: X11 applications' 'foot: terminal'
-            'vulkan-driver: GPU rendering for Switchblade'
-            'wl-clipboard: clipboard support in Switchblade'
-            'xdg-desktop-portal-gtk: file chooser and other portals')
-backup=(etc/pam.d/vampire etc/xdg/vampire/greetd.toml)
+source=("$pkgname::${VAMPIRE_SOURCE:-git+$url.git}")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$pkgname"
+    printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+    cd "$pkgname"
+    blood pkg fetch
+}
 
 build() {
-    make -C "$startdir/.." build
+    cd "$pkgname"
+    make prepare
+    BLOOD_OFFLINE=1 blood build -o vampire
 }
 
 package() {
-    bash "$startdir/stage.sh" "$pkgdir"
+    cd "$pkgname"
+    install -Dm755 vampire "$pkgdir/usr/lib/vampire/vampire"
+    install -d "$pkgdir/usr/bin"
+    ln -s ../lib/vampire/vampire "$pkgdir/usr/bin/vampire"
+    ln -s ../../bin/switchblade "$pkgdir/usr/lib/vampire/switchblade"
+    cd packaging
+    install -Dm755 vampire-session -t "$pkgdir/usr/bin"
+    install -Dm644 vampire.desktop -t "$pkgdir/usr/share/wayland-sessions"
+    install -Dm644 vampire-settings.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 vampire.portal -t "$pkgdir/usr/share/xdg-desktop-portal/portals"
+    install -Dm644 vampire-portals.conf -t "$pkgdir/usr/share/xdg-desktop-portal"
+    install -Dm644 vampire.toml -t "$pkgdir/usr/share/vampire"
+    install -Dm644 switchblade.toml "$pkgdir/usr/share/switchblade/providers.d/vampire.toml"
+    install -Dm644 vampire.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/vampire.conf"
+    install -Dm644 vampire.pam "$pkgdir/etc/pam.d/vampire"
 }

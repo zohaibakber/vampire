@@ -1,0 +1,32 @@
+# What makes an Arch system Vampire: the parts it needs and how they are set up.
+pkgname=vampire-system
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Vampire, the system'
+arch=(any)
+license=('custom:unreleased')
+depends=(
+    base linux mkinitcpio intel-ucode amd-ucode
+    linux-firmware-amdgpu linux-firmware-atheros linux-firmware-broadcom linux-firmware-cirrus linux-firmware-intel
+    linux-firmware-mediatek linux-firmware-other linux-firmware-radeon linux-firmware-realtek linux-firmware-whence
+    btrfs-progs cryptsetup dosfstools systemd-ukify tpm2-tss zram-generator
+    bluez networkmanager polkit upower wireless-regdb
+    alsa-ucm-conf pipewire pipewire-alsa pipewire-pulse sof-firmware wireplumber
+    mesa vulkan-intel vulkan-radeon
+    foot noto-fonts noto-fonts-emoji ttf-jetbrains-mono xdg-desktop-portal-gtk xdg-user-dirs xorg-xwayland
+    blood git less man-db nano sudo
+    switchblade vampire
+)
+source=(greetd.toml live.toml greetd.conf vampire-live.service vampire.preset vampire-user.preset zram-generator.conf sudoers)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+
+package() {
+    install -Dm644 greetd.toml live.toml -t "$pkgdir/usr/share/vampire"
+    install -Dm644 greetd.conf "$pkgdir/usr/lib/systemd/system/greetd.service.d/vampire.conf"
+    install -Dm644 vampire-live.service -t "$pkgdir/usr/lib/systemd/system"
+    install -Dm644 vampire.preset "$pkgdir/usr/lib/systemd/system-preset/10-vampire.preset"
+    install -Dm644 vampire-user.preset "$pkgdir/usr/lib/systemd/user-preset/10-vampire.preset"
+    install -Dm644 zram-generator.conf -t "$pkgdir/usr/lib/systemd"
+    install -dm750 "$pkgdir/etc/sudoers.d"
+    install -Dm440 sudoers "$pkgdir/etc/sudoers.d/10-vampire"
+}

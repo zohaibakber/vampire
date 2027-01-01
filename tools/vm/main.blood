@@ -1,0 +1,155 @@
+/// Starts a disk image in QEMU, works its keyboard, and keeps what it shows and says.
+///
+///     blood run -- OUT DISK [DISK...] -- STEP...
+///
+/// The first disk is the USB stick and is never written to. The others are ordinary disks.
+/// Steps: wait=TEXT until the guest's log has it, sleep=SECONDS, shot=NAME for OUT/NAME.png,
+/// key=ctrl-alt-f2 for one chord, type=TEXT, off to press the power button and wait.
+namespace vm
+
+priv const FIRMWARE: [str; 2] = ["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/edk2/x64/OVMF_CODE.4m.fd"]
+
+// What the guest does for the test alone. It comes in with the virtual machine's own settings, so the image has none of it.
+priv const REPORT: str = """
+[Unit]
+After=graphical.target
+[Service]
+Type=oneshot
+StandardOutput=file:/dev/ttyS0
+ExecStartPre=/usr/bin/sleep 6
+ExecStart=/usr/bin/systemd-analyze
+ExecStart=/usr/bin/systemd-analyze critical-chain --no-pager
+ExecStart=/usr/bin/systemctl --failed --no-pager --plain
+ExecStart=/usr/bin/free -m
+ExecStart=/usr/bin/journalctl -b -p warning --no-pager -o cat
+ExecStart=/usr/bin/echo vm: report is complete
+"""
+
+priv struct Guest { socket: std.os.Fd, log: str, out: str }
+
+priv fn Guest.stop(move g: Guest) needs { std.sys.Net } {
+    ask(g, "quit") ?? ()
+    let Guest { socket, .. } = move g
+    std.sys.Net.close(move socket) ?? ()
+}
+
+priv fn expect_reply(g: Guest) needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let text = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Net.recv(g.socket, mut text)? == 0 { fail std.Malformed { at: 0 } }
+        for line in text.view_of().to_vec().to_str()?.lines() {
+            if line.starts_with("{\"return\"") { return }
+            if line.starts_with("{\"error\"") { fail std.Malformed { at: 0 } }
+        }
+    }
+}
+
+priv fn ask(g: Guest, command: str, arguments: str = "{}") needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Net.send(g.socket, std.bytes.of_str("{\"execute\":\"$command\",\"arguments\":$arguments}\n"))?
+    expect_reply(g)?
+}
+
+priv fn chord(g: Guest, keys: [str]) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let names: Vec<str> = []
+    for key in keys { names.push("{\"type\":\"qcode\",\"data\":\"$key\"}") }
+    ask(g, "send-key", "{\"keys\":[${std.text.join(names, ",")}],\"hold-time\":30}")?
+    std.time.sleep(std.time.millis(60))
+}
+
+priv fn key_name(letter: u8) -> Vec<str> {
+    let text = std.text.from_utf8_slice([letter]) ?? ""
+    match letter {
+        c if c >= 'A' && c <= 'Z' => ["shift", std.text.ascii_lower_str(text)],
+        ' ' => ["spc"],
+        '-' => ["minus"],
+        '.' => ["dot"],
+        '/' => ["slash"],
+        _ => [text],
+    }
+}
+
+priv fn until_logged(g: Guest, wanted: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 240_000 {
+        let said = std.sys.Fs.read(g.log) ?? []
+        if std.text.from_utf8_lossy(said).contains(wanted) { return true }
+        std.time.sleep(std.time.millis(200))
+    }
+    false
+}
+
+priv fn step(g: Guest, name: str, value: str) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, std.Malformed }
+{
+    match name {
+        "wait" => return until_logged(g, value),
+        "sleep" => std.time.sleep(std.time.seconds(std.num.parse_i64(value) ?? 1)),
+        "shot" => ask(g, "screendump", "{\"filename\":\"${g.out}/$value.png\",\"format\":\"png\"}")?,
+        "key" => chord(g, value.split("-"))?,
+        "type" => for i in 0..value.len() { chord(g, key_name(value.byte(i)))? },
+        "off" => {
+            ask(g, "system_powerdown")?
+            return until_logged(g, "reboot: Power down")
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn credential(name: str, value: str) -> str {
+    "type=11,value=io.systemd.credential.binary:$name=${std.enc.base64_str(std.bytes.of_str(value), .Standard)}"
+}
+
+priv fn start(out: str, disks: Vec<str>) -> Guest needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    let firmware = ""
+    for path in FIRMWARE { if std.sys.Fs.exists(path) ?? false { firmware = path.clone() } }
+    let socket = "$out/qmp.sock"
+    let log = "$out/serial.log"
+    let qemu = std.sys.command("qemu-system-x86_64")
+    let args: Vec<str> = [
+        "-machine", "q35,accel=kvm:tcg", "-cpu", "max", "-smp", "2", "-m", "4G", "-nodefaults", "-display", "none",
+        "-device", "virtio-vga,xres=1440,yres=900", "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci", "-device", "qemu-xhci",
+        "-nic", "user,model=virtio-net-pci", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware",
+        "-serial", "file:$log", "-qmp", "unix:$socket,server=on,wait=off", "-daemonize",
+        "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=ttyS0 systemd.journald.forward_to_console=0",
+        "-smbios", credential("systemd.extra-unit.vm-report.service", REPORT),
+        "-smbios", credential("systemd.unit-dropin.graphical.target", "[Unit]\nWants=vm-report.service\n"),
+    ]
+    for i in 0..disks.len() {
+        let only = if i == 0 { ",snapshot=on" } else { "" }
+        args.push("-drive")
+        args.push("if=none,id=disk$i,format=raw,file=${disks[i]}$only")
+        args.push("-device")
+        args.push(if i == 0 { "usb-storage,drive=disk0,removable=on,bootindex=1" } else { "virtio-blk-pci,drive=disk$i,bootindex=${i + 1}" })
+    }
+    for arg in args { std.sys.arg(mut qemu, arg) }
+    let _ = std.sys.Process.run(qemu)?
+    Guest { socket: std.sys.Unix.connect(socket)?, log, out: out.clone() }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let args = std.os.args()
+    let split = args.len()
+    for i in 0..args.len() { if args[i] == "--" && split == args.len() { split = i } }
+    if split < 2 || split == args.len() {
+        std.sys.Stdio.eprintln("usage: vm OUT DISK [DISK...] -- STEP...")
+        return 2
+    }
+    std.sys.Fs.make_dir_all(args[0])?
+    let guest = start(args[0], args.slice(1, split))?
+    defer { guest.stop() }
+    let greeting = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv(guest.socket, mut greeting)?
+    ask(guest, "qmp_capabilities")?
+    for i in split + 1..args.len() {
+        let line = args[i]
+        let at = line.find("=") ?? line.len()
+        let value = if at < line.len() { line[at + 1..line.len()].clone() } else { "" }
+        std.sys.Stdio.eprintln("vm: $line")
+        if !step(guest, line[0..at], value)? {
+            std.sys.Stdio.eprintln("vm: that did not happen")
+            return 1
+        }
+    }
+    0
+}

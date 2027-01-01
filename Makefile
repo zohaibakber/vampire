@@ -55,7 +55,9 @@ smoke-bus smoke-sound: export BLOOD_TOOLCHAIN ?= $(shell sed -n 's/^ *toolchain:
 $(SMOKE:%=smoke-%): smoke-%:
 	$(if $(wildcard tests/$*.sh),bash tests/$*.sh,python3 tests/$*.py ./vampire)
 
-include packaging/switchblade.env
+# The launcher, in the version its package pins.
+SWITCHBLADE_VERSION := $(shell sed -n 's/^pkgver=//p' packaging/switchblade/PKGBUILD)
+SWITCHBLADE_SHA256 := $(shell sed -n "s/^sha256sums=.'\([0-9a-f]*\)'.*/\1/p" packaging/switchblade/PKGBUILD)
 SWITCHBLADE_URL := https://github.com/anomalyco/switchblade/releases/download/v$(SWITCHBLADE_VERSION)/switchblade-$(SWITCHBLADE_VERSION)-linux-x64
 
 .PHONY: switchblade

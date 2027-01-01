@@ -1,0 +1,60 @@
+namespace vampire
+
+priv fn round(signature: str, tokens: Vec<str>) -> str fails { std.Malformed } {
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, signature, tokens)?
+    body_json(body.view_of(), signature)?
+}
+
+test "a body is written from tokens and read back as JSON" {
+    assert round("sub", ["eth0", "7", "true"])? == "[\"eth0\",7,true]"
+    assert round("a{sv}", ["2", "Name", "s", "home", "Powered", "b", "false"])? == "[{\"Name\":\"home\",\"Powered\":false}]"
+    assert round("aay", ["2", "2", "104", "105", "0"])? == "[[[104,105],[]]]"
+    assert round("(ou)i", ["/org/x", "3", "-2"])? == "[[\"/org/x\",3],-2]"
+    assert round("t", ["18446744073709551615"])? == "[18446744073709551615]"
+}
+
+test "tokens that do not fit their signature are refused" {
+    assert (try round("u", [])).is_err()
+    assert (try round("u", ["1", "2"])).is_err()
+    assert (try round("u", ["x"])).is_err()
+    assert (try round("a{sv", ["0"])).is_err()
+    assert (try round("v", ["ss", "a", "b"])).is_err()
+    assert (try round("k", ["1"])).is_err()
+}
+
+test "a message keeps its header through the wire" {
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, "ss", ["org.freedesktop.NetworkManager", "Version"])?
+    let call = Message {
+        kind: MESSAGE_CALL, path: "/org/freedesktop/NetworkManager", interface: "org.freedesktop.DBus.Properties"
+        member: "Get", destination: "org.freedesktop.NetworkManager", signature: "ss", body: body.view_of().to_vec()
+    }
+    let bytes = call.encode(9)
+    assert message_size(bytes.view_of())? == .Some(bytes.len())
+    let back = Message.decode(bytes.view_of())?
+    assert back == Message { serial: 9, ..call }
+    assert back.json()? == "{\"path\":\"/org/freedesktop/NetworkManager\",\"member\":\"Get\",\"body\":[\"org.freedesktop.NetworkManager\",\"Version\"]}"
+    let reply = Message { kind: MESSAGE_ERROR, reply_to: 9, error: "org.freedesktop.DBus.Error.UnknownMethod", wants_reply: false }
+    assert Message.decode(reply.encode(1).view_of())? == Message { serial: 1, ..reply }
+}
+
+test "a broken or oversized message is refused, and a short one waits" {
+    let bytes = Message { kind: MESSAGE_SIGNAL, path: "/", interface: "a.b", member: "C" }.encode(1)
+    assert message_size(bytes.view_of()[..10])? == .None
+    let cut = bytes.view_of()[..bytes.len() - 1].to_vec()
+    assert (try Message.decode(cut[..])).is_err()
+    let big = bytes.view_of().to_vec()
+    big[4] = 0xFF
+    big[5] = 0xFF
+    big[6] = 0xFF
+    big[7] = 0x7F
+    assert (try message_size(big[..])).is_err()
+    big[0] = 'B'
+    assert (try message_size(big[..])).is_err()
+}
+
+test "two's complement numbers read as negative" {
+    assert signed(0xFFFF, 16) == "-1" && signed(0x7FFF, 16) == "32767"
+    assert signed(0xFFFF_FFFE, 32) == "-2" && signed(0xFFFF_FFFF_FFFF_FFFF, 64) == "-1" && signed(5, 64) == "5"
+}

@@ -49,6 +49,7 @@ fn Workspace.hit(ws: Workspace, area: Rect, x: i32, y: i32) -> Option<u64> {
 }
 
 struct Desktop {
+    outbox: Vec<BusOp> = []
     bar: Bar = Bar {}
     hover: Action = .Ignore
     pressed: Action = .Ignore

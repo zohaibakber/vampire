@@ -179,9 +179,9 @@ test "Host.wait and native code agree on what an event is called" {
         assert !seen.contains(number)
         seen.push(number)
         if ours.find_index({ o => o.0 == name }) is .Some(i) { assert ours[i].1 == number }
-        else { assert name == "NONE" || name == "FLIP" || name == "REPLY" || name == "APP_ICON" }
+        else { assert name == "NONE" || name == "FLIP" || name == "APP_ICON" }
     }
-    assert seen.len() == ours.len() + 4
+    assert seen.len() == ours.len() + 3
 }
 
 const SIXTY: u64 = 16_666_666

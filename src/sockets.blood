@@ -4,23 +4,27 @@ namespace vampire
 linear struct Sockets {
     queue: Queue
     control: Control
+    bus: SystemBus
     priv devices: Option<DeviceNews>
     priv password: Option<PasswordCheck> = .None
     device_news: u32 = 0
     verdict: Option<Verdict> = .None
 }
 
-fn Sockets.open(dir: str) -> Sockets
+// Without a control folder nobody outside can command the desktop; without a bus path there is no system bus.
+fn Sockets.open(dir: str, bus: str) -> Sockets
     needs { Linux, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys, std.os.Libc } fails { std.os.Errno }
 {
     let queue = Queue.open()?
     let control = Control.open(dir, queue)
     let devices: Option<DeviceNews> = (try DeviceNews.open(queue)).ok()
-    Sockets { queue: move queue, control: move control, devices: move devices }
+    let system = if bus.is_empty() { SystemBus.closed() } else { SystemBus.open(bus, queue) }
+    Sockets { queue: move queue, control: move control, bus: move system, devices: move devices }
 }
 
 fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.os.Libc } {
-    let Sockets { queue, control, devices, password, .. } = move s
+    let Sockets { queue, control, bus, devices, password, .. } = move s
+    SystemBus.close(move bus)
     if move password is .Some(check) { let _ = PasswordCheck.finish(move check) }
     if move devices is .Some(open) { DeviceNews.close(move open) }
     Control.close(move control)
@@ -31,8 +35,10 @@ fn Sockets.hear(mut s: Sockets, now: u64) needs { std.sys.Unix, std.sys.Net, std
     let heard = s.queue.news()
     for fd in heard {
         s.control.hear(fd, s.queue)
+        s.bus.hear(fd, now, s.queue)
         if s.devices is .Some(devices) { s.device_news |= devices.hear(fd) }
     }
+    s.bus.hear(-1, now, s.queue)
     if s.password is .Some(check) && check.over(now, heard) { s.end_check() }
 }
 

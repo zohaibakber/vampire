@@ -1,0 +1,189 @@
+namespace vampire
+
+// The far end of the bus, played by the test itself.
+linear struct Daemon { listener: std.os.Fd, peer: Option<std.os.Fd> = .None, heard: std.bytes.Bytes, serial: u32 = 100 }
+
+priv fn daemon(dir: str) -> (Daemon, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let path = std.path.join(dir, "bus")
+    (Daemon { listener: std.sys.Unix.listen_with_mode(path, 1, 0o600)?, heard: std.bytes.Bytes.new() }, path)
+}
+
+priv fn Daemon.close(move d: Daemon) needs { std.sys.Net } {
+    let Daemon { listener, peer, .. } = move d
+    if move peer is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn Daemon.read(mut d: Daemon) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    if d.peer is .None {
+        let fd = std.sys.Unix.accept(d.listener)?
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        if move (std.mem.replace(mut d.peer, .Some(move fd))) is .Some(old) { std.sys.Net.close_quiet(move old) }
+    }
+    let .Some(fd) = d.peer else { return }
+    while (std.sys.Net.recv_upto(fd, mut d.heard, 65536) ?? 0) > 0 {}
+}
+
+// The messages heard since the sign-in.
+priv fn Daemon.messages(mut d: Daemon) -> Vec<Message> fails { std.Malformed } {
+    let text = d.heard.view_of()
+    let begin = text.find_byte(0, text.len(), 'B')
+    if begin < text.len() && (d.heard.to_str_range(begin, begin + 7) ?? "") == "BEGIN\r\n" { d.heard.consume(begin + 7) }
+    let out: Vec<Message> = []
+    while message_size(d.heard.view_of())? is .Some(size) && d.heard.len() >= size {
+        out.push(Message.decode(d.heard.view_of()[..size])?)
+        d.heard.consume(size)
+    }
+    out
+}
+
+priv fn Daemon.say(mut d: Daemon, m: Message) needs { std.sys.Net } fails { std.sys.IoError } {
+    d.serial += 1
+    let .Some(fd) = d.peer else { return }
+    std.sys.Net.send(fd, m.encode(d.serial).view_of())?
+}
+
+priv fn Daemon.write(d: Daemon, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(fd) = d.peer else { return }
+    std.sys.Net.send(fd, text)?
+}
+
+priv fn turn(mut b: SystemBus, mut q: Queue, now: u64) needs { std.sys.Net, std.os.EpollSys } {
+    for fd in q.news() { b.hear(fd, now, q) }
+    b.hear(-1, now, q)
+}
+
+priv fn strings(signature: str, tokens: Vec<str>) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, signature, tokens) ?? ()
+    body.view_of().to_vec()
+}
+
+test "the bus signs in, says hello and answers a call by its id" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        assert b.live()
+        assert b.call(5, "org.x\0/org/x\0org.x.Thing\0Get\0su\0name\07\0", 0, q)
+        d.read()?
+        assert (d.heard.to_str() ?? "").starts_with("\0AUTH EXTERNAL ")
+        d.heard.clear()
+        d.write("OK 1234deadbeef\r\n")?
+        turn(mut b, mut q, 1)
+        d.read()?
+        let sent = d.messages()?
+        assert sent.len() == 2 && sent[0].member == "Hello" && sent[1].member == "Get" && sent[1].destination == "org.x"
+        assert body_json(sent[1].body[..], sent[1].signature)? == "[\"name\",7]"
+        d.say(Message { kind: MESSAGE_RETURN, reply_to: sent[0].serial, signature: "s", body: strings("s", [":1.9"]) })?
+        d.say(Message { kind: MESSAGE_RETURN, reply_to: sent[1].serial, signature: "s", body: strings("s", ["hi"]) })?
+        turn(mut b, mut q, 2)
+        assert b.replies == [BusReply { id: 5, ok: true, text: "{\"path\":\"\",\"member\":\"\",\"body\":[\"hi\"]}" }]
+        assert !b.call(6, "too\0few\0", 3, q)
+        assert !b.call(6, "org.x\0/\0org.x\0M\0u\0", 3, q)
+    }
+}
+
+test "signals reach only the watches whose rule they fit" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        assert b.watch(1, "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", q)
+        assert b.watch(2, "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'", q)
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1)
+        d.read()?
+        let sent = d.messages()?
+        assert sent.len() == 3 && sent[1].member == "AddMatch"
+        let owner = Message { kind: MESSAGE_SIGNAL, path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged", signature: "sss" }
+        d.say(Message { body: strings("sss", ["org.other", "", ":1.4"]), ..owner.clone() })?
+        d.say(Message { body: strings("sss", ["org.bluez", "", ":1.5"]), ..owner })?
+        d.say(Message { kind: MESSAGE_SIGNAL, path: "/org/bluez/hci0", interface: "org.freedesktop.DBus.Properties", member: "PropertiesChanged", signature: "s", body: strings("s", ["org.bluez.Adapter1"]) })?
+        turn(mut b, mut q, 2)
+        assert b.replies.len() == 2 && b.replies[0].id == 2 && b.replies[1].id == 1
+        assert bus_string(b.replies[0].text, 0) == .Some("org.bluez")
+    }
+}
+
+test "a pairing question waits for its answer, and a newer one replaces it" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1)
+        d.read()?
+        let _ = d.messages()?
+        let ask = Message { kind: MESSAGE_CALL, path: "/org/vampire/agent", interface: "org.bluez.Agent1", member: "RequestPinCode", sender: ":1.2", signature: "o", body: strings("o", ["/org/bluez/hci0/dev_1"]) }
+        d.say(ask.clone())?
+        d.say(ask)?
+        turn(mut b, mut q, 2)
+        assert b.replies.len() == 2 && b.replies[0].id == 0
+        b.answer(true, "0042", q)
+        d.read()?
+        let answers = d.messages()?
+        assert answers.len() == 2 && answers[0].error == "org.bluez.Error.Canceled" && answers[0].reply_to == 101
+        assert answers[1].kind == MESSAGE_RETURN && answers[1].reply_to == 102 && body_json(answers[1].body[..], answers[1].signature)? == "[\"0042\"]"
+        d.say(Message { kind: MESSAGE_CALL, path: "/elsewhere", interface: "a.b", member: "C", sender: ":1.2" })?
+        turn(mut b, mut q, 3)
+        d.read()?
+        assert d.messages()?[0].error == "org.freedesktop.DBus.Error.UnknownMethod"
+    }
+}
+
+test "calls fail when the bus goes away or takes too long" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        errdefer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        d.read()?
+        d.write("OK 1\r\n")?
+        assert b.call(7, "org.x\0/\0org.x\0Slow\0\0", 0, q)
+        turn(mut b, mut q, 1)
+        turn(mut b, mut q, CALL_PATIENCE_MS)
+        assert b.replies == [BusReply { id: 7, ok: false, text: "The system did not answer in time" }]
+        b.replies.clear()
+        assert b.call(8, "org.x\0/\0org.x\0Slow\0\0", CALL_PATIENCE_MS, q)
+        Daemon.close(move d)
+        turn(mut b, mut q, CALL_PATIENCE_MS + 1)
+        assert b.replies == [BusReply { id: 8, ok: false, text: "The system bus went away" }] && !b.live()
+        assert !b.call(9, "org.x\0/\0org.x\0Slow\0\0", 0, q)
+    }
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let nobody = SystemBus.open("/nonexistent/bus", q)
+        defer SystemBus.close(move nobody)
+        assert !nobody.live()
+    }
+}
+
+test "the system bus is found where its address says" {
+    assert system_bus_path("") == "/run/dbus/system_bus_socket"
+    assert system_bus_path("unix:path=/tmp/a%20b,guid=1") == "/tmp/a b"
+    assert system_bus_path("tcp:host=x;unix:path=/run/bus") == "/run/bus"
+    assert BusRule.parse("type='signal',path_namespace='/org/bluez',arg0='x'") == BusRule { under: "/org/bluez", arg0: "x" }
+}

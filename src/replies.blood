@@ -1,0 +1,60 @@
+namespace vampire
+
+// What comes back to the desktop: bus replies and signals, and the password check's verdict.
+
+fn Loop.replies(mut l: Loop) needs { Host, std.sys.Fs } {
+    let news = false
+    for reply in std.mem.take(mut l.sockets.bus.replies) {
+        let BusReply { id, ok, text } = reply
+        match id {
+            CAN_SLEEP => {
+                l.d.sleep = if ok { parse_sleep(bus_string(text, 0) ?? "") } else { .Unknown }
+                l.d.redraw_focused()
+            },
+            POWERED => {
+                if !ok { l.d.notice = "The system refused that power action." }
+                l.d.redraw_focused()
+            },
+            _ => if l.services.event(mut l.d, id, ok, text) { news = true },
+        }
+    }
+    let devices = std.mem.take(mut l.sockets.device_news)
+    if devices != 0 && l.services.live && l.services.status.devices(devices, Host.ticks()) { news = true }
+    if news && l.services.sync(mut l.d) { l.d.redraw() }
+}
+
+// Hands the bus what the desktop asked for. What the bus cannot take fails at once.
+fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys } {
+    let ops = std.mem.take(mut l.d.outbox)
+    ops.append_move(l.services.outgoing())
+    for op in move ops {
+        match move op {
+            .Watch { id, rule } => if !l.sockets.bus.watch(id, rule, l.sockets.queue) { l.refused(id) },
+            .Answer { accept, value } => {
+                l.sockets.bus.answer(accept, value, l.sockets.queue)
+                std.text.zeroize(mut value)
+            },
+            .Call { id, fields } => {
+                let took = l.sockets.bus.call(id, fields.view_of(), Host.ticks(), l.sockets.queue)
+                fields.zeroize()
+                if !took { l.refused(id) }
+            },
+        }
+    }
+}
+
+priv fn Loop.refused(mut l: Loop, id: u32) {
+    if id == CAN_SLEEP { l.d.sleep = .Unknown } else { l.services.unsent(id) }
+}
+
+// Whether the desktop goes on. The login screen is done once someone is let in.
+fn Loop.judged(mut l: Loop, move verdict: Verdict) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let accepted = l.d.login.finish(move verdict)
+    if accepted && l.d.greeter {
+        l.d.login.remember()
+        return false
+    }
+    if accepted && l.d.overlay == .Locked { l.d.show(.None) }
+    l.d.redraw()
+    true
+}

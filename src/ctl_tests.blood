@@ -20,7 +20,7 @@ test "the control socket queues commands in order and answers what the displays 
     provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
         let dir = std.test.TempDir.with_prefix("ctl")?
         defer std.test.TempDir.close_quiet(move dir)
-        let s = Sockets.open(dir.path())?
+        let s = Sockets.open(dir.path(), "")?
         defer Sockets.close(move s)
         s.control.displays = "eDP-1 on"
 
@@ -46,7 +46,7 @@ test "a line arrives in pieces, and one without an end is turned away" {
     provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
         let dir = std.test.TempDir.with_prefix("ctl")?
         defer std.test.TempDir.close_quiet(move dir)
-        let s = Sockets.open(dir.path())?
+        let s = Sockets.open(dir.path(), "")?
         defer Sockets.close(move s)
 
         let slow = asks(s.control.path, "lo")?
@@ -68,7 +68,7 @@ test "a line arrives in pieces, and one without an end is turned away" {
 
 test "the login screen and the preview take no commands" {
     provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
-        let s = Sockets.open("")?
+        let s = Sockets.open("", "")?
         defer Sockets.close(move s)
         turns(mut s, 1)
         assert s.control.path == "" && s.control.next() == .None

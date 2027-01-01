@@ -1,9 +1,5 @@
 namespace vampire
 
-const DEVICE_BACKLIGHT: u32 = 1
-const DEVICE_SUPPLY: u32 = 2
-const DEVICE_HOTKEY: u32 = 4
-
 priv const AF_NETLINK: i32 = 16
 priv const NETLINK_KOBJECT_UEVENT: i32 = 15
 

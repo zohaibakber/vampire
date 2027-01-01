@@ -170,7 +170,7 @@ test "a fine-grained backlight stops dimming at one percent" {
 }
 
 test "brightness sends one value at a time and keeps only the newest" {
-    provide { Bus, std.sys.MemFs() } {
+    provide { std.sys.MemFs() } {
         let dir = "/fake/sys/class/backlight/intel"
         put_file(dir, "type", "raw\n")?
         put_file(dir, "max_brightness", "1000\n")?
@@ -201,7 +201,7 @@ test "brightness sends one value at a time and keeps only the newest" {
 }
 
 test "brightness follows changes from elsewhere and does nothing without a backlight" {
-    provide { Bus, std.sys.MemFs() } {
+    provide { std.sys.MemFs() } {
         let dir = "/fake/sys/class/backlight/intel"
         put_file(dir, "max_brightness", "100\n")?
         put_file(dir, "brightness", "50\n")?
@@ -220,7 +220,7 @@ test "brightness follows changes from elsewhere and does nothing without a backl
 }
 
 test "a battery that appears later is followed, and UPower takes over from the timer" {
-    provide { Bus, std.sys.MemFs() } {
+    provide { std.sys.MemFs() } {
         let s = Status { sysfs: "/fake/sys" }
         assert s.wait(0) == -1
         let base = "/fake/sys/class/power_supply/BAT0"

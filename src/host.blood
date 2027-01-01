@@ -272,16 +272,6 @@ extern service Wayland {
     fn touch_ime_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_ime_down"
 }
 
-extern service Bus {
-    fn start(events: EventLoop) -> bool = "bus_start"
-    fn stop() = "bus_stop"
-    fn call(id: u32, fields: [u8]) -> bool = "bus_call"
-    fn watch(id: u32, rule: std.ffi.CStr) -> bool = "bus_watch"
-    fn next(mut id: u32, mut ok: bool) -> bool = "bus_next"
-    fn text() -> std.ffi.CStr = "bus_text"
-    fn answer(accept: bool, value: std.ffi.CStr) = "bus_answer"
-}
-
 extern service Auth {
     fn check(password: [u8]) -> i32 = "auth_check"
 }

@@ -1,0 +1,372 @@
+namespace vampire
+
+// D-Bus messages as the wire carries them, little-endian only.
+// Bodies are written from text tokens and read back as JSON, the form the rest of the desktop reads.
+
+const MESSAGE_CALL: u8 = 1
+const MESSAGE_RETURN: u8 = 2
+const MESSAGE_ERROR: u8 = 3
+const MESSAGE_SIGNAL: u8 = 4
+
+priv const FIELD_PATH: u8 = 1
+priv const FIELD_INTERFACE: u8 = 2
+priv const FIELD_MEMBER: u8 = 3
+priv const FIELD_ERROR: u8 = 4
+priv const FIELD_REPLY_SERIAL: u8 = 5
+priv const FIELD_DESTINATION: u8 = 6
+priv const FIELD_SENDER: u8 = 7
+priv const FIELD_SIGNATURE: u8 = 8
+
+priv const NO_REPLY: u8 = 1
+priv const INTERACTIVE: u8 = 4
+priv const MAX_MESSAGE: u64 = 1 << 27
+priv const MAX_DEPTH: u64 = 32
+
+@derive(Eq, Show)
+struct Message {
+    kind: u8
+    serial: u32 = 0
+    reply_to: u32 = 0
+    path: str = ""
+    interface: str = ""
+    member: str = ""
+    error: str = ""
+    destination: str = ""
+    sender: str = ""
+    signature: str = ""
+    body: Vec<u8> = []
+    wants_reply: bool = true
+}
+
+// Writing
+
+priv fn pad(mut out: std.bytes.Bytes, align: u64) { while out.len() % align != 0 { out.push_byte(0) } }
+
+fn put_text(mut out: std.bytes.Bytes, text: str) {
+    pad(mut out, 4)
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+    out.push_byte(0)
+}
+
+priv fn put_signature(mut out: std.bytes.Bytes, signature: str) {
+    out.push_byte(signature.len().to_u8())
+    out.push_str(signature)
+    out.push_byte(0)
+}
+
+fn alignment(code: u8) -> u64 {
+    match code {
+        'y' | 'g' | 'v' => 1,
+        'n' | 'q' => 2,
+        'x' | 't' | 'd' | '(' | '{' => 8,
+        _ => 4,
+    }
+}
+
+priv fn basic(code: u8) -> bool {
+    match code { 'y' | 'b' | 'n' | 'q' | 'i' | 'u' | 'x' | 't' | 'd' | 's' | 'o' | 'g' | 'h' => true, _ => false }
+}
+
+// The length of the first complete type in `signature` from `at`, or none when it is not one.
+fn single_type(signature: str, at: u64) -> Option<u64> {
+    if at >= signature.len() { return .None }
+    let code = signature.byte(at)
+    if code == 'a' { return .Some((single_type(signature, at + 1) ?? return .None) + 1) }
+    if code != '(' && code != '{' { return if basic(code) || code == 'v' { .Some(1) } else { .None } }
+    let close = if code == '(' { ')' } else { '}' }
+    let i = at + 1
+    while i < signature.len() && signature.byte(i) != close { i += single_type(signature, i) ?? return .None }
+    if i >= signature.len() || i == at + 1 { .None } else { .Some(i + 1 - at) }
+}
+
+// Writes one value per token, as `signature` says. Arrays take their count as a token, variants their signature.
+fn write_body(mut out: std.bytes.Bytes, signature: str, tokens: [str]) fails { std.Malformed } {
+    let next = 0u64
+    let at = 0u64
+    while at < signature.len() {
+        let size = single_type(signature, at) ?? fail std.Malformed { at: 0 }
+        write_value(mut out, signature[at..at + size], tokens, mut next)?
+        at += size
+    }
+    if next != tokens.len() { fail std.Malformed { at: 0 } }
+}
+
+priv fn write_value(mut out: std.bytes.Bytes, kind: str, tokens: [str], mut next: u64) fails { std.Malformed } {
+    let code = kind.byte(0)
+    if code == '(' || code == '{' {
+        pad(mut out, 8)
+        return write_body_part(mut out, kind[1..kind.len() - 1], tokens, mut next)?
+    }
+    if next >= tokens.len() { fail std.Malformed { at: 0 } }
+    let token = tokens[next]
+    next += 1
+    pad(mut out, alignment(code))
+    match code {
+        's' | 'o' => put_text(mut out, token),
+        'g' => put_signature(mut out, token),
+        'b' => out.push_u32_le(if token == "true" { 1 } else { 0 }),
+        'y' => out.push_byte((std.num.parse_u64(token) ?? fail std.Malformed { at: 0 }).to_u8()),
+        'q' => out.push_u16_le((std.num.parse_u64(token) ?? fail std.Malformed { at: 0 }).to_u16()),
+        'i' => out.push_u32_le(((std.num.parse_i64(token) ?? fail std.Malformed { at: 0 }) & 0xFFFF_FFFF).to_u32()),
+        'u' => out.push_u32_le((std.num.parse_u64(token) ?? fail std.Malformed { at: 0 }).to_u32()),
+        't' => out.push_u64_le(std.num.parse_u64(token) ?? fail std.Malformed { at: 0 }),
+        'v' => {
+            if single_type(token, 0) != .Some(token.len()) { fail std.Malformed { at: 0 } }
+            put_signature(mut out, token)
+            write_value(mut out, token, tokens, mut next)?
+        },
+        'a' => {
+            let count = std.num.parse_u64(token) ?? fail std.Malformed { at: 0 }
+            let element = kind[1..]
+            let length_at = out.len()
+            out.push_u32_le(0)
+            pad(mut out, alignment(element.byte(0)))
+            let start = out.len()
+            for _ in 0..count { write_value(mut out, element, tokens, mut next)? }
+            out.put_u32_le(length_at, (out.len() - start).to_u32())
+        },
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+priv fn write_body_part(mut out: std.bytes.Bytes, signature: str, tokens: [str], mut next: u64) fails { std.Malformed } {
+    let at = 0u64
+    while at < signature.len() {
+        let size = single_type(signature, at) ?? fail std.Malformed { at: 0 }
+        write_value(mut out, signature[at..at + size], tokens, mut next)?
+        at += size
+    }
+}
+
+priv fn put_field(mut out: std.bytes.Bytes, code: u8, kind: str, value: str) {
+    if value.is_empty() { return }
+    pad(mut out, 8)
+    out.push_byte(code)
+    put_signature(mut out, kind)
+    put_text(mut out, value)
+}
+
+fn Message.encode(m: Message, serial: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(128 + m.body.len())
+    out.push_byte('l')
+    out.push_byte(m.kind)
+    out.push_byte(if m.kind == MESSAGE_CALL { INTERACTIVE } else { 0 } | if m.wants_reply { 0 } else { NO_REPLY })
+    out.push_byte(1)
+    out.push_u32_le(m.body.len().to_u32())
+    out.push_u32_le(serial)
+    let fields_at = out.len()
+    out.push_u32_le(0)
+    put_field(mut out, FIELD_PATH, "o", m.path)
+    put_field(mut out, FIELD_INTERFACE, "s", m.interface)
+    put_field(mut out, FIELD_MEMBER, "s", m.member)
+    put_field(mut out, FIELD_ERROR, "s", m.error)
+    put_field(mut out, FIELD_DESTINATION, "s", m.destination)
+    if m.reply_to != 0 {
+        pad(mut out, 8)
+        out.push_byte(FIELD_REPLY_SERIAL)
+        put_signature(mut out, "u")
+        out.push_u32_le(m.reply_to)
+    }
+    if !m.signature.is_empty() {
+        pad(mut out, 8)
+        out.push_byte(FIELD_SIGNATURE)
+        put_signature(mut out, "g")
+        put_signature(mut out, m.signature)
+    }
+    out.put_u32_le(fields_at, (out.len() - fields_at - 4).to_u32())
+    pad(mut out, 8)
+    out.push_bytes(m.body[..])
+    out
+}
+
+// Reading
+
+// How many bytes the message at the front of `data` takes, once its header has arrived.
+fn message_size(data: [u8]) -> Option<u64> fails { std.Malformed } {
+    if data.len() < 16 { return .None }
+    if data[0] != 'l' || data[3] != 1 { fail std.Malformed { at: 0 } }
+    let r = std.bytes.Reader.new(data)
+    r.skip(4)
+    let body = (r.u32_le() ?? 0).to_u64()
+    r.skip(4)
+    let fields = (r.u32_le() ?? 0).to_u64()
+    let total = (16 + fields + 7) / 8 * 8 + body
+    if total > MAX_MESSAGE { fail std.Malformed { at: 0 } }
+    .Some(total)
+}
+
+fn Message.decode(data: [u8]) -> Message fails { std.Malformed } {
+    let w = Wire { data, at: 0 }
+    w.at = 1
+    let m = Message { kind: w.u8()? }
+    m.wants_reply = w.u8()? & NO_REPLY == 0
+    w.at = 4
+    let body = w.u32()?.to_u64()
+    m.serial = w.u32()?
+    let fields_end = w.u32()?.to_u64() + 16
+    if fields_end > data.len() { fail std.Malformed { at: 0 } }
+    while w.at < fields_end {
+        w.align(8)?
+        let code = w.u8()?
+        let kind = w.signature()?
+        match code {
+            FIELD_PATH | FIELD_INTERFACE | FIELD_MEMBER | FIELD_ERROR | FIELD_DESTINATION | FIELD_SENDER if kind == "s" || kind == "o" => {
+                let text = w.text()?
+                match code {
+                    FIELD_PATH => m.path = text, FIELD_INTERFACE => m.interface = text, FIELD_MEMBER => m.member = text,
+                    FIELD_ERROR => m.error = text, FIELD_DESTINATION => m.destination = text, _ => m.sender = text,
+                }
+            },
+            FIELD_REPLY_SERIAL if kind == "u" => m.reply_to = w.u32()?,
+            FIELD_SIGNATURE if kind == "g" => m.signature = w.signature()?,
+            _ => w.skip_value(kind, 0)?,
+        }
+    }
+    w.at = fields_end
+    w.align(8)?
+    if w.at + body != data.len() { fail std.Malformed { at: 0 } }
+    m.body = data[w.at..].to_vec()
+    m
+}
+
+// A cursor over a message body. Offsets count from the start of the body, which the wire keeps 8-aligned.
+struct Wire { data: [u8], at: u64 }
+
+priv fn Wire.align(mut w: Wire, to: u64) fails { std.Malformed } {
+    let next = (w.at + to - 1) / to * to
+    if next > w.data.len() { fail std.Malformed { at: w.at } }
+    w.at = next
+}
+
+priv fn Wire.take(mut w: Wire, count: u64) -> [u8] fails { std.Malformed } {
+    if count > w.data.len() - w.at { fail std.Malformed { at: w.at } }
+    w.at += count
+    w.data[w.at - count..w.at]
+}
+
+priv fn Wire.u8(mut w: Wire) -> u8 fails { std.Malformed } { w.take(1)?[0] }
+
+priv fn Wire.u16(mut w: Wire) -> u16 fails { std.Malformed } {
+    w.align(2)?
+    let r = std.bytes.Reader.new(w.take(2)?)
+    r.u16_le() ?? 0
+}
+
+priv fn Wire.u32(mut w: Wire) -> u32 fails { std.Malformed } {
+    w.align(4)?
+    let r = std.bytes.Reader.new(w.take(4)?)
+    r.u32_le() ?? 0
+}
+
+priv fn Wire.u64(mut w: Wire) -> u64 fails { std.Malformed } {
+    w.align(8)?
+    let r = std.bytes.Reader.new(w.take(8)?)
+    r.u64_le() ?? 0
+}
+
+fn Wire.text(mut w: Wire) -> str fails { std.Malformed } {
+    let size = w.u32()?.to_u64()
+    let bytes = w.take(size + 1)?
+    if bytes[size] != 0 { fail std.Malformed { at: w.at } }
+    std.text.from_utf8_slice(bytes[..size]) ?? fail std.Malformed { at: w.at }
+}
+
+priv fn Wire.signature(mut w: Wire) -> str fails { std.Malformed } {
+    let size = w.u8()?.to_u64()
+    let bytes = w.take(size + 1)?
+    if bytes[size] != 0 { fail std.Malformed { at: w.at } }
+    std.text.from_utf8_slice(bytes[..size]) ?? fail std.Malformed { at: w.at }
+}
+
+// A two's complement number of `width` bits, as text.
+priv fn signed(bits: u64, width: u64) -> str {
+    let top = 1u64 << (width - 1)
+    if bits & top == 0 { "$bits" } else if width == 64 { "-${(bits ^ std.u64.MAX).wrapping_add(1)}" } else { "-${(top << 1) - bits}" }
+}
+
+priv fn Wire.skip_value(mut w: Wire, kind: str, depth: u64) fails { std.Malformed } {
+    let _ = w.json_value(kind, depth)?
+}
+
+// The values of `signature` as a JSON array: objects for dictionaries keyed by text, lists of numbers for bytes.
+fn body_json(body: [u8], signature: str) -> str fails { std.Malformed } {
+    let w = Wire { data: body, at: 0 }
+    let out = "["
+    let at = 0u64
+    while at < signature.len() {
+        let size = single_type(signature, at) ?? fail std.Malformed { at: 0 }
+        if at > 0 { out.push(",") }
+        out.push(w.json_value(signature[at..at + size], 0)?)
+        at += size
+    }
+    out.push("]")
+    out
+}
+
+priv fn Wire.json_value(mut w: Wire, kind: str, depth: u64) -> str fails { std.Malformed } {
+    if depth > MAX_DEPTH { fail std.Malformed { at: w.at } }
+    match kind.byte(0) {
+        'y' => "${w.u8()?}",
+        'b' => if w.u32()? != 0 { "true" } else { "false" },
+        'n' => signed(w.u16()?.to_u64(), 16),
+        'q' => "${w.u16()?}",
+        'i' | 'h' => signed(w.u32()?.to_u64(), 32),
+        'u' => "${w.u32()?}",
+        'x' => signed(w.u64()?, 64),
+        't' => "${w.u64()?}",
+        'd' => {
+            let value = std.f64.from_bits(w.u64()?)
+            if value.is_finite() { "$value" } else { "null" }
+        },
+        's' | 'o' => std.json.encode(w.text()?),
+        'g' => std.json.encode(w.signature()?),
+        'v' => {
+            let inner = w.signature()?
+            if single_type(inner, 0) != .Some(inner.len()) { fail std.Malformed { at: w.at } }
+            w.json_value(inner, depth + 1)?
+        },
+        '(' => {
+            w.align(8)?
+            let inside = kind[1..kind.len() - 1]
+            let parts: Vec<str> = []
+            let at = 0u64
+            while at < inside.len() {
+                let size = single_type(inside, at) ?? fail std.Malformed { at: w.at }
+                parts.push(w.json_value(inside[at..at + size], depth + 1)?)
+                at += size
+            }
+            "[${std.text.join(parts, ",")}]"
+        },
+        'a' => w.json_array(kind[1..], depth)?,
+        _ => fail std.Malformed { at: w.at },
+    }
+}
+
+priv fn Wire.json_array(mut w: Wire, element: str, depth: u64) -> str fails { std.Malformed } {
+    let size = w.u32()?.to_u64()
+    w.align(alignment(element.byte(0)))?
+    if size > w.data.len() - w.at { fail std.Malformed { at: w.at } }
+    let end = w.at + size
+    let keyed = element.byte(0) == '{' && (element.byte(1) == 's' || element.byte(1) == 'o' || element.byte(1) == 'g')
+    let parts: Vec<str> = []
+    while w.at < end {
+        if element == "y" { parts.push("${w.u8()?}") }
+        else if keyed {
+            w.align(8)?
+            let key = w.json_value(element[1..2], depth + 1)?
+            parts.push("$key:${w.json_value(element[2..element.len() - 1], depth + 1)?}")
+        } else if element.byte(0) == '{' {
+            w.align(8)?
+            let key = w.json_value(element[1..2], depth + 1)?
+            parts.push("[$key,${w.json_value(element[2..element.len() - 1], depth + 1)?}]")
+        } else { parts.push(w.json_value(element, depth + 1)?) }
+    }
+    if w.at != end { fail std.Malformed { at: w.at } }
+    if keyed { "{${std.text.join(parts, ",")}}" } else { "[${std.text.join(parts, ",")}]" }
+}
+
+// The form every reply and signal takes for the rest of the desktop.
+fn Message.json(m: Message) -> str fails { std.Malformed } {
+    "{\"path\":${std.json.encode(m.path)},\"member\":${std.json.encode(m.member)},\"body\":${body_json(m.body, m.signature)?}}"
+}

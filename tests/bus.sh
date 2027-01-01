@@ -18,7 +18,7 @@ cat > "$TMP/dbus.conf" <<'EOF'
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <type>system</type>
-  <listen>unix:tmpdir=/tmp</listen>
+  <listen>unix:path=@BUS@</listen>
   <policy context="default">
     <allow send_destination="*"/>
     <allow receive_sender="*"/>
@@ -27,6 +27,7 @@ cat > "$TMP/dbus.conf" <<'EOF'
 </busconfig>
 EOF
 
+sed -i "s|@BUS@|$TMP/system_bus|" "$TMP/dbus.conf"
 dbus-daemon --config-file="$TMP/dbus.conf" --print-address=3 --nofork 3>"$TMP/addr" &
 DAEMON_PID=$!
 for _ in $(seq 1 50); do
@@ -44,82 +45,30 @@ for _ in $(seq 1 50); do
 done
 grep -q READY "$TMP/fake.out" || { cat "$TMP/fake.err" >&2; exit 1; }
 
-mkdir -p "$TMP/pkg/src" "$TMP/pkg/native"
-cp "$ROOT/src/rows.blood" "$ROOT/src/bus.blood" "$ROOT/src/network.blood" "$ROOT/src/bluetooth.blood" "$TMP/pkg/src/"
-cat > "$TMP/pkg/src/bus_host.blood" <<'EOF'
-namespace vampire
-
-@repr(transparent) @derive(Copy) struct EventLoop { priv raw: u64 }
-
-extern service Bus {
-    fn start(events: EventLoop) -> bool = "bus_start"
-    fn stop() = "bus_stop"
-    fn call(id: u32, fields: [u8]) -> bool = "bus_call"
-    fn watch(id: u32, rule: std.ffi.CStr) -> bool = "bus_watch"
-    fn next(mut id: u32, mut ok: bool) -> bool = "bus_next"
-    fn text() -> std.ffi.CStr = "bus_text"
-    fn answer(accept: bool, value: std.ffi.CStr) = "bus_answer"
-}
-EOF
-cp "$ROOT"/native/{bus,link}.[ch] "$ROOT/native/events.h" "$TMP/pkg/native/"
-
-cat > "$TMP/pkg/native/test_loop.c" <<'EOF'
-#include <SDL3/SDL.h>
-#include <wayland-server-core.h>
-#include <stdbool.h>
-#include "bus.h"
-
-static struct wl_event_loop *g_loop = NULL;
-
-bool test_bus_init(void) {
-    SDL_Init(SDL_INIT_EVENTS);
-    g_loop = wl_event_loop_create();
-    return g_loop && bus_start(g_loop);
-}
-
-uint64_t test_bus_now(void) { return SDL_GetTicks(); }
-
-void test_bus_pump(int ms) {
-    if (g_loop) wl_event_loop_dispatch(g_loop, ms);
-}
-
-void test_bus_done(void) {
-    bus_stop();
-    if (g_loop) { wl_event_loop_destroy(g_loop); g_loop = NULL; }
-    SDL_Quit();
-}
-EOF
+mkdir -p "$TMP/pkg/src"
+cp "$ROOT"/src/{rows,bus,network,wifi,bluetooth,wire,system_bus,queue}.blood "$TMP/pkg/src/"
 
 cat > "$TMP/pkg/package.blood" <<'EOF'
 Package {
     name: "bus_e2e"
     version: "0.1.0"
     entry: "vampire.main"
-    ffi: Ffi {
-        symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bus_*", "test_bus_*"]
-        linux: Link {
-            c_sources: ["native/bus.c", "native/link.c", "native/test_loop.c"]
-            libs: ["SDL3", "SDL3_ttf", "wayland-server", "xkbcommon", "systemd"]
-        }
-    }
+    ffi: Ffi {}
 }
 EOF
 
 cat > "$TMP/pkg/src/driver.blood" <<'EOF'
 namespace vampire
 
-extern service TestLoop {
-    fn init() -> bool = "test_bus_init"
-    fn now() -> u64 = "test_bus_now"
-    fn pump(ms: i32) = "test_bus_pump"
-    fn done() = "test_bus_done"
-}
-
 struct Driver {
     net: Network = Network {}
     blue: Bluetooth = Bluetooth {}
     heard: Vec<u32> = []
+    turns: u64 = 0
 }
+
+// The desktop's side of the bus, as the loop runs it.
+linear struct Link { bus: SystemBus, queue: Queue }
 
 fn Driver.count(d: Driver, id: u32) -> u64 {
     [seen for seen in d.heard if seen == id].len()
@@ -130,23 +79,35 @@ fn check(ok: bool, what: str) needs { std.sys.Stdio } {
     assert ok
 }
 
-fn Driver.until(mut d: Driver, what: str, done: Driver -> bool) needs { Bus, TestLoop, std.sys.Stdio } {
-    let deadline = TestLoop.now() + 5000
-    loop {
-        TestLoop.pump(25)
-        let id = 0u32
-        let ok = false
-        while Bus.next(mut id, mut ok) {
-            let text = Bus.text().to_str() ?? ""
-            if id == 0 || (id >= 200 && id < 300) {
-                let _ = d.blue.event(id, ok, text)
-            } else if id >= 100 && id < 200 {
-                let _ = d.net.event(id, ok, text)
-            }
-            d.heard.push(id)
+fn Driver.send(mut d: Driver, mut h: Link) needs { std.sys.Net, std.os.EpollSys } {
+    let ops = std.mem.take(mut d.net.outbox)
+    ops.append_move(std.mem.take(mut d.blue.outbox))
+    for op in move ops {
+        match move op {
+            .Watch { id, rule } => if !h.bus.watch(id, rule, h.queue) { d.unsent(id) },
+            .Answer { accept, value } => h.bus.answer(accept, value, h.queue),
+            .Call { id, fields } => if !h.bus.call(id, fields.view_of(), d.turns * 25, h.queue) { d.unsent(id) },
         }
+    }
+}
+
+fn Driver.unsent(mut d: Driver, id: u32) { if id >= 100 && id < 200 { d.net.unsent(id) } else { d.blue.unsent(id) } }
+
+fn Driver.until(mut d: Driver, mut h: Link, what: str, done: Driver -> bool) needs { std.sys.Host, std.os.EpollSys } {
+    let deadline = d.turns + 200
+    loop {
+        d.send(mut h)
+        std.sys.Clock.sleep(std.time.millis(25))
+        d.turns += 1
+        for fd in h.queue.news() { h.bus.hear(fd, d.turns * 25, h.queue) }
+        for reply in std.mem.take(mut h.bus.replies) {
+            if reply.id == 0 || (reply.id >= 200 && reply.id < 300) { let _ = d.blue.event(reply.id, reply.ok, reply.text) }
+            else if reply.id >= 100 && reply.id < 200 { let _ = d.net.event(reply.id, reply.ok, reply.text) }
+            d.heard.push(reply.id)
+        }
+        d.send(mut h)
         if done(d) { break }
-        check(TestLoop.now() < deadline, what)
+        check(d.turns < deadline, what)
     }
 }
 
@@ -161,68 +122,75 @@ fn row(rows: Vec<Row>, title: str) -> Row {
     rows.get_cloned(find_row(rows, title)) ?? Row { title: "" }
 }
 
-fn restart_svc(name: str) needs { Bus } {
-    let _ = Bus.call(900, bus_fields(["org.vampire.TestControl", "/org/vampire/TestControl", "org.vampire.TestControl", "RestartService", "s", name.clone()]))
+fn restart_svc(mut h: Link, name: str) needs { std.sys.Net, std.os.EpollSys } {
+    let _ = h.bus.call(900, bus_fields(["org.vampire.TestControl", "/org/vampire/TestControl", "org.vampire.TestControl", "RestartService", "s", name.clone()]).view_of(), 0, h.queue)
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { Bus, TestLoop } {
-        check(TestLoop.init(), "bus init")
-        defer TestLoop.done()
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.EpollSys, std.os.Libc } {
+        let queue = Queue.open() catch { std.os.Errno { .. } => return 1 }
+        let bus = SystemBus.open(system_bus_path(std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? ""), queue)
+        check(bus.live(), "bus init")
+        let h = Link { bus: move bus, queue: move queue }
+        defer {
+            let Link { bus: b, queue: q } = move h
+            SystemBus.close(move b)
+            Queue.close(move q)
+        }
 
         let d = Driver {}
         d.net.start()
         d.blue.start()
 
-        d.until("initial listing", { d =>
+        d.until(mut h, "initial listing", { d =>
             d.net.rows().len() == 3 && row(d.net.rows(), "SavedHome").level == 88 && row(d.net.rows(), "SavedHome").detail.contains("Saved")
                 && d.blue.rows().len() == 3 && row(d.blue.rows(), "FakeBuds").level == 77
         })
 
         d.blue.open()
-        d.until("discovery starts", { d => d.blue.rows()[0].detail == "Scanning…" })
+        d.until(mut h, "discovery starts", { d => d.blue.rows()[0].detail == "Scanning…" })
         d.blue.close()
-        d.until("discovery stops", { d => d.blue.rows()[0].detail == "On" })
+        d.until(mut h, "discovery stops", { d => d.blue.rows()[0].detail == "On" })
 
         d.net.choose(find_row(d.net.rows(), "NewLab"))
         check(d.net.prompt() is .Some(_), "no password prompt for NewLab")
         d.net.respond(true, "wrongpass1")
-        d.until("wrong password did not re-prompt", { d => d.net.prompt() is .Some(_) })
+        d.until(mut h, "wrong password did not re-prompt", { d => d.net.prompt() is .Some(_) })
         check(d.net.take_error() == "Wrong password", "expected Wrong password error")
         d.net.respond(true, "correcthorse")
-        d.until("NewLab did not connect", { d => d.net.summary() == "NewLab" && row(d.net.rows(), "NewLab").on })
+        d.until(mut h, "NewLab did not connect", { d => d.net.summary() == "NewLab" && row(d.net.rows(), "NewLab").on })
 
         d.net.choose(find_row(d.net.rows(), "NewLab"))
-        d.until("not Offline after disconnect", { d => d.net.summary() == "Offline" && !row(d.net.rows(), "NewLab").on })
+        d.until(mut h, "not Offline after disconnect", { d => d.net.summary() == "Offline" && !row(d.net.rows(), "NewLab").on })
 
         d.net.forget(find_row(d.net.rows(), "SavedHome"))
-        d.until("SavedHome still saved after forget", { d =>
+        d.until(mut h, "SavedHome still saved after forget", { d =>
             d.count(NET_DELETE) == 1 && !d.net.read.busy && !row(d.net.rows(), "SavedHome").detail.contains("Saved")
         })
 
         d.net.choose(0)
-        d.until("Wi-Fi still on after toggle off", { d => !d.net.rows()[0].on && !d.net.rows()[0].busy })
+        d.until(mut h, "Wi-Fi still on after toggle off", { d => !d.net.rows()[0].on && !d.net.rows()[0].busy })
         d.net.choose(0)
-        d.until("Wi-Fi still off after toggle on", { d => d.net.rows()[0].on && !d.net.rows()[0].busy })
+        d.until(mut h, "Wi-Fi still off after toggle on", { d => d.net.rows()[0].on && !d.net.rows()[0].busy })
 
         d.blue.choose(find_row(d.blue.rows(), "FakeBuds"))
-        d.until("no passkey confirmation prompt", { d => d.blue.prompt() is .Some(_) })
+        d.until(mut h, "no passkey confirmation prompt", { d => d.blue.prompt() is .Some(_) })
         d.blue.respond(true, "")
-        d.until("FakeBuds did not connect", { d => d.blue.summary() == "FakeBuds" && d.blue.flow is .None })
+        d.until(mut h, "FakeBuds did not connect", { d => d.blue.summary() == "FakeBuds" && d.blue.flow is .None })
 
         d.blue.choose(find_row(d.blue.rows(), "FakeKeys"))
-        d.until("no prompt for FakeKeys", { d => d.blue.prompt() is .Some(_) })
+        d.until(mut h, "no prompt for FakeKeys", { d => d.blue.prompt() is .Some(_) })
         d.blue.respond(false, "")
-        d.until("rejected pairing never ended", { d => d.blue.flow is .None })
+        d.until(mut h, "rejected pairing never ended", { d => d.blue.flow is .None })
         check(!row(d.blue.rows(), "FakeKeys").on, "rejected FakeKeys connected")
 
         d.blue.forget(find_row(d.blue.rows(), "FakeBuds"))
-        d.until("FakeBuds still present after forget", { d => find_row(d.blue.rows(), "FakeBuds") == 999 })
+        d.until(mut h, "FakeBuds still present after forget", { d => find_row(d.blue.rows(), "FakeBuds") == 999 })
 
-        restart_svc("org.bluez")
-        d.until("BlueZ did not come back", { d => d.count(BT_REG_AGENT) == 2 && d.blue.summary() == "On" })
-        restart_svc("org.freedesktop.NetworkManager")
-        d.until("NetworkManager did not come back", { d => d.count(NET_SIG_OWNER) == 2 && d.net.summary() == "Offline" })
+        restart_svc(mut h, "org.bluez")
+        d.until(mut h, "BlueZ did not come back", { d => d.count(BT_REG_AGENT) == 2 && d.blue.summary() == "On" })
+        restart_svc(mut h, "org.freedesktop.NetworkManager")
+        d.until(mut h, "NetworkManager did not come back", { d => d.count(NET_SIG_OWNER) == 2 && d.net.summary() == "Offline" })
 
         std.sys.Stdio.eprintln("E2E OK")
         0

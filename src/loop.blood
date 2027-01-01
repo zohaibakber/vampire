@@ -66,6 +66,7 @@ fn Loop.run(mut l: Loop) -> u8
             if !l.clients() { return 1 }
             l.replies()
             if std.mem.take(mut l.sockets.verdict) is .Some(verdict) && !l.judged(move verdict) { return 0 }
+            l.send_bus()
         }
         let now = Host.ticks()
         if l.services.turn(mut l.d, now) { l.d.redraw() }
@@ -278,43 +279,8 @@ priv fn Loop.touched(l: Loop, slot: i32) -> u64 {
     l.d.screens.find_index({ s => s.slot == slot }) ?? l.d.screens.find_index({ s => internal(s.name) }) ?? 0
 }
 
-priv fn Loop.replies(mut l: Loop) needs { Host, Bus, std.sys.Fs } {
-    let id = 0u32
-    let ok = false
-    let news = false
-    while Bus.next(mut id, mut ok) {
-        let text = Bus.text().to_str() ?? ""
-        match id {
-            CAN_SLEEP => {
-                l.d.sleep = if ok { parse_sleep(bus_string(text, 0) ?? "") } else { .Unknown }
-                l.d.redraw_focused()
-            },
-            POWERED => {
-                if !ok { l.d.notice = "The system refused that power action." }
-                l.d.redraw_focused()
-            },
-            _ => if l.services.event(mut l.d, id, ok, text) { news = true },
-        }
-    }
-    let devices = std.mem.take(mut l.sockets.device_news)
-    if devices != 0 && l.services.live && l.services.status.devices(devices, Host.ticks()) { news = true }
-    if news && l.services.sync(mut l.d) { l.d.redraw() }
-}
-
-// Whether the desktop goes on. The login screen is done once someone is let in.
-priv fn Loop.judged(mut l: Loop, move verdict: Verdict) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    let accepted = l.d.login.finish(move verdict)
-    if accepted && l.d.greeter {
-        l.d.login.remember()
-        return false
-    }
-    if accepted && l.d.overlay == .Locked { l.d.show(.None) }
-    l.d.redraw()
-    true
-}
-
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, Bus, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { Host, Outputs, Wayland, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if Outputs.changed() { l.plug() }
     let local = local_now()
@@ -662,11 +628,11 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         .Power { act } => {
             let shown = request(act, l.d.sleep)
             if shown is .Ask { .. } { l.d.confirm_after = Host.ticks() + SETTLE_MS }
-            if shown == .Asleep && l.d.standalone { power(l.d, .Sleep) } else { l.d.show(shown) }
+            if shown == .Asleep && l.d.standalone { power(mut l.d, .Sleep) } else { l.d.show(shown) }
         },
         .Confirm { act } => {
             if act == .Logout { return false }
-            if l.d.standalone { power(l.d, act) }
+            if l.d.standalone { power(mut l.d, act) }
             else { l.d.notice = "${act_label(act)} is simulated in this window. Nothing was sent to the system." }
         },
         .Run { slot } => {
@@ -735,13 +701,13 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
     true
 }
 
-priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { Bus, std.sys.Env } {
+priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { std.sys.Env } {
     if overlay == .Power { query_sleep(mut l.d) }
     l.d.show(overlay)
     l.services.opened(mut l.d)
 }
 
-priv fn Loop.lock(mut l: Loop) needs { Wayland, Bus } {
+priv fn Loop.lock(mut l: Loop) needs { Wayland } {
     if l.serve && Wayland.dragging() { l.cancel_drag() }
     l.touch.cancel(l.serve)
     l.pointer.release()

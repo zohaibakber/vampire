@@ -170,7 +170,6 @@ int vp_wait(int timeout, Event *out) {
     case SDL_EVENT_USER:
         switch (e.user.code) {
         case EVENT_NONE: woken = true; return 0;
-        case EVENT_REPLY: return 0;
         case EVENT_FLIP: return 0;
         case EVENT_SHOT_SAVED: shot_take(e.user.data1); break;
         case EVENT_APP_ICON: app_icon_ready(e.user.data1, e.user.data2); return EVENT_EXPOSED;

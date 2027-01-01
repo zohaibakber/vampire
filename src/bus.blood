@@ -11,26 +11,11 @@ fn bus_push(mut fields: std.bytes.Bytes, part: str) {
     fields.push_byte(0)
 }
 
+// What a part of the desktop wants sent. The loop hands it to the bus.
 enum BusOp {
-    Watch { id: u32, rule: std.ffi.CStr }
+    Watch { id: u32, rule: str }
     Call { id: u32, fields: std.bytes.Bytes }
     Answer { accept: bool, value: str }
-}
-
-fn bus_send(move op: BusOp) -> Option<u32> needs { Bus } {
-    match move op {
-        .Watch { id, rule } => { let _ = Bus.watch(id, rule) },
-        .Answer { accept, value } => {
-            provide { std.mem.Arena } { Bus.answer(accept, std.ffi.CStr.from_str(value) ?? c"") }
-            std.text.zeroize(mut value)
-        },
-        .Call { id, fields } => {
-            let sent = Bus.call(id, fields)
-            std.bytes.Bytes.zeroize(mut fields)
-            if !sent { return .Some(id) }
-        },
-    }
-    .None
 }
 
 @derive(Copy)

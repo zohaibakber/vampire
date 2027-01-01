@@ -1,0 +1,26 @@
+name: Probe
+on: {push: {branches: [vm-probe]}}
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    container: {image: 'archlinux:base-devel', options: --privileged}
+    timeout-minutes: 8
+    steps:
+      - run: |
+          pacman -Syu --needed --noconfirm qemu-system-x86 qemu-hw-display-virtio-vga qemu-hw-usb-host edk2-ovmf >/dev/null 2>&1
+          pacman -Q | grep -i 'qemu\|edk\|libpng\|slirp'
+          ls -l /dev/kvm /usr/share/edk2/x64/; lscpu | head -20; free -m
+          truncate -s 1G /tmp/a.raw
+          try() { echo "== $*"; timeout 8 qemu-system-x86_64 -nodefaults -display none -m 4G "$@"; echo "exit $?"; }
+          P="-drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd"
+          try -machine q35,accel=kvm -cpu max
+          try -machine q35,accel=kvm -cpu host
+          try -machine q35,accel=kvm -cpu host $P
+          try -machine q35,accel=tcg -cpu max $P
+          try -machine q35,accel=kvm:tcg -cpu host $P -device virtio-vga,xres=1440,yres=900
+          try -machine q35,accel=kvm:tcg -cpu host $P -nic user,model=virtio-net-pci
+          try -machine q35,accel=kvm:tcg -cpu host $P -device qemu-xhci -drive if=none,id=d,format=raw,file=/tmp/a.raw,snapshot=on -device usb-storage,removable=on,drive=d,bootindex=1
+          try -machine q35,accel=kvm:tcg -cpu host $P -device virtio-keyboard-pci -device virtio-tablet-pci
+          try -machine q35,accel=kvm:tcg -cpu host $P -daemonize -pidfile /tmp/p
+          true

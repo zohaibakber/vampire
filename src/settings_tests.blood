@@ -9,9 +9,9 @@ priv fn get_tbl(doc: toml.Value, name: str) -> toml.Value {
     }
 }
 
-test "set_value updates in place and keeps comments, spacing and unknown settings" {
+test "a settings edit updates in place and keeps comments, spacing and unknown settings" {
     let input = "# Top banner\n\n[theme]\nbackground = \"#110f15\"\nsurface = \"#18151f\"       # panels and login\naccent = \"#ff617b\" # main highlight\n\n[custom]\nkeep = [1, 2, 3] # user's own section\n"
-    let out = set_value(input, k("theme", "surface"), "\"#22202a\"")
+    let out = apply_changes(input, [.Set { at: k("theme", "surface"), value: "\"#22202a\"" }]).get()?
     let want = "# Top banner\n\n[theme]\nbackground = \"#110f15\"\nsurface = \"#22202a\"       # panels and login\naccent = \"#ff617b\" # main highlight\n\n[custom]\nkeep = [1, 2, 3] # user's own section\n"
     assert out == want
     let doc = toml.parse(out)?
@@ -20,41 +20,41 @@ test "set_value updates in place and keeps comments, spacing and unknown setting
     assert keep.len() == 3
 }
 
-test "set_value adds new key at end of section without splitting next section comment" {
+test "a settings edit adds new key at end of section without splitting next section comment" {
     let input = "[theme]\naccent = \"#ff617b\"\n\n# Layout settings\n[layout]\ngap = 5\n"
-    let out = set_value(input, k("theme", "font_size"), "16")
+    let out = apply_changes(input, [.Set { at: k("theme", "font_size"), value: "16" }]).get()?
     assert out == "[theme]\naccent = \"#ff617b\"\nfont_size = 16\n\n# Layout settings\n[layout]\ngap = 5\n"
 }
 
-test "set_value adds a new section to empty, normal, and no-trailing-newline files" {
-    assert set_value("", k("layout", "gap"), "10") == "[layout]\ngap = 10\n"
-    assert set_value("[theme]\naccent = \"#112233\"", k("layout", "gap"), "8")
+test "a settings edit adds a new section to empty, normal, and no-trailing-newline files" {
+    assert apply_changes("", [.Set { at: k("layout", "gap"), value: "10" }]).get()? == "[layout]\ngap = 10\n"
+    assert apply_changes("[theme]\naccent = \"#112233\"", [.Set { at: k("layout", "gap"), value: "8" }]).get()?
         == "[theme]\naccent = \"#112233\"\n\n[layout]\ngap = 8\n"
-    assert set_value("[layout]\ngap = 5", k("layout", "workspaces"), "6")
+    assert apply_changes("[layout]\ngap = 5", [.Set { at: k("layout", "workspaces"), value: "6" }]).get()?
         == "[layout]\ngap = 5\nworkspaces = 6\n"
 }
 
-test "set_value and remove_value handle CRLF files" {
+test "settings edits handle CRLF files" {
     let input = "# Windows-style file\r\n[theme]\r\naccent = \"#ff617b\" # keep\r\n[layout]\r\ngap = 5\r\n"
-    let step1 = set_value(input, k("theme", "accent"), "\"#00ff00\"")
+    let step1 = apply_changes(input, [.Set { at: k("theme", "accent"), value: "\"#00ff00\"" }]).get()?
     assert step1 == "# Windows-style file\r\n[theme]\r\naccent = \"#00ff00\" # keep\r\n[layout]\r\ngap = 5\r\n"
-    let step2 = set_value(step1, k("theme", "font_size"), "18")
+    let step2 = apply_changes(step1, [.Set { at: k("theme", "font_size"), value: "18" }]).get()?
     assert step2 == "# Windows-style file\r\n[theme]\r\naccent = \"#00ff00\" # keep\r\nfont_size = 18\r\n[layout]\r\ngap = 5\r\n"
-    let step3 = set_value(step2, k("lock", "after_minutes"), "10")
+    let step3 = apply_changes(step2, [.Set { at: k("lock", "after_minutes"), value: "10" }]).get()?
     assert step3.ends_with("\r\n\r\n[lock]\r\nafter_minutes = 10\r\n")
-    let step4 = remove_value(step3, k("theme", "font_size"))
+    let step4 = apply_changes(step3, [.Remove { at: k("theme", "font_size") }]).get()?
     assert step4 == "# Windows-style file\r\n[theme]\r\naccent = \"#00ff00\" # keep\r\n[layout]\r\ngap = 5\r\n\r\n[lock]\r\nafter_minutes = 10\r\n"
 }
 
-test "set_value and remove_value handle quoted keys and unicode keys" {
+test "settings edits handle quoted keys and unicode keys" {
     let input = "[keys]\n\"Mod+Return\" = \"terminal\" # launch shell\n'Mod+Space' = \"apps\"\n\"Mod+ö\" = \"close\"\n"
-    let u1 = set_value(input, k("keys", "Mod+Return"), "\"run foot\"")
+    let u1 = apply_changes(input, [.Set { at: k("keys", "Mod+Return"), value: "\"run foot\"" }]).get()?
     assert u1.contains("\"Mod+Return\" = \"run foot\" # launch shell")
-    let u2 = set_value(u1, k("keys", "Mod+Space"), "\"none\"")
+    let u2 = apply_changes(u1, [.Set { at: k("keys", "Mod+Space"), value: "\"none\"" }]).get()?
     assert u2.contains("'Mod+Space' = \"none\"")
-    let u3 = set_value(u2, k("keys", "Mod+W"), "\"run firefox\"")
+    let u3 = apply_changes(u2, [.Set { at: k("keys", "Mod+W"), value: "\"run firefox\"" }]).get()?
     assert u3.contains("\"Mod+W\" = \"run firefox\"")
-    let u4 = remove_value(u3, k("keys", "Mod+ö"))
+    let u4 = apply_changes(u3, [.Remove { at: k("keys", "Mod+ö") }]).get()?
     assert !u4.contains("Mod+ö")
     let doc = toml.parse(u4)?
     let keys = get_tbl(doc, "keys")
@@ -64,13 +64,13 @@ test "set_value and remove_value handle quoted keys and unicode keys" {
     assert keys.get("Mod+ö") is .None
 }
 
-test "set_value and remove_value handle multi-line arrays and multi-line strings" {
+test "settings edits handle multi-line arrays and multi-line strings" {
     let input = "# Start\n[session]\nautostart = [\n    \"waybar\", # top bar\n    \"mako\",\n] # end array\n\n[theme]\nwallpaper = \"\"\"\n/home/user/pic.png\"\"\" # multi\nfont = '''DejaVu Sans'''\n"
-    let u1 = set_value(input, k("session", "autostart"), "[\"waybar\", \"swaync\"]")
+    let u1 = apply_changes(input, [.Set { at: k("session", "autostart"), value: "[\"waybar\", \"swaync\"]" }]).get()?
     assert u1.contains("autostart = [\"waybar\", \"swaync\"] # end array") && !u1.contains("mako")
-    let u2 = set_value(u1, k("theme", "wallpaper"), "\"night\"")
+    let u2 = apply_changes(u1, [.Set { at: k("theme", "wallpaper"), value: "\"night\"" }]).get()?
     assert u2.contains("wallpaper = \"night\" # multi") && u2.contains("font = '''DejaVu Sans'''")
-    let u3 = remove_value(u2, k("theme", "font"))
+    let u3 = apply_changes(u2, [.Remove { at: k("theme", "font") }]).get()?
     assert !u3.contains("DejaVu")
     let doc = toml.parse(u3)?
     let .Some(auto) = get_tbl(doc, "session").get_array("autostart") else { assert false; return }
@@ -82,6 +82,53 @@ test "set_value and remove_value handle multi-line arrays and multi-line strings
 test "apply_changes refuses broken input or unverifiable values" {
     assert apply_changes("[theme]\naccent = ", [.Set { at: k("layout", "gap"), value: "8" }]) is .None
     assert apply_changes("[theme]\naccent = \"#112233\"\n", [.Set { at: k("layout", "gap"), value: "not valid [" }]) is .None
+}
+
+test "settings edit dotted and inline entries and keep connector names literal" {
+    let text = "theme = { accent = 'red', other = 3 } # keep\nlayout.gap = 7\n"
+    let connector = k(display_section("DP.1 # \"left\""), "order")
+    let out = apply_changes(text, [
+        .Set { at: k("theme", "accent"), value: "'blue'" },
+        .Set { at: k("layout", "gap"), value: "9" },
+        .Set { at: connector.clone(), value: "1" },
+        .Set { at: connector.clone(), value: "2" },
+        .Remove { at: k("missing", "key") },
+    ]).get()?
+    assert out.starts_with("theme = { accent = 'blue', other = 3 } # keep\nlayout.gap = 9\n")
+    let doc = toml.parse(out)?
+    assert doc_get(doc, connector) is .Some(.Int { v: 2 })
+    assert apply_changes(out, [.Set { at: k("layout", "gap"), value: "5\nother = 1" }]) is .None
+}
+
+test "text settings keep quotes and newlines inside a single value" {
+    let at = k("theme", "wallpaper")
+    let value = "a\\b\"\nother = true"
+    let out = apply_changes("", [.SetText { at: at.clone(), value: value.clone() }]).get()?
+    let doc = toml.parse(out)?
+    let .Some(.Str { v }) = doc_get(doc, at) else { assert false; return }
+    assert v == value
+    assert doc_get(doc, k("theme", "other")) is .None
+}
+
+test "saving preserves nested settings and comments inside arrays" {
+    provide { std.sys.MemFs } {
+        let path = "/vampire.toml"
+        let edits: Vec<TomlChange> = [.Set { at: k("session", "autostart"), value: "[]" }]
+        for text in [
+            "session.autostart = [\n# note\n'one']\n",
+            "session = { autostart = ['one', # note\n] }\n",
+            "[session.autostart]\ncustom = true\n",
+            "[[session.autostart]]\ncustom = true\n",
+        ] {
+            std.sys.write_text(path, text)?
+            assert save_changes(path, text, file_stamp_of(path), edits) is .Refused { .. }
+            assert std.sys.Fs.read_text(path)? == text
+        }
+        let text = "session = { autostart = ['echo #'] } # keep\n"
+        std.sys.write_text(path, text)?
+        assert save_changes(path, text, file_stamp_of(path), edits) is .Saved { .. }
+        assert std.sys.Fs.read_text(path)? == "session = { autostart = [] } # keep\n"
+    }
 }
 
 test "random edits on a messy file never corrupt comments, unknown settings or TOML validity" (seed: u64, mut t: std.Tape) {
@@ -102,7 +149,7 @@ test "random edits on a messy file never corrupt comments, unknown settings or T
                 let tk = theme_keys[t.pick(4)].clone()
                 let v = if tk == "font_size" { "${8 + t.pick(24)}" }
                     else if tk == "wallpaper" { wall_vals[t.pick(3)].clone() }
-                    else { format_toml_str("#${std.text.fmt_hex_u64(t.pick(0x1000000), 6)}") }
+                    else { toml.format_toml_string("#${std.text.fmt_hex_u64(t.pick(0x1000000), 6)}") }
                 (tk, v)
             },
             "layout" => {

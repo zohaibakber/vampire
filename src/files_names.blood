@@ -5,22 +5,18 @@ shareable extern service Posix {
     fn symlinkat(@ptr target: [u8], dir: i32, @ptr name: [u8]) -> i32 fails { std.os.Errno } = "symlinkat"
     fn renameat2(from: i32, @ptr name: [u8], to: i32, @ptr as_name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "renameat2"
     fn utimensat(dir: i32, @ptr name: [u8], times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat"
-    fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod"
     fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync"
     fn syncfs(fd: i32) -> i32 fails { std.os.Errno } = "syncfs"
     fn dup(fd: i32) -> i32 fails { std.os.Errno } = "dup"
-    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
     fn getuid() -> u32 = "getuid"
-    fn localtime(mut time: i64, @ptr mut out: [i32]) -> u64 = "localtime_r"
-    fn time(mut out: i64) -> i64 = "time"
-    fn getpid() -> i32 = "getpid"
     fn statvfs(@ptr path: [u8], @ptr mut out: [u64]) -> i32 = "statvfs"
 }
 
-const NOFOLLOW_AT: i32 = 0x100
 const NO_AUTOMOUNT: i32 = 0x800
-priv const WANT: u32 = 0x17ff
-priv const HAS_MOUNT: u32 = 0x1000
+priv const STATX_UID: u32 = 0x8
+priv const STATX_MNT_ID: u32 = 0x1000
+priv const WANT: u32 = std.os.STATX_TYPE | std.os.STATX_MODE | STATX_UID | std.os.STATX_INO
+    | std.os.STATX_SIZE | std.os.STATX_MTIME | std.os.STATX_CTIME | STATX_MNT_ID
 priv const TYPE: u32 = 0o170000
 priv const DIR: u32 = 0o040000
 const REGULAR: u32 = 0o100000
@@ -71,16 +67,35 @@ fn typed_path(text: [u8], from: [u8], home: [u8]) -> Vec<u8> {
         else if text.len() > 1 && text[0] == '~' && text[1] == '/' { join_path(home, text[2..text.len()]) }
         else if !text.is_empty() && text[0] == '/' { text.to_vec() }
         else { join_path(from, text) }
-    let out = bytes_of("/")
-    for part in parts_of(whole) {
-        if part.len() == 1 && part[0] == '.' { continue }
-        if part.len() == 2 && part[0] == '.' && part[1] == '.' {
-            out = parent_path(out)
-        } else {
-            out = join_path(out, part)
+    let path = std.path.OsPath.from_owned_bytes(std.bytes.Bytes.from_vec(move whole))
+    path.normalize().into_bytes().into_vec()
+}
+
+// Drag-and-drop and Trash encode the separators literally, even for non-UTF-8 names.
+fn encoded_path(path: [u8]) -> str {
+    std.enc.percent_encode(path, .Component).replace("%2F", "/")
+}
+
+// Some file managers leave stray percent signs in a path. Keep each one
+// literally and let Blood decode the valid spans on either side.
+fn decoded_path(text: [u8]) -> Vec<u8> {
+    let start = 0u64
+    let out: Vec<u8> = []
+    loop {
+        match try std.enc.percent_decode_bytes(text[start..]) {
+            .Ok(bytes) => {
+                if start == 0 { return bytes }
+                out.push_bytes(bytes)
+                return out
+            },
+            .Err(err) => {
+                let at = start + err.at
+                out.push_bytes(std.enc.percent_decode_bytes(text[start..at]) ?? return [])
+                out.push('%')
+                start = at + 1
+            },
         }
     }
-    out
 }
 
 fn parts_of(path: [u8]) -> Vec<Vec<u8>> {
@@ -121,14 +136,13 @@ fn readable(name: [u8]) -> str {
 fn pasteable(path: [u8]) -> str {
     if plain_name(path) { return std.text.from_utf8_lossy(path) }
     let out = "$'"
-    let digits = "0123456789abcdef"
     for b in path {
         if b >= 32 && b < 127 && b != '\'' && b != '\\' {
             out.push_byte(b & 127)
         } else {
             out.push("\\x")
-            out.push_byte(digits.byte((b >> 4).to_u64()) & 127)
-            out.push_byte(digits.byte((b & 15).to_u64()) & 127)
+            out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()) & 127)
+            out.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()) & 127)
         }
     }
     out.push("'")
@@ -159,8 +173,7 @@ fn marked_name(name: [u8], extra: [u8], folder: bool, room: u64) -> Vec<u8> {
     let stem = stem_len(name, folder)
     let tail = name.len() - stem
     let most = room - std.num.min(room, extra.len() + tail)
-    let cut = std.num.min(stem, most)
-    while cut > 0 && cut < stem && name[cut] & 0xC0 == 0x80 { cut -= 1 }
+    let cut = if stem <= most { stem } else { std.bytes.utf8_safe_prefix_len(name, most) }
     let out = name[0..cut].to_vec()
     out.push_bytes(extra)
     out.push_bytes(name[stem..name.len()])
@@ -209,7 +222,7 @@ priv fn meta_of(x: std.os.StatxBuf) -> Meta {
     Meta {
         kind: mode & TYPE, mode: mode & 0o7777, size: x.size, sec: x.mtime_sec, nsec: x.mtime_nsec,
         changed: x.ctime_sec.wrapping_mul(1000000000).wrapping_add(x.ctime_nsec.to_i64()), dev: x.dev(), ino: x.ino,
-        mnt: if x.mask & HAS_MOUNT != 0 { x.spare[0] } else { 0 }, uid: x.uid
+        mnt: if x.mask & STATX_MNT_ID != 0 { x.spare[0] } else { 0 }, uid: x.uid
     }
 }
 
@@ -225,7 +238,7 @@ fn stat_at(dir: std.os.DirFd, name: [u8], flags: i32) -> Meta needs { std.os.Lib
 }
 
 fn look(dir: std.os.DirFd, name: [u8]) -> Meta needs { std.os.Libc } fails { std.os.Errno } {
-    stat_at(dir, name, NOFOLLOW_AT | NO_AUTOMOUNT)?
+    stat_at(dir, name, std.os.AT_SYMLINK_NOFOLLOW | NO_AUTOMOUNT)?
 }
 
 fn held(dir: std.os.DirFd) -> Meta needs { std.os.Libc } {
@@ -249,12 +262,12 @@ fn look_path(path: [u8]) -> Option<Meta> needs { std.os.Libc } {
 
 fn raw(dir: std.os.DirFd) -> i32 { dir.borrow_dir().raw_fd() }
 
-fn real_path(dir: std.os.DirFd) -> Vec<u8> needs { Posix } {
+fn real_path(dir: std.os.DirFd) -> Vec<u8> needs { std.os.Libc } {
     let path = Vec.filled<u8>(4096, 0u8)
     let room = path.len()
-    let .Ok(n) = try Posix.readlinkat(raw(dir), bytes_of("/proc/self/fd/${raw(dir)}\0"), mut path, room) else { return [] }
-    if n.to_u64() >= room { return [] }
-    path.view_of()[0..n.to_u64()].to_vec()
+    let .Ok(n) = try dir.borrow_dir().readlinkat("/proc/self/fd/${raw(dir)}", mut path) else { return [] }
+    if n >= room { return [] }
+    path.view_of()[0..n].to_vec()
 }
 
 fn each_name(dir: std.os.DirFd, see: |[u8]| -> bool) needs { std.os.FdAtSys } fails { std.os.Errno } {
@@ -264,7 +277,7 @@ fn each_name(dir: std.os.DirFd, see: |[u8]| -> bool) needs { std.os.FdAtSys } fa
         if got <= 0 { break }
         let at = 0u64
         while at < got.to_u64() {
-            let length = buf[at + 16].to_u64() + buf[at + 17].to_u64() * 256
+            let length = std.bytes.load_u16_le(buf, at + 16).to_u64()
             let end = at + 19
             while buf[end] != 0 { end += 1 }
             let name = buf.view_of()[at + 19..end]
@@ -297,20 +310,22 @@ fn walk(dir: std.os.DirFd, name: [u8], depth: u64, see: |Meta, u64| -> bool) nee
     for child in all { walk(inside, child, depth + 1, see) }
 }
 
+priv const EDQUOT: i32 = 122
+
 fn reason(e: std.os.Errno) -> str {
     match e.code {
-        1 | 13 => "you do not have permission",
-        2 => "it is no longer there",
-        5 => "the drive reported a read or write error",
-        16 => "it is in use",
-        17 => "something with that name is already there",
-        18 => "it is on another drive",
-        27 => "it is too large for this drive",
-        28 | 122 => "the drive is full",
-        30 => "the drive is read-only",
-        36 => "the name is too long",
-        39 => "the folder is not empty",
-        40 => "it is a link, not a folder",
+        n if n == std.os.EPERM || n == std.os.EACCES => "you do not have permission",
+        n if n == std.os.ENOENT => "it is no longer there",
+        n if n == std.os.EIO => "the drive reported a read or write error",
+        n if n == std.os.EBUSY => "it is in use",
+        n if n == std.os.EEXIST => "something with that name is already there",
+        n if n == std.os.EXDEV => "it is on another drive",
+        n if n == std.os.EFBIG => "it is too large for this drive",
+        n if n == std.os.ENOSPC || n == EDQUOT => "the drive is full",
+        n if n == std.os.EROFS => "the drive is read-only",
+        n if n == std.os.ENAMETOOLONG => "the name is too long",
+        n if n == std.os.ENOTEMPTY => "the folder is not empty",
+        n if n == std.os.ELOOP => "it is a link, not a folder",
         _ => e.message(),
     }
 }
@@ -444,23 +459,10 @@ fn size_text(n: u64) -> str {
     "$whole.${n % scale / (scale / 10)} ${units[u]}"
 }
 
-fn local_time(seconds: i64) -> [i32; 6] needs { Posix } {
-    let tm = Vec.filled<i32>(16, 0i32)
-    let time = seconds
-    let _ = Posix.localtime(mut time, mut tm)
-    [tm[5] + 1900, tm[4] + 1, tm[3], tm[2], tm[1], tm[0]]
-}
-
-fn two(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
-
-fn date_text(t: [i32; 6]) -> str { "${t[0]}-${two(t[1])}-${two(t[2])} ${two(t[3])}:${two(t[4])}" }
-
-priv const MONTHS_SHORT: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-// A date as it is said, with the time of day.
-fn when_text(t: [i32; 6]) -> str {
-    let month = MONTHS_SHORT[std.num.clamp(t[1] - 1, 0, 11).to_u64()]
-    "${t[2]} $month ${t[0]}, ${two(t[3])}:${two(t[4])}"
+fn modified_text(seconds: i64, with_time: bool = true) -> str needs { std.sys.Clock } {
+    let ns = seconds.checked_mul(1_000_000_000) ?? return "—"
+    let date = std.time.local(std.time.Timestamp { ns }) ?? return "—"
+    std.time.format_civil(date, if with_time { "%e %b %Y, %H:%M" } else { "%e %b %Y" }).trim()
 }
 
 fn ending(name: [u8]) -> str {
@@ -567,7 +569,7 @@ priv fn read_text(path: [u8], most: u64) -> Vec<u8> needs { std.os.Libc, std.os.
     let .Ok(dir) = try std.os.DirFd.open_dir_bytes(parent_path(path)) else { return out }
     defer std.os.DirFd.close_quiet(move dir)
     let .Ok(fd) = try dir.open_at_bytes(leaf_name(path), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC, 0u32) else { return out }
-    defer shut(move fd)
+    defer std.os.close_quiet(move fd)
     let buf = Vec.filled<u8>(4096, 0u8)
     while out.len() < most {
         let got = match try fd.pread(mut buf, out.len()) {

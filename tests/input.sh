@@ -47,7 +47,8 @@ has() { grep -Eqx -- "$2" "$tmp/$1.log" 2>/dev/null; }
 focused() { [[ $(grep '^kbd ' "$tmp/$1.log" | tail -n 1) == 'kbd enter' ]]; }
 only_focused() { focused "$1" && ! focused "$2"; }
 
-Xvfb -displayfd 3 -screen 0 1040x660x24 -nolisten tcp 3>"$tmp/display" 2>"$tmp/xvfb.log" &
+# Leave room for SDL to center the window after resizing it.
+Xvfb -displayfd 3 -screen 0 1280x1024x24 -nolisten tcp 3>"$tmp/display" 2>"$tmp/xvfb.log" &
 pids+=("$!")
 await 'Xvfb' test -s "$tmp/display"
 export DISPLAY=:$(<"$tmp/display")

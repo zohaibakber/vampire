@@ -73,8 +73,7 @@ struct Desktop {
     monitor: Monitor = Monitor {}
     notice: str = ""
     hints: str = ""
-    minutes: i32 = 0
-    today: i32 = 0
+    clock_face: ClockFace = ClockFace {}
     cfg: Config = Config {}
     rows: Vec<Row> = []
     prompt: Option<Prompt> = .None
@@ -125,6 +124,7 @@ fn Desktop.configure(mut d: Desktop, move cfg: Config) {
     }
     d.calc.size = cfg.font_size
     d.cfg = cfg
+    if d.clock_face.shown is .Some(now) { let _ = d.clock_face.update(now, d.cfg.clock_24h) }
     d.hints = d.hint()
 }
 

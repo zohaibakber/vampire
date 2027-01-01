@@ -186,16 +186,16 @@ def main():
     print("PASS: capabilities and server info")
 
     POP = (680, 52, 352, 120)
-    BELL = (866, 4, 30, 30)
+    # The date, time and available devices move the bell along the status bar.
+    STATUS = (600, 13, 400, 2)
     ACCENT = bytes((0xFF, 0x94, 0x4C))
 
     def unread_dot():
-        data = region(*BELL)
+        data = region(*STATUS)
         return any(data[i:i + 3] == ACCENT for i in range(0, len(data), 3))
 
     pump(0.25)
     base_pop = region(*POP)
-    base_bell = region(*BELL)
     assert not unread_dot(), "unread dot before any notification"
 
     if subprocess.run(["which", "notify-send"], capture_output=True).returncode == 0:
@@ -223,7 +223,7 @@ def main():
     pump(0.15)
     key("Escape")
     pump(0.15)
-    wait_for(lambda: region(*BELL) == base_bell, "bell unread cleared after opening panel")
+    wait_for(lambda: not unread_dot(), "bell unread cleared after opening panel")
     ctl("notifications")
     pump(0.1)
     key("Down")

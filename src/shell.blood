@@ -159,14 +159,6 @@ fn Desktop.footing(d: Desktop) -> i32 { d.px(FOOTER + 8) }
 // Rows of the choice that are not drawn in the list: the quick panel's sliders.
 fn Desktop.above(d: Desktop) -> u64 { if d.face() == .Quick { d.dials().len() } else { 0 } }
 
-fn Desktop.shown_rows(d: Desktop) -> u64 {
-    match d.face() {
-        .Apps => d.hits.len(),
-        .Power => d.acts().len(),
-        _ => d.rows.len(),
-    }
-}
-
 fn Desktop.visible_rows(d: Desktop, p: Rect) -> u64 {
     if d.face() == .Quick && d.rows.is_empty() { return 0 }
     let room = std.num.max(0, p.h - d.header() - d.footing())
@@ -490,7 +482,7 @@ priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } 
     }
     c.fill(0, 0, w, h, t.background)
     c.backdrop(w, h)
-    let time = time_text(d.minutes, d.cfg.clock_24h)
+    let time = d.clock_face.time
     let clock = Canvas { font: c.big ?? c.font, ..c }
     let tight = c.px(7) / 2
     let wide = clock.figures_width(time, tight)
@@ -500,9 +492,9 @@ priv fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } 
     let box_y = if h >= c.px(560) { h * 62 / 100 } else { h - c.px(150) }
     if wide <= w - c.px(40) && middle + c.px(120) < box_y {
         clock.figures((w - wide) / 2, middle - Host.tall(clock.font) / 2, t.title(), time, tight)
-        c.search().words_mid(Rect { x: 0, y: middle + c.px(78), w, h: c.px(28) }, blend(t.muted, t.text, 110), long_date(d.today))
+        c.search().words_mid(Rect { x: 0, y: middle + c.px(78), w, h: c.px(28) }, blend(t.muted, t.text, 110), d.clock_face.long_date)
     } else {
-        c.title().words_mid(Rect { x: 0, y: c.px(16), w, h: c.px(28) }, t.title(), "$time   ${long_date(d.today)}")
+        c.title().words_mid(Rect { x: 0, y: c.px(16), w, h: c.px(28) }, t.title(), "$time   ${d.clock_face.long_date}")
     }
     let foot = Rect { x: 0, y: h - c.px(46), w, h: c.px(32) }
     c.icon(Rect { x: c.px(17), w: c.px(18), ..foot }, 17, t.icon(), .Mark)

@@ -1,0 +1,33 @@
+namespace vampire
+
+test "the clock refreshes on a date or format change even at the same minute" {
+    provide { std.sys.Clock.Test } {
+        let face = ClockFace {}
+        assert face.update(local_now(), false)
+        assert face.time == "12:00 AM" && face.short_date == "Thu 1 Jan"
+        std.sys.Clock.TestControl.advance(std.time.seconds(59))
+        assert !face.update(local_now(), false)
+        assert face.update(local_now(), true) && face.time == "00:00"
+        std.sys.Clock.TestControl.advance(std.time.seconds(86400))
+        assert face.update(local_now(), true) && face.long_date == "Friday 2 January"
+        std.sys.Clock.TestControl.advance(std.time.seconds(12 * 3600 + 60))
+        assert face.update(local_now(), false) && face.time == "12:01 PM"
+    }
+}
+
+test "file dates have a short and a full form and tolerate extreme timestamps" {
+    provide { std.sys.Clock.Fixed } {
+        assert modified_text(0, false) == "1 Jan 1970"
+        assert modified_text(-1) == "31 Dec 1969, 23:59"
+        assert modified_text(std.i64.MAX) == "—"
+    }
+}
+
+test "screenshots taken in the same second get distinct local names" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.SystemEnv } {
+        let path = shot_path("/pictures")
+        assert path == "/pictures/Screenshot 1970-01-01 00-00-00.png"
+        std.sys.write_text(path, "")?
+        assert shot_path("/pictures") == "/pictures/Screenshot 1970-01-01 00-00-00 2.png"
+    }
+}

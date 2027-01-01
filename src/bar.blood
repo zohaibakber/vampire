@@ -44,12 +44,12 @@ fn Desktop.measure_bar(mut d: Desktop, c: Canvas, at: u64) needs { Host } {
         d.bar.size = c.size
     }
     let pack = changed || d.bar.desks != d.desks.len()
-    let labels = [time_text(d.minutes, d.cfg.clock_24h), day_text(d.today), d.gauges.battery.clone()]
+    let labels: [view str; 3] = [d.clock_face.time, d.clock_face.short_date, d.gauges.battery]
     for i in 0..labels.len {
         if changed || d.bar.labels[i] != labels[i] {
             pack = true
             d.bar.widths[i] = c.firm().width(labels[i])
-            d.bar.labels[i] = labels[i].clone()
+            d.bar.labels[i] = labels[i].to_owned()
         }
     }
     if pack {
@@ -202,34 +202,4 @@ fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } 
         words.words(Rect { x: b.x + c.px(30), w: b.w - c.px(38), ..b }, t.text, screen.owner.name)
         if here && d.overlay == .None && d.hover == action { c.icon(close, 13, if action == .Close { t.text } else { t.muted }, .Close) }
     }
-}
-
-fn inset_x(r: Rect, by: i32) -> Rect { Rect { x: r.x + by, w: r.w - 2 * by, ..r } }
-
-fn time_text(minutes: i32, full_day: bool) -> str {
-    let hour = minutes / 60
-    let minute = minutes % 60
-    let m = if minute < 10 { "0$minute" } else { "$minute" }
-    if !full_day { return "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$m ${if hour < 12 { "AM" } else { "PM" }}" }
-    if hour < 10 { "0$hour:$m" } else { "$hour:$m" }
-}
-
-priv const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-
-// Host.today packs the day of the week, the month and the day of the month.
-priv fn day_parts(today: i32) -> (str, str, i32) {
-    let day = DAYS[std.num.clamp(today / 10000, 0, 6).to_u64()]
-    let month = MONTHS[std.num.clamp(today / 100 % 100, 0, 11).to_u64()]
-    (day.clone(), month.clone(), today % 100)
-}
-
-fn day_text(today: i32) -> str {
-    let (day, month, n) = day_parts(today)
-    "${day[0..3]} $n ${month[0..3]}"
-}
-
-fn long_date(today: i32) -> str {
-    let (day, month, n) = day_parts(today)
-    "$day $n $month"
 }

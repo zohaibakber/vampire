@@ -342,7 +342,7 @@ fn Files.open_preview(mut f: Files, u: Ui) needs { std.sys.Stdio } {
     f.note("ask preview")
 }
 
-fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { Host, Posix, std.sys.Stdio } {
+fn Files.preview_dialog(mut f: Files, mut u: Ui, escape: bool) -> bool needs { Host, std.sys.Clock, std.sys.Stdio } {
     let over = Rect { x: 0, y: 0, w: u.w, h: u.h }
     let panel = inset(over, 14)
     let away = (u.pressed || u.menu_pressed) && !panel.contains(u.x, u.y)

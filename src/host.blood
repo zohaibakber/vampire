@@ -5,7 +5,6 @@ namespace vampire
 @repr(transparent) @derive(Copy) struct Font { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Engine { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct EventLoop { priv raw: u64 }
-@repr(transparent) @derive(Copy) struct Text { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Surface { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Texture { priv raw: u64 }
 @repr(C) @derive(Copy) struct BoxF { x: f32, y: f32, w: f32, h: f32 }
@@ -82,8 +81,6 @@ extern service Host {
     fn standalone() -> bool = "vp_standalone"
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
-    fn minutes() -> i32 = "vp_minutes"
-    fn today() -> i32 = "vp_today"
     fn ticks() -> u64 = "SDL_GetTicks"
     fn launch(cmd: [u8]) -> bool = "vp_launch"
     fn failed() -> bool = "vp_child_failed"
@@ -160,7 +157,6 @@ fn Canvas.width(c: Canvas, s: [u8]) -> i32 needs { Host } {
     if s.is_empty() || !Host.measure(c.font, s, 0, mut used, mut fit) { 0 } else { used }
 }
 
-fn Canvas.label_right(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { c.label(x - c.width(s), y, rgb, s) }
 
 fn Canvas.label_mid(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { c.label(x - c.width(s) / 2, y, rgb, s) }
 

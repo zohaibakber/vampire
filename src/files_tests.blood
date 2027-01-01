@@ -21,11 +21,11 @@ fn files_folder(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     dir.mkdir_at_bytes(leaf_name(path), 0o755u32)?
 }
 
-fn files_mode(path: [u8], mode: u32) needs { Posix, std.os.Libc } fails { std.os.Errno } {
+fn files_mode(path: [u8], mode: u32) needs { std.os.Libc } fails { std.os.Errno } {
     let dir = std.os.DirFd.open_dir_bytes(parent_path(path))?
     defer std.os.DirFd.close_quiet(move dir)
     let fd = dir.open_at_bytes(leaf_name(path), std.os.O_RDONLY | std.os.o_nofollow(), 0u32)?
-    let set = try Posix.fchmod(fd.borrow().raw_fd(), mode)
+    let set = try std.os.fchmod(fd.borrow().raw_fd(), mode)
     std.os.close(move fd)?
     assert set.is_ok()
 }
@@ -58,7 +58,7 @@ fn files_under(path: [u8]) -> u64 needs { std.os.Libc, std.os.FdAtSys } {
     read.1.len()
 }
 
-fn files_job(move work: Work, answers: Vec<Answer>) -> Vec<str> needs { Posix, std.os.Libc, std.os.FdAtSys } {
+fn files_job(move work: Work, answers: Vec<Answer>) -> Vec<str> needs { std.sys.Clock, Posix, std.os.Libc, std.os.FdAtSys } {
     let wire = Wire.new()
     for a in answers { let _ = wire.answers.try_send(a) }
     std.sync.Channel.close(wire.answers)
@@ -159,8 +159,8 @@ test "typed paths" {
 
 test "trash records survive odd bytes and are not trusted to leave their drive" {
     let path: Vec<u8> = ['/', 'h', '/', 'a', ' ', 0xFF, '\n', '%', '#']
-    assert same_bytes(percent_decode(bytes_of(percent_encode(path))), path)
-    assert percent_encode(bytes_of("/a b")) == "/a%20b"
+    assert same_bytes(decoded_path(encoded_path(path)), path)
+    assert encoded_path("/a b") == "/a%20b"
     let (origin, when) = parse_info(info_text(path, "2026-01-02T03:04:05"), [])
     assert same_bytes(origin, path)
     assert when == "2026-01-02T03:04:05"
@@ -188,7 +188,7 @@ test "mounts and the file clipboard" {
 }
 
 test "a copy keeps links, odd names, mode and time, and leaves no part files" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["from", "from/tree", "from/tree/sub", "to", "outside"] { files_folder(files_at(root, d))? }
@@ -225,7 +225,7 @@ test "a copy keeps links, odd names, mode and time, and leaves no part files" {
 }
 
 test "a folder is never put inside itself, even through a link" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["a", "a/b"] { files_folder(files_at(root, d))? }
@@ -244,7 +244,7 @@ test "a folder is never put inside itself, even through a link" {
 }
 
 test "conflicts: replace, keep both, skip and stop" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["from", "to"] { files_folder(files_at(root, d))? }
@@ -274,7 +274,7 @@ test "conflicts: replace, keep both, skip and stop" {
 }
 
 test "merging all folders does not replace the files in them unasked" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["from", "from/d", "to", "to/d"] { files_folder(files_at(root, d))? }
@@ -294,7 +294,7 @@ test "merging all folders does not replace the files in them unasked" {
 }
 
 test "a file never replaces a folder, nor a folder a file" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["from", "from/a", "to", "to/b", "outside", "from/c"] { files_folder(files_at(root, d))? }
@@ -316,7 +316,7 @@ test "a file never replaces a folder, nor a folder a file" {
 }
 
 test "copying or moving something onto itself loses nothing" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         files_put(files_at(root, "a.txt"), "a")?
@@ -337,7 +337,7 @@ test "copying or moving something onto itself loses nothing" {
 }
 
 test "deleting a link to a folder leaves the folder alone" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["keep", "gone"] { files_folder(files_at(root, d))? }
@@ -352,7 +352,7 @@ test "deleting a link to a folder leaves the folder alone" {
 }
 
 test "trash records each item, keeps names apart and restores them" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["work", "work/deep", "data"] { files_folder(files_at(root, d))? }
@@ -367,7 +367,7 @@ test "trash records each item, keeps names apart and restores them" {
         assert files_text(files_at(root, "data/Trash/files/a b.2.txt")) == "second"
         let record = files_text(files_at(root, "data/Trash/info/a b.txt.trashinfo"))
         assert record.starts_with("[Trash Info]\nPath=/")
-        assert record.contains("/work/deep/a%20b.txt\nDeletionDate=2")
+        assert record.ends_with("/work/deep/a%20b.txt\nDeletionDate=1970-01-01T00:00:00\n")
         let held = trash_contents(trash_bins(data, []))
         assert held.len() == 2
         assert same_bytes(held[0].origin, note) && same_bytes(held[1].origin, note)
@@ -385,7 +385,7 @@ test "trash records each item, keeps names apart and restores them" {
 }
 
 test "emptying deletes only what is in the trash" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["keep", "data", "folder"] { files_folder(files_at(root, d))? }
@@ -402,7 +402,7 @@ test "emptying deletes only what is in the trash" {
 }
 
 test "a destination that refuses writing is reported and the source stays" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["from", "locked"] { files_folder(files_at(root, d))? }
@@ -421,7 +421,7 @@ test "a destination that refuses writing is reported and the source stays" {
 }
 
 test "a cancelled job changes nothing" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["from", "to"] { files_folder(files_at(root, d))? }
@@ -438,7 +438,7 @@ test "a cancelled job changes nothing" {
 }
 
 test "what is about to be removed or given a name must still be what was seen" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         let here = std.os.DirFd.open_dir_bytes(root)?
@@ -465,7 +465,7 @@ test "what is about to be removed or given a name must still be what was seen" {
 }
 
 test "what changed after the question was asked is left alone" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["work", "other", "data"] { files_folder(files_at(root, d))? }
@@ -499,7 +499,7 @@ test "a copy of someone else's program does not run as us" {
 }
 
 test "replacing all never replaces what the same move just brought" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         for d in ["one", "two", "to"] { files_folder(files_at(root, d))? }
@@ -517,7 +517,7 @@ test "replacing all never replaces what the same move just brought" {
 }
 
 test "a file written to after the question is not deleted" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         files_put(files_at(root, "a"), "shown")?
@@ -536,7 +536,7 @@ test "a file written to after the question is not deleted" {
 }
 
 test "a drive's trash is used only where it really is" {
-    provide { Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, Posix, std.os.Libc, std.os.FdAtSys, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = files_temp()?
         let root = bytes_of(temp)
         let uid = "${Posix.getuid()}"

@@ -59,7 +59,7 @@ fn read_regular(path: [u8], most: u64) -> std.Result<(Vec<u8>, Meta), str> needs
         .Ok(fd) => fd,
         .Err(e) => return .Err(reason(e)),
     }
-    defer shut(move fd)
+    defer std.os.close_quiet(move fd)
     let .Ok(st) = try fd.fstat() else { return .Err("it cannot be read") }
     if identity(st).kind != REGULAR { return .Err("it is not an ordinary file") }
     let size = std.sys.stat_size(st).to_u64()

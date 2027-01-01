@@ -2,71 +2,15 @@ namespace vampire
 
 priv const THUMB_MOST: u64 = 4194304
 
-fn thumb_uri(path: [u8]) -> str { "file://${percent_encode_keeping(path, "!$$&'()*+,:=@")}" }
+// Desktop thumbnail caches use path escaping except that a semicolon is escaped too.
+fn thumb_uri(path: [u8]) -> str { "file://${std.enc.percent_encode(path, .Path).replace(";", "%3B")}" }
 
-@overflow(wrap)
-fn md5_hex(data: [u8]) -> str {
-    let shifts: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
-    let sines: [u32; 64] = [
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
-    ]
-    let all = data.to_vec()
-    all.push(0x80u8)
-    while all.len() % 64 != 56 { all.push(0u8) }
-    let bits = data.len() * 8
-    for i in 0..8u32 { all.push(((bits >> (i * 8)) & 255).to_u8()) }
-    let h: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
-    for block in 0..all.len() / 64 {
-        let words = Vec.with_capacity<u32>(16)
-        for i in 0..16u64 {
-            let at = block * 64 + i * 4
-            words.push(all[at].to_u32() | (all[at + 1].to_u32() << 8) | (all[at + 2].to_u32() << 16) | (all[at + 3].to_u32() << 24))
-        }
-        let a = h[0]
-        let b = h[1]
-        let c = h[2]
-        let d = h[3]
-        for i in 0..64u64 {
-            let round = i / 16
-            let (mix, word) = if round == 0 { ((b & c) | (~b & d), i) }
-                else if round == 1 { ((d & b) | (~d & c), (5 * i + 1) % 16) }
-                else if round == 2 { (b ^ c ^ d, (3 * i + 5) % 16) }
-                else { (c ^ (b | ~d), (7 * i) % 16) }
-            let sum = a + mix + sines[i] + words[word]
-            let by = shifts[round * 4 + i % 4]
-            a = d
-            d = c
-            c = b
-            b += (sum << by) | (sum >> (32 - by))
-        }
-        h[0] += a
-        h[1] += b
-        h[2] += c
-        h[3] += d
-    }
-    let out = ""
-    let digits = "0123456789abcdef"
-    for word in 0..4u64 {
-        for i in 0..4u32 {
-            let byte = (h[word] >> (i * 8)) & 255
-            out.push_byte(digits.byte((byte >> 4).to_u64()) & 127)
-            out.push_byte(digits.byte((byte & 15).to_u64()) & 127)
-        }
-    }
-    out
-}
+fn thumb_name(uri: str) -> str { "${std.enc.hex_str(std.crypto.md5(uri))}.png" }
 
 fn png_text(data: [u8], key: str) -> Vec<u8> {
     let at = 8u64
     while at + 12 <= data.len() {
-        let length = be32(data, at).to_u64()
+        let length = std.bytes.load_u32_be(data, at).to_u64()
         if length > data.len() - at - 12 { break }
         let body = data[at + 8..at + 8 + length]
         if same_bytes(data[at + 4..at + 8], "tEXt") && body.len() > key.len() && same_bytes(body[0..key.len()], key) && body[key.len()] == 0 {
@@ -83,7 +27,7 @@ fn made_of(thumb: [u8], uri: str, time: i64) -> bool {
 
 fn cached_thumb(cache: [u8], path: [u8], time: i64, sizes: [str]) -> Option<Vec<u8>> needs { std.os.Libc, std.os.FdAtSys } {
     let uri = thumb_uri(path)
-    let name = bytes_of("${md5_hex(uri)}.png")
+    let name = thumb_name(uri)
     for size in sizes {
         let .Ok(read) = read_regular(join_path(join_path(cache, size), name), THUMB_MOST) else { continue }
         if made_of(read.0, uri, time) { return .Some(read.0.clone()) }

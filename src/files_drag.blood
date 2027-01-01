@@ -45,9 +45,9 @@ struct Hand {
 fn uri_list(paths: Vec<Vec<u8>>) -> Vec<u8> {
     let out: Vec<u8> = []
     for p in paths {
-        out.push_bytes(bytes_of("file://"))
-        out.push_bytes(bytes_of(percent_encode(p)))
-        out.push_bytes(bytes_of("\r\n"))
+        out.push_bytes("file://")
+        out.push_bytes(encoded_path(p))
+        out.push_bytes("\r\n")
     }
     out
 }
@@ -68,7 +68,7 @@ fn parse_uri_list(text: [u8]) -> Vec<Vec<u8>> {
             if !host.is_empty() && !same_bytes(host, "localhost") { continue }
             rest = rest[slash..rest.len()]
         }
-        let path = percent_decode(rest)
+        let path = decoded_path(rest)
         if path.len() > 1 && path[path.len() - 1] == '/' { path = path[0..path.len() - 1].to_vec() }
         if path.len() < 2 || path[0] != '/' || std.bytes.find_byte(path, 0, path.len(), 0u8) < path.len() { continue }
         if !same_bytes(typed_path(path, "/", "/"), path) { continue }

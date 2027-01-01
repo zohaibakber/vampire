@@ -1,0 +1,32 @@
+namespace vampire
+
+fn local_now() -> std.time.DateTime needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    std.time.local(now) ?? std.time.utc(now)
+}
+
+// The bar and lock screen share one reading, including across midnight.
+struct ClockFace {
+    shown: Option<std.time.DateTime> = .None
+    full_day: bool = false
+    time: str = ""
+    short_date: str = ""
+    long_date: str = ""
+}
+
+fn ClockFace.update(mut face: ClockFace, now: std.time.DateTime, full_day: bool) -> bool {
+    if face.shown is .Some(last) && last.date == now.date && last.time.hour == now.time.hour
+        && last.time.minute == now.time.minute && face.full_day == full_day { return false }
+    face.shown = .Some(now)
+    face.full_day = full_day
+    let h = now.time.hour
+    face.time = if full_day { std.time.format_civil(now, "%H:%M") } else {
+        let hour = if h % 12 == 0 { 12 } else { h % 12 }
+        "$hour:${std.time.format_civil(now, "%M")} ${if h < 12 { "AM" } else { "PM" }}"
+    }
+    let date = now.date
+    let day = std.time.weekday(date)
+    face.short_date = "${std.time.weekday_short(day)} ${date.day.to_u64()} ${std.time.month_short(date.month)}"
+    face.long_date = "${std.time.weekday_long(day)} ${date.day.to_u64()} ${std.time.month_long(date.month)}"
+    true
+}

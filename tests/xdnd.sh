@@ -558,7 +558,8 @@ PY
     start_client dst
     gtk gtktext x11 text
     send_cmd dst 'target_mode accept 3 2 text/plain;charset=utf-8'
-    press 560 62
+    # Press inside the first line, even with a small GTK font.
+    press 560 46
     mouse keydown Shift_L
     for x in 540 500 400 300 200; do
         move "$x" 200

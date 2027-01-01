@@ -33,52 +33,8 @@ priv fn info_name(name: [u8]) -> Vec<u8> {
     out
 }
 
-fn percent_encode(path: [u8]) -> str { percent_encode_keeping(path, "") }
-
-fn percent_encode_keeping(path: [u8], keep: [u8]) -> str {
-    let out = ""
-    let digits = "0123456789ABCDEF"
-    for b in path {
-        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' || std.bytes.find_byte(keep, 0, keep.len(), b) < keep.len() {
-            out.push_byte(b & 127)
-        } else {
-            out.push("%")
-            out.push_byte(digits.byte((b >> 4).to_u64()) & 127)
-            out.push_byte(digits.byte((b & 15).to_u64()) & 127)
-        }
-    }
-    out
-}
-
-priv fn hex(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' { .Some(b - '0') }
-    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
-    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
-    else { .None }
-}
-
-fn percent_decode(text: [u8]) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(text.len())
-    let i = 0u64
-    while i < text.len() {
-        if text[i] == '%' && i + 2 < text.len() {
-            if hex(text[i + 1]) is .Some(high) {
-                if hex(text[i + 2]) is .Some(low) {
-                    out.push(high * 16 + low)
-                    i += 3
-                    continue
-                }
-            }
-        }
-        out.push(text[i])
-        i += 1
-    }
-    out
-}
-
 fn info_text(path: [u8], when: str) -> Vec<u8> {
-    bytes_of("[Trash Info]\nPath=${percent_encode(path)}\nDeletionDate=$when\n")
+    bytes_of("[Trash Info]\nPath=${encoded_path(path)}\nDeletionDate=$when\n")
 }
 
 fn parse_info(text: [u8], top: [u8]) -> (Vec<u8>, str) {
@@ -93,7 +49,7 @@ fn parse_info(text: [u8], top: [u8]) -> (Vec<u8>, str) {
         if !line.is_empty() && line[0] == '[' {
             inside = same_bytes(line, "[Trash Info]")
         } else if inside && line.len() > 5 && same_bytes(line[0..5], "Path=") && origin.is_empty() {
-            origin = percent_decode(line[5..line.len()])
+            origin = decoded_path(line[5..])
         } else if inside && line.len() > 13 && same_bytes(line[0..13], "DeletionDate=") && deleted.is_empty() {
             deleted = std.text.from_utf8_lossy(line[13..std.num.min(line.len(), 40)])
         }
@@ -108,8 +64,6 @@ fn parse_info(text: [u8], top: [u8]) -> (Vec<u8>, str) {
     if top.is_empty() { return (if absolute { origin } else { [] }, deleted) }
     (if absolute { [] } else { join_path(top, origin) }, deleted)
 }
-
-priv fn info_date(t: [i32; 6]) -> str { "${t[0]}-${two(t[1])}-${two(t[2])}T${two(t[3])}:${two(t[4])}:${two(t[5])}" }
 
 priv fn top_of(dir: [u8]) -> Vec<u8> needs { std.os.Libc } {
     let at = dir.to_vec()
@@ -169,7 +123,7 @@ fn bin_for(folder: [u8], data: [u8]) -> Bin needs { Posix, std.os.Libc } {
     bin
 }
 
-fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { Posix, std.os.Libc, std.os.FdAtSys } {
+fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { std.sys.Clock, Posix, std.os.Libc, std.os.FdAtSys } {
     let folder = parent_path(item)
     let name = leaf_name(item)
     let src = match try std.os.DirFd.open_dir_bytes(folder) {
@@ -219,7 +173,7 @@ fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { Posix, std.
             }
             placed[skip..placed.len()].to_vec()
         }
-    let text = info_text(recorded, info_date(local_time(now_seconds())))
+    let text = info_text(recorded, std.time.format_civil(local_now(), "%FT%T"))
     for n in 1..10000u64 {
         let room = NAME_MAX - 10
         let kept = if n == 1 { marked_name(name, "", from.folder(), room) } else { marked_name(name, ".$n", from.folder(), room) }
@@ -265,15 +219,10 @@ fn trash_item(mut run: Run, w: Wire, item: [u8], data: [u8]) needs { Posix, std.
     run.fail(w, item, "the Trash holds too many items with this name")
 }
 
-fn now_seconds() -> i64 needs { Posix } {
-    let unused = 0i64
-    Posix.time(mut unused)
-}
-
 priv fn read_small(dir: std.os.DirFd, name: [u8]) -> Vec<u8> needs { std.os.Libc, std.os.FdAtSys } {
     let how = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
     let .Ok(fd) = try dir.open_at_bytes(name, how, 0u32) else { return [] }
-    defer shut(move fd)
+    defer std.os.close_quiet(move fd)
     let .Ok(st) = try fd.fstat() else { return [] }
     let size = std.sys.stat_size(st).to_u64()
     if identity(st).kind != REGULAR || size > INFO_MAX { return [] }

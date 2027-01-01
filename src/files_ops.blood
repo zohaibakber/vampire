@@ -1,10 +1,8 @@
 namespace vampire
 
-priv const REMOVE_DIR: i32 = 0x200
 priv const NOREPLACE: u32 = 1
 priv const SEEK_DATA: i32 = 3
 priv const SEEK_HOLE: i32 = 4
-priv const ENXIO: i32 = 6
 priv const CHUNK: u64 = 1048576
 const FAILURES_KEPT: u64 = 500
 priv const CHANGED: str = "something else changed it"
@@ -16,7 +14,7 @@ priv fn still(dir: std.os.DirFd, name: [u8], was: Meta, untouched: bool) -> bool
 }
 
 fn remove(dir: std.os.DirFd, name: [u8], was: Meta, untouched: bool) -> str needs { std.os.Libc } {
-    let flags = if was.folder() { REMOVE_DIR } else { 0 }
+    let flags = if was.folder() { std.os.AT_REMOVEDIR } else { 0 }
     if !still(dir, name, was, untouched) { return CHANGED }
     if (try dir.unlink_at_bytes(name, flags)) is .Err(e) { return reason(e) }
     ""
@@ -58,8 +56,6 @@ fn flush(dir: std.os.DirFd) needs { Posix, std.os.Libc } fails { std.os.Errno } 
 fn best_effort<T, E>(move _outcome: Result<T, E>) {}
 
 fn best_effort_str(_why: str) {}
-
-fn shut(move fd: std.os.Fd) needs { std.os.Libc } { best_effort(try std.os.close(move fd)) }
 
 fn make_dirs(path: [u8]) needs { Posix, std.os.Libc } fails { std.os.Errno } {
     let at = std.os.DirFd.open_dir("/")?
@@ -193,9 +189,9 @@ priv fn free_name(dir: std.os.DirFd, name: [u8], second: Second, folder: bool) -
     .None
 }
 
-priv fn Run.part_name(mut run: Run) -> Vec<u8> needs { Posix } {
+priv fn Run.part_name(mut run: Run) -> Vec<u8> {
     run.seq += 1
-    bytes_of(".vampire-part-${Posix.getpid()}-${run.id}-${run.seq}")
+    bytes_of(".vampire-part-${std.os.current_pid()}-${run.id}-${run.seq}")
 }
 
 priv fn mounted(here: Meta, m: Meta) -> bool { here.mnt == 0 || m.mnt != here.mnt }
@@ -221,7 +217,7 @@ fn erase(mut run: Run, w: Wire, dir: std.os.DirFd, here: Meta, name: [u8], was: 
                 run.fail(w, path, CHANGED)
                 return false
             }
-            if ours { best_effort(try Posix.fchmod(raw(inside), 0o700u32)) }
+            if ours { best_effort(try std.os.fchmod(raw(inside), 0o700u32)) }
             let whole = true
             match try names_in(inside) {
                 .Ok(all) => for child in all {
@@ -284,7 +280,7 @@ priv fn copy_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std
             return .None
         },
     }
-    defer shut(move input)
+    defer std.os.close_quiet(move input)
     let opened = match try input.fstat() { .Ok(st) => identity(st), .Err(_) => Meta {} }
     if !opened.same(from) {
         run.fail(w, path, "it changed while being copied")
@@ -300,25 +296,25 @@ priv fn copy_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: std
     }
     let why = pump(mut run, w, input, mut output, from)
     if why.is_empty() {
-        best_effort(try Posix.fchmod(output.borrow().raw_fd(), from.rights(Posix.getuid())))
+        best_effort(try std.os.fchmod(output.borrow().raw_fd(), from.rights(Posix.getuid())))
         let times = std.os.FileTimes {
             access: std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT }
             modified: std.os.Timespec { sec: from.sec, nsec: from.nsec.to_i64() }
         }
         best_effort(try std.os.futimens(output.borrow().raw_fd(), times))
         if keep {
-            if (try Posix.fsync(output.borrow().raw_fd())) is .Err(e) { why = reason(e) }
+            if (try std.os.sync(output)) is .Err(e) { why = reason(e) }
         }
     }
     if why.is_empty() {
         match try Posix.dup(output.borrow().raw_fd()) {
-            .Ok(twin) => if (try Posix.close(twin)) is .Err(e) { why = reason(e) },
+            .Ok(twin) => if (try std.os.close(std.os.from_raw(twin))) is .Err(e) { why = reason(e) },
             .Err(e) => why = reason(e),
         }
     }
     if why.is_empty() { return .Some(output) }
     if (try output.fstat()) is .Ok(st) { best_effort_str(remove(dst, stage, identity(st), false)) }
-    shut(move output)
+    std.os.close_quiet(move output)
     if why != "cancelled" { run.fail(w, path, why) }
     .None
 }
@@ -331,7 +327,7 @@ priv fn pump(mut run: Run, w: Wire, input: std.os.Fd, mut output: std.os.Fd, fro
     while at < from.size {
         let data = match try input.lseek(at.to_i64(), SEEK_DATA) {
             .Ok(n) => std.num.min(n, from.size),
-            .Err(e) => if e.code == ENXIO { break } else { at },
+            .Err(e) => if e.code == std.os.ENXIO { break } else { at },
         }
         let end = match try input.lseek(data.to_i64(), SEEK_HOLE) {
             .Ok(n) => std.num.min(n, from.size),
@@ -469,7 +465,7 @@ priv fn place_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: st
     let made = Meta {}
     if from.kind == REGULAR {
         let .Some(written) = copy_file(mut run, w, src, name, dst, stage, path, from, run.moving || over is .Some(_)) else { return false }
-        defer shut(move written)
+        defer std.os.close_quiet(move written)
         if (try written.fstat()) is .Ok(st) { made = identity(st) }
         why = publish(dst, stage, made, target, over)
     } else if from.kind == LINK {
@@ -495,7 +491,7 @@ priv fn place_file(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: st
             access: std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT }
             modified: std.os.Timespec { sec: from.sec, nsec: from.nsec.to_i64() }
         }
-        best_effort(try Posix.utimensat(raw(dst), z(stage), times, NOFOLLOW_AT))
+        best_effort(try Posix.utimensat(raw(dst), z(stage), times, std.os.AT_SYMLINK_NOFOLLOW))
         why = publish(dst, stage, made, target, over)
     } else {
         why = "devices and pipes cannot be copied"
@@ -574,7 +570,7 @@ priv fn place_folder(mut run: Run, w: Wire, src: std.os.DirFd, name: [u8], dst: 
         }
     }
     if !merge {
-        best_effort(try Posix.fchmod(raw(out), from.rights(Posix.getuid())))
+        best_effort(try std.os.fchmod(raw(out), from.rights(Posix.getuid())))
         let times = std.os.FileTimes {
             access: std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT }
             modified: std.os.Timespec { sec: from.sec, nsec: from.nsec.to_i64() }
@@ -675,7 +671,7 @@ priv fn bring(mut run: Run, w: Wire, items: Vec<Vec<u8>>, into: [u8])
     }
 }
 
-fn run_job(move job: Job, w: Wire) needs { Posix, std.os.Libc, std.os.FdAtSys } {
+fn run_job(move job: Job, w: Wire) needs { std.sys.Clock, Posix, std.os.Libc, std.os.FdAtSys } {
     let Job { id, work } = job
     let run = Run { id }
     w.bytes.store(0u64, .Relaxed)
@@ -755,7 +751,7 @@ fn make_item(folder: [u8], name: [u8], directory: bool) -> str needs { std.os.Li
     } else {
         let how = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
         match try dir.open_at_bytes(name, how, 0o666u32) {
-            .Ok(fd) => shut(move fd),
+            .Ok(fd) => std.os.close_quiet(move fd),
             .Err(e) => failed = .Some(e),
         }
     }

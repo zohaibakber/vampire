@@ -147,10 +147,10 @@ test "long lines wrap, after a space where there is one" {
 }
 
 test "thumbnails are named as other programs name them" {
-    assert md5_hex(bytes_of("")) == "d41d8cd98f00b204e9800998ecf8427e"
-    assert md5_hex(bytes_of("abc")) == "900150983cd24fb0d6963f7d28e17f72"
-    assert md5_hex(bytes_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")) == "d174ab98d277d9f5a5611c2c9f419d9f"
-    assert md5_hex(bytes_of(thumb_uri(bytes_of("/home/jens/photos/me.png")))) == "c6ee772d9e49320e97ec29a7eb5b1697"
+    assert thumb_name("") == "d41d8cd98f00b204e9800998ecf8427e.png"
+    assert thumb_name("abc") == "900150983cd24fb0d6963f7d28e17f72.png"
+    assert thumb_name("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") == "d174ab98d277d9f5a5611c2c9f419d9f.png"
+    assert thumb_name(thumb_uri(bytes_of("/home/jens/photos/me.png"))) == "c6ee772d9e49320e97ec29a7eb5b1697.png"
     assert thumb_uri(bytes_of("/a b;c=$$&'()*+,:@~!#?%é.png")) == "file:///a%20b%3Bc=$$&'()*+,:@~!%23%3F%25%C3%A9.png"
 }
 
@@ -180,7 +180,7 @@ test "the shared thumbnail cache is looked in" {
         let large = join_path(root, "large")
         files_folder(large)?
         let uri = thumb_uri(bytes_of("/photo.jpg"))
-        preview_put(join_path(large, bytes_of("${md5_hex(bytes_of(uri))}.png")), thumb_of(uri, "7"))?
+        preview_put(join_path(large, thumb_name(uri)), thumb_of(uri, "7"))?
         assert cached_thumb(root, bytes_of("/photo.jpg"), 7, ["normal", "large"]) is .Some(_)
         assert cached_thumb(root, bytes_of("/photo.jpg"), 8, ["normal", "large"]) is .None
         assert cached_thumb(root, bytes_of("/photo.jpg"), 7, ["normal"]) is .None

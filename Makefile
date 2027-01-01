@@ -49,5 +49,8 @@ export VAMPIRE_CHECK_FRAMES := 1
 smoke: build
 	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)
 
+# The bus and sound probes build standalone packages outside this checkout.
+smoke-bus smoke-sound: export BLOOD_TOOLCHAIN ?= $(shell sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' package.blood)
+
 $(SMOKE:%=smoke-%): smoke-%:
 	$(if $(wildcard tests/$*.sh),bash tests/$*.sh,python3 tests/$*.py ./vampire)

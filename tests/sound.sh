@@ -30,6 +30,7 @@ trap cleanup EXIT
 mkdir -p "$TMP/home" "$TMP/empty" "$TMP/cfg/pipewire/pipewire.conf.d" "$TMP/cfg/wireplumber/wireplumber.conf.d"
 unset PULSE_SERVER WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY XMODIFIERS
 export XDG_RUNTIME_DIR="$TMP"
+build_home=$HOME
 export HOME="$TMP/home"
 export XDG_CONFIG_HOME="$TMP/cfg"
 export PIPEWIRE_RUNTIME_DIR="$TMP"
@@ -328,7 +329,7 @@ BUILD_FLAGS=()
 if [[ "${SOUND_ASAN:-}" == "1" ]]; then
     BUILD_FLAGS+=(--asan)
 fi
-(cd "$TMP/pkg" && blood build "${BUILD_FLAGS[@]}" -o "$TMP/sound_driver")
+(cd "$TMP/pkg" && HOME="$build_home" blood build "${BUILD_FLAGS[@]}" -o "$TMP/sound_driver")
 
 XDG_RUNTIME_DIR="$TMP/empty" PIPEWIRE_RUNTIME_DIR="$TMP/empty" "$TMP/sound_driver" noserver
 

@@ -40,7 +40,7 @@ jobs:
           restore-keys: |
             arch-${{ hashFiles('package.blood', 'package.lock') }}-
 
-      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211
+      - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
         with:
           cache: 'false'
 

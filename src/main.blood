@@ -6,7 +6,7 @@ priv const USAGE: str = "usage: vampire [--serve | --greeter | --preview | --lay
        vampire ctl COMMAND     run a command in this desktop, such as \"lock\" or \"workspace 2\"
        vampire check [FILE]    report mistakes in the configuration"
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.is_empty() { return provide { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal } { run(.Desktop) } }
     match args[0] {
@@ -116,7 +116,7 @@ fn keyboard_environment(cfg: Config) needs { Host } {
 }
 
 priv fn run(mode: Mode) -> u8
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     Wayland.prepare()
     let video = 0x20u32
@@ -220,7 +220,7 @@ fn choose_launcher(mut d: Desktop) needs { Wayland, std.sys.Fs, std.sys.Env } {
 }
 
 priv fn start(move look: Look, move d: Desktop, serve: bool) -> u8
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     let l = Loop { look, d, serve }
     l.run()

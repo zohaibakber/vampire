@@ -52,34 +52,34 @@ fn is_jpeg(b: [u8]) -> bool { b.len() >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[
 fn measure(b: [u8]) -> Option<Frame> {
     if is_jpeg(b) { return measure_jpeg(b) }
     if b.len() >= 24 && same_bytes(b[1..4], "PNG") && b[0] == 0x89 && same_bytes(b[12..16], "IHDR") {
-        return .Some(Frame { w: be32(b, 16), h: be32(b, 20) })
+        return .Some(Frame { w: std.bytes.load_u32_be(b, 16), h: std.bytes.load_u32_be(b, 20) })
     }
     if b.len() >= 30 && same_bytes(b[0..4], "RIFF") && same_bytes(b[8..12], "WEBP") { return measure_webp(b) }
     if b.len() < 26 || !same_bytes(b[0..2], "BM") { return .None }
-    let header = le32(b, 14)
-    if header == 12 { return .Some(Frame { w: le16(b, 18), h: le16(b, 20) }) }
+    let header = std.bytes.load_u32_le(b, 14)
+    if header == 12 { return .Some(Frame { w: std.bytes.load_u16_le(b, 18).to_u32(), h: std.bytes.load_u16_le(b, 20).to_u32() }) }
     if header < 40 || header > 124 { return .None }
-    let h = le32(b, 22)
-    .Some(Frame { w: le32(b, 18), h: if h >= 0x80000000 { (0xffffffffu32 - h) + 1 } else { h } })
+    let h = std.bytes.load_u32_le(b, 22)
+    .Some(Frame { w: std.bytes.load_u32_le(b, 18), h: if h >= 0x80000000 { (0xffffffffu32 - h) + 1 } else { h } })
 }
 
 priv fn measure_webp(b: [u8]) -> Option<Frame> {
     if same_bytes(b[12..16], "VP8X") {
         let turn = if b[20] & 8 != 0 { webp_turn(b) } else { 1 }
-        return .Some(turned((le32(b, 24) & 0xffffff) + 1, (le32(b, 26) >> 8) + 1, turn, false))
+        return .Some(turned((std.bytes.load_u32_le(b, 24) & 0xffffff) + 1, (std.bytes.load_u32_le(b, 26) >> 8) + 1, turn, false))
     }
     if same_bytes(b[12..16], "VP8L") && b[20] == 0x2f {
-        let bits = le32(b, 21)
+        let bits = std.bytes.load_u32_le(b, 21)
         return .Some(Frame { w: (bits & 0x3fff) + 1, h: ((bits >> 14) & 0x3fff) + 1 })
     }
     if !same_bytes(b[12..16], "VP8 ") || b[23] != 0x9d || b[24] != 1 || b[25] != 0x2a { return .None }
-    .Some(Frame { w: le16(b, 26) & 0x3fff, h: le16(b, 28) & 0x3fff })
+    .Some(Frame { w: std.bytes.load_u16_le(b, 26).to_u32() & 0x3fff, h: std.bytes.load_u16_le(b, 28).to_u32() & 0x3fff })
 }
 
 priv fn webp_turn(b: [u8]) -> u32 {
     let at = 12u64
     while at + 8 <= b.len() {
-        let length = le32(b, at + 4).to_u64()
+        let length = std.bytes.load_u32_le(b, at + 4).to_u64()
         let end = at + 8 + length
         if same_bytes(b[at..at + 4], "EXIF") && end <= b.len() {
             let from = if length >= 6 && same_bytes(b[at + 8..at + 14], "Exif\0\0") { at + 14 } else { at + 8 }
@@ -96,12 +96,12 @@ priv fn measure_jpeg(b: [u8]) -> Option<Frame> {
     while at + 4 <= b.len() && b[at] == 0xff {
         let mark = b[at + 1]
         if mark == 0xff { at += 1; continue }
-        let length = be16(b, at + 2).to_u64()
+        let length = std.bytes.load_u16_be(b, at + 2).to_u64()
         if length < 2 { return .None }
         let end = at + 2 + length
         if mark >= 0xc0 && mark <= 0xcf && mark != 0xc4 && mark != 0xc8 && mark != 0xcc {
             if at + 9 > b.len() { return .None }
-            return .Some(turned(be16(b, at + 7), be16(b, at + 5), turn, true))
+            return .Some(turned(std.bytes.load_u16_be(b, at + 7).to_u32(), std.bytes.load_u16_be(b, at + 5).to_u32(), turn, true))
         }
         if mark == 0xe1 && end <= b.len() && length >= 8 && same_bytes(b[at + 4..at + 10], "Exif\0\0") {
             turn = exif_turn(b[at + 10..end])
@@ -111,24 +111,22 @@ priv fn measure_jpeg(b: [u8]) -> Option<Frame> {
     .None
 }
 
+priv fn exif_short(b: [u8], at: u64, little: bool) -> u16 {
+    if little { std.bytes.load_u16_le(b, at) } else { std.bytes.load_u16_be(b, at) }
+}
+
 priv fn exif_turn(b: [u8]) -> u32 {
     if b.len() < 8 { return 1 }
     let little = b[0] == 'I'
-    let start = (if little { le32(b, 4) } else { be32(b, 4) }).to_u64()
+    let start = (if little { std.bytes.load_u32_le(b, 4) } else { std.bytes.load_u32_be(b, 4) }).to_u64()
     if start + 2 > b.len() { return 1 }
-    let count = (if little { le16(b, start) } else { be16(b, start) }).to_u64()
+    let count = exif_short(b, start, little).to_u64()
     for i in 0..count {
         let at = start + 2 + i * 12
         if at + 12 > b.len() { break }
-        if (if little { le16(b, at) } else { be16(b, at) }) != 0x0112 { continue }
-        let turn = if little { le16(b, at + 8) } else { be16(b, at + 8) }
+        if exif_short(b, at, little) != 0x0112 { continue }
+        let turn = exif_short(b, at + 8, little).to_u32()
         return if turn >= 1 && turn <= 8 { turn } else { 1 }
     }
     1
 }
-
-priv fn le16(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
-priv fn le32(b: [u8], at: u64) -> u32 { le16(b, at) | (le16(b, at + 2) << 16) }
-
-priv fn be16(b: [u8], at: u64) -> u32 { (b[at].to_u32() << 8) | b[at + 1].to_u32() }
-fn be32(b: [u8], at: u64) -> u32 { (be16(b, at) << 16) | be16(b, at + 2) }

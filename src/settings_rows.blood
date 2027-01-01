@@ -103,7 +103,7 @@ fn SettingsApp.words_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: 
     let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
     let wide = std.num.min(300, r.w * 55 / 100)
     if app.words(mut u, id, Rect { x: r.x + r.w - wide, y: r.y + 4, w: wide, h: r.h - 8 }, now, hint) is .Some(next) {
-        app.change(at, format_toml_str(next.trim()))
+        app.change_text(at, next.trim())
     }
 }
 

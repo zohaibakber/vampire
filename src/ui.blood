@@ -322,26 +322,6 @@ fn Ui.footer(mut u: Ui, id: u64, icon: Icon, label: str, acts: [(str, str)]) -> 
     if u.released && u.armed == id + i { .Some(i) } else { .None }
 }
 
-// Ways to look at a list, side by side. One of them is chosen. Gives back the one that was pressed.
-fn Ui.chips(mut u: Ui, id: u64, x: i32, y: i32, w: i32, names: [str], chosen: u64) -> Option<u64> needs { Host } {
-    let t = u.theme()
-    let words = u.s.canvas.firm()
-    let at = x
-    let out: Option<u64> = .None
-    for i in 0..names.len() {
-        let wide = (words.width(names[i]) * 14 + u.s.size - 1) / u.s.size + 22
-        if at + wide > x + w { break }
-        let r = Rect { x: at, y, w: wide, h: 24 }
-        let over = u.over(r)
-        if u.pressed && over { u.armed = id + i }
-        if u.released && over && u.armed == id + i { out = .Some(i) }
-        if i == chosen { u.round(r, 12, t.chip()) } else if over { u.film(r, 12, t.veil(16, 11)) }
-        u.firm_mid(r, if i == chosen { t.title() } else { t.muted }, names[i])
-        at += wide + 6
-    }
-    out
-}
-
 fn Ui.focus_ring(u: Ui, r: Rect, radius: i32) needs { Host } {
     let c = u.s.canvas
     c.ring(u.screen(inset(r, -3)), c.px(radius + 3), std.num.max(1, c.px(3) / 2), 0xFF000000 | u.theme().accent)
@@ -351,10 +331,7 @@ fn Ui.icon(u: Ui, r: Rect, size: i32, rgb: u32, icon: Icon) needs { Host } {
     u.s.canvas.icon(u.screen(r), size, rgb, icon)
 }
 
-fn Ui.dot(u: Ui, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } { u.fill(Rect { x, y, w, h }, rgb) }
-
 fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words(u.screen(r), rgb, s) }
-fn Ui.text_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words_right(u.screen(r), rgb, s) }
 fn Ui.firm(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words(u.screen(r), rgb, s) }
 fn Ui.firm_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_right(u.screen(r), rgb, s) }
 fn Ui.firm_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_mid(u.screen(r), rgb, s) }
@@ -376,16 +353,6 @@ fn Ui.reach(mut u: Ui, id: u64, r: Rect) -> bool {
     u.order.push(id)
     if u.pressed && u.over(r) { u.focus = id; u.armed = id }
     u.focus == id
-}
-
-fn Ui.outline(u: Ui, r: Rect, rgb: u32) needs { Host } {
-    let c = u.s.canvas
-    let b = u.screen(r)
-    let line = pixels(u.s.size, 1)
-    c.box(Rect { h: line, ..b }, rgb)
-    c.box(Rect { y: b.y + b.h - line, h: line, ..b }, rgb)
-    c.box(Rect { w: line, ..b }, rgb)
-    c.box(Rect { x: b.x + b.w - line, w: line, ..b }, rgb)
 }
 
 fn Ui.activated(u: Ui, focused: bool, r: Rect) -> bool {

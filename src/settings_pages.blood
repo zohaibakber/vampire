@@ -79,7 +79,7 @@ priv fn SettingsApp.draw_accents(mut app: SettingsApp, mut u: Ui, mut c: Column)
         if u.key == KEY_ARROW_LEFT && i > 0 { next = .Some(i - 1) }
         if u.key == KEY_ARROW_RIGHT && i + 1 < ACCENTS.len { next = .Some(i + 1) }
     }
-    if next is .Some(i) && next != now { app.change(at, format_toml_str(ACCENTS[i].0)) }
+    if next is .Some(i) && next != now { app.change_text(at, ACCENTS[i].0) }
 }
 
 fn wallpaper_name(path: str) -> str {
@@ -166,7 +166,7 @@ fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, w
     if q.is_empty() {
         app.words_row(mut u, mut c, "Another picture", at, 1223, if app.cfg.wallpaper.starts_with("/") { app.cfg.wallpaper } else { "" }, "/path/to/a/picture.jpg")
     }
-    if picked is .Some(path) { app.change(at, format_toml_str(path)) }
+    if picked is .Some(path) { app.change_text(at, path) }
 }
 
 fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
@@ -210,7 +210,7 @@ fn SettingsApp.draw_keyboard(mut app: SettingsApp, mut u: Ui, mut c: Column) nee
         let names: Vec<str> = ["Super", "Alt", "Ctrl"]
         let now = config_str(app.cfg, "keyboard", "mod")
         if menu_choice(mut u, 4001, r, names, names.find_index({ n => n == now }) ?? 0, now) is .Some(i) {
-            app.change(key("keyboard", "mod"), format_toml_str(names[i]))
+            app.change_text(key("keyboard", "mod"), names[i])
         }
     }
     let rows: [(str, str, str, Picker, u64); 3] = [
@@ -297,7 +297,7 @@ fn SettingsApp.draw_apps(mut app: SettingsApp, mut u: Ui, mut c: Column) needs {
         let now = if app.own_launcher || !known { 2u64 } else if app.cfg.launcher == "builtin" { 0 } else { 1 }
         if menu_choice(mut u, 6001, r, names, now, names[now]) is .Some(i) {
             app.own_launcher = i == 2
-            if i < 2 { app.change(launch, if i == 0 { "\"builtin\"" } else { "\"switchblade\"" }) }
+            if i < 2 { app.change_text(launch, if i == 0 { "builtin" } else { "switchblade" }) }
         }
     }
     if app.own_launcher || !known { app.words_row(mut u, mut c, "Launcher command", key("apps", "launcher"), 6004, if known { "" } else { app.cfg.launcher }, "fuzzel") }

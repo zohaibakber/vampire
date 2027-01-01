@@ -1,12 +1,12 @@
 namespace vampire
 
-priv const SCALE: i64 = 1_000_000
-priv const LIMIT: i64 = 999_999_999_999_999_999
+priv const DECIMALS: u8 = 6
+priv const WHOLE_DIGITS: u64 = 12
 
 struct Calculator {
     size: i32 = 14
     entry: str = "0"
-    total: i64 = 0
+    total: decimal.Decimal = decimal.Decimal.ZERO
     op: u8 = 0
     fresh: bool = true
     error: str = ""
@@ -49,7 +49,7 @@ fn Calculator.click(mut calc: Calculator, area: Rect, x: i32, y: i32) {
 priv fn Calculator.press(mut calc: Calculator, code: u8) {
     if code == 'c' || calc.error.len() > 0 {
         calc.entry = "0"
-        calc.total = 0
+        calc.total = decimal.Decimal.ZERO
         calc.op = 0
         calc.fresh = true
         calc.error = ""
@@ -94,115 +94,41 @@ priv fn Calculator.digit(mut calc: Calculator, code: u8) {
         calc.entry = if sign { "-" } else { "" }
         calc.fresh = false
     } else {
-        let whole = 0u64
-        let decimals = 0u64
-        let point = false
-        for i in 0..calc.entry.len() {
-            let b = calc.entry.byte(i)
-            if b == '.' { point = true }
-            else if b != '-' {
-                if point { decimals += 1 } else { whole += 1 }
-            }
+        if (try calc.entry.find(".")) is .Ok(point) {
+            if calc.entry.len() - point - 1 >= DECIMALS.to_u64() { return }
+        } else {
+            let sign = if calc.entry.starts_with("-") { 1u64 } else { 0u64 }
+            if calc.entry.len() - sign >= WHOLE_DIGITS { return }
         }
-        if (point && decimals >= 6) || (!point && whole >= 12) { return }
     }
     calc.entry.push_byte(code & 127)
 }
 
 priv fn Calculator.apply(mut calc: Calculator) {
     let lhs = calc.total
-    let rhs = parse_fixed(calc.entry)
-    if calc.op == '/' && rhs == 0 {
-        calc.error = "Cannot divide by zero"
-        return
+    let value = try {
+        let rhs = decimal.Decimal.parse_exact(calc.entry)?
+        match calc.op {
+            '+' => lhs.checked_add(rhs)?,
+            '-' => lhs.checked_sub(rhs)?,
+            '*' => lhs.mul_rounded(rhs, DECIMALS, .HalfAwayFromZero)?,
+            '/' => lhs.div_rounded(rhs, DECIMALS, .HalfAwayFromZero)?,
+            _ => rhs,
+        }
+    } catch {
+        std.DivByZero { .. } => { calc.error = "Cannot divide by zero"; return },
+        std.Overflow { .. } | decimal.InvalidScale { .. } | decimal.Inexact { .. } | std.Malformed { .. } => {
+            calc.error = "Out of range"
+            return
+        },
     }
-    let result: Option<i64> = match calc.op {
-        '+' => in_range(lhs + rhs),
-        '-' => in_range(lhs - rhs),
-        '*' => scaled(lhs, rhs, false),
-        '/' => scaled(lhs, rhs, true),
-        _ => .Some(rhs),
-    }
-    let .Some(value) = result else {
+    if value.abs() >= decimal.Decimal.from_u64(1_000_000_000_000) {
         calc.error = "Out of range"
         return
     }
-    calc.total = value
-    calc.entry = format_fixed(value)
+    calc.total = value.normalize()
+    calc.entry = calc.total.to_str()
     calc.fresh = true
-}
-
-priv fn in_range(value: i64) -> Option<i64> {
-    if value > LIMIT || value < -LIMIT { .None } else { .Some(value) }
-}
-
-priv fn scaled(a: i64, b: i64, divide: bool) -> Option<i64> {
-    let x = (if a < 0 { -a } else { a }).to_u64()
-    let y = (if b < 0 { -b } else { b }).to_u64()
-    let .Some(magnitude) = if divide { quotient(x, y) } else { product(x, y) } else { return .None }
-    let value = magnitude.to_i64()
-    in_range(if (a < 0) == (b < 0) { value } else { -value })
-}
-
-priv fn product(x: u64, y: u64) -> Option<u64> {
-    let scale = SCALE.to_u64()
-    let xw = x / scale
-    let xf = x % scale
-    let yw = y / scale
-    let yf = y % scale
-    if xw != 0 && yw > LIMIT.to_u64() / scale / xw { return .None }
-    .Some(xw * yw * scale + xw * yf + xf * yw + (xf * yf + scale / 2) / scale)
-}
-
-priv fn quotient(x: u64, y: u64) -> Option<u64> {
-    let q = x / y
-    if q > LIMIT.to_u64() / SCALE.to_u64() { return .None }
-    let r = x % y
-    for _ in 0..6 {
-        r *= 10
-        q = q * 10 + r / y
-        r %= y
-    }
-    .Some(if r >= y - r { q + 1 } else { q })
-}
-
-priv fn parse_fixed(s: str) -> i64 {
-    let value = 0i64
-    let place = 0i64
-    let point = false
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == '.' {
-            point = true
-            place = SCALE
-        } else if b != '-' {
-            let digit = (b - '0').to_i64()
-            if point {
-                place /= 10
-                value += digit * place
-            } else {
-                value = value * 10 + digit * SCALE
-            }
-        }
-    }
-    if s.starts_with("-") { -value } else { value }
-}
-
-priv fn format_fixed(value: i64) -> str {
-    let magnitude = if value < 0 { -value } else { value }
-    let out = if value < 0 { "-" } else { "" }
-    out.push("${magnitude / SCALE}")
-    let fraction = magnitude % SCALE
-    if fraction != 0 {
-        out.push(".")
-        let place = SCALE / 10
-        while fraction != 0 {
-            out.push_byte(('0' + (fraction / place).to_u8()) & 127)
-            fraction %= place
-            place /= 10
-        }
-    }
-    out
 }
 
 priv const BUTTONS: u64 = 19
@@ -274,7 +200,7 @@ fn Calculator.paint(calc: Calculator, c: Canvas, area: Rect) needs { Host } {
     let tight = c.px(1)
     let wide = figures.figures_width(text, tight)
     let large = !broken && top >= c.px(56) && wide <= room && text.len() == calc.entry.len()
-    let said = if calc.op != 0 { "${format_fixed(calc.total)} ${button_name(calc.op)}" } else { "" }
+    let said = if calc.op != 0 { "${calc.total.to_str()} ${button_name(calc.op)}" } else { "" }
     if top >= c.px(88) { c.search().words_right(Rect { x: body.x, y: body.y + c.px(6), w: end - body.x, h: c.px(28) }, t.muted, said) }
     let line = Rect { x: body.x + c.px(6), y: body.y + if top >= c.px(88) { c.px(30) } else { 0 }, w: room, h: top - if top >= c.px(88) { c.px(34) } else { c.px(4) } }
     if large { figures.figures(end - wide, line.y + (line.h - Host.tall(figures.font)) / 2, t.title(), text, tight) }

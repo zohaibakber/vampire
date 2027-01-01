@@ -2,7 +2,6 @@
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <poll.h>
@@ -283,21 +282,6 @@ int vp_wait(int timeout, Event *out) {
         return EVENT_TEXT_EDIT;
     default: return 0;
     }
-}
-
-int vp_minutes(void) {
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    return tm.tm_hour * 60 + tm.tm_min;
-}
-
-// The day of the week, the month and the day of the month, as one number.
-int vp_today(void) {
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    return tm.tm_wday * 10000 + tm.tm_mon * 100 + tm.tm_mday;
 }
 
 #define APP_LIMIT 512

@@ -120,6 +120,7 @@ fn SettingsApp.reload(mut app: SettingsApp) needs { std.sys.Fs, std.sys.Env } {
     app.edit_id = 0
 }
 
+fn SettingsApp.change_text(mut app: SettingsApp, at: TomlKey, value: str) { app.due.push(.SetText { at: at.clone(), value: value.clone() }) }
 fn SettingsApp.change(mut app: SettingsApp, at: TomlKey, value: str) { app.due.push(.Set { at: at.clone(), value: value.clone() }) }
 
 fn SettingsApp.reset(mut app: SettingsApp, at: TomlKey) { app.due.push(.Remove { at: at.clone() }) }
@@ -428,10 +429,10 @@ priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wa
         }
         let at = TomlKey { section: section.clone(), key: name.clone() }
         if app.list == .Options {
-            app.change(at, format_toml_str(toggle_csv_option(app.cfg.options, chosen)))
+            app.change_text(at, toggle_csv_option(app.cfg.options, chosen))
             return
         }
-        if chosen.is_empty() { app.reset(at) } else { app.change(at, format_toml_str(chosen)) }
+        if chosen.is_empty() { app.reset(at) } else { app.change_text(at, chosen) }
         app.open_list(.None)
         return
     }

@@ -126,7 +126,7 @@ fn Files.note(f: Files, line: str) needs { std.sys.Stdio } {
 }
 
 fn files(args: Vec<std.bytes.Bytes>) -> u8
-    needs { Host, Dnd, Jobs, Posix, Pictures, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Dnd, Jobs, Posix, std.sys.Clock, Pictures, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let home = bytes_of(std.sys.Env.var_non_empty("HOME") ?? "/")
     let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
@@ -134,7 +134,9 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
     let start = Spot { path: home.clone(), trash: false }
     if args.len() > 1 {
         let arg = args[1].view_of()
-        let plain = if arg.len() > 7 && same_bytes(arg[0..7], "file://") { percent_decode(arg[7..arg.len()]) } else { arg.to_vec() }
+        let plain = if arg.len() > 7 && same_bytes(arg[0..7], "file://") {
+            decoded_path(arg[7..])
+        } else { arg.to_vec() }
         let cwd = if plain.len() > 0 && plain[0] == '/' { bytes_of("/") } else {
             match try std.sys.Fs.resolve(".") {
                 .Ok(dir) => bytes_of(dir),
@@ -224,7 +226,7 @@ fn files(args: Vec<std.bytes.Bytes>) -> u8
 
 priv fn browse(mut u: Ui, mut f: Files, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally,
     asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, wants: std.sync.Channel<Want>, seen: std.sync.Channel<Seen>)
-    needs { Host, Dnd, Jobs, Posix, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Dnd, Jobs, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     while u.next() {
         let had = f.dialog is .None || f.dialog is .Preview
@@ -707,7 +709,7 @@ priv fn Files.launch(mut f: Files, script: str, path: Vec<u8>, command: str, fai
 }
 
 fn Files.open(mut f: Files)
-    needs { Host, Jobs, Posix }
+    needs { Host, Jobs }
 {
     let picked = f.targets()
     if picked.is_empty() { return }
@@ -905,7 +907,7 @@ fn kind_word(kind: Kind) -> str {
     }
 }
 
-priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, std.sys.Stdio } {
+priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { std.sys.Clock, std.sys.Stdio } {
     let picked = f.targets()
     let lines: Vec<(str, str)> = []
     let count: Vec<Vec<u8>> = []
@@ -932,7 +934,7 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
         } else {
             lines.push(("Where", f.short_path(parent_path(path))))
         }
-        lines.push(("Modified", when_text(local_time(m.sec))))
+        lines.push(("Modified", modified_text(m.sec)))
         lines.push(("Permissions", permissions(m.mode)))
         if m.folder() { count = [path] } else { lines.push(("Size", size_text(m.size))) }
     }
@@ -949,7 +951,7 @@ priv fn Files.properties(mut f: Files, mut u: Ui, tally: Tally) needs { Posix, s
 }
 
 priv fn Files.act(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally, what: Do)
-    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
+    needs { Host, Jobs, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     match what {
         .Open => f.open(),
@@ -991,7 +993,7 @@ fn Files.step_back(mut f: Files) needs { Host } {
     if f.back.is_empty() && !f.leaving() { f.up() } else { f.history(false) }
 }
 
-fn Files.open_cursor(mut f: Files) needs { Host, Jobs, Posix } {
+fn Files.open_cursor(mut f: Files) needs { Host, Jobs } {
     if f.picked == 0 && f.cursor < f.shown.len() { f.only(f.cursor) }
     f.open()
 }
@@ -1001,7 +1003,7 @@ fn files_resets_focus(u: Ui, typing: bool) -> bool {
 }
 
 priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally, fresh: bool)
-    needs { Host, Dnd, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
+    needs { Host, Dnd, Jobs, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     f.peek.begin()
     f.drag_pointer(mut u)
@@ -1032,7 +1034,7 @@ priv fn Files.frame(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<
 }
 
 priv fn Files.keys(mut f: Files, mut u: Ui, jobs: std.sync.Channel<Job>, tally: Tally)
-    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
+    needs { Host, Jobs, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     if u.kind != KEY_DOWN || f.typing { return }
     let held = u.mods & (CTRL | ALT | SUPER)
@@ -1165,7 +1167,7 @@ priv fn split_shown(path: str) -> (str, str) {
 }
 
 priv fn Files.draw_dialog(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>, tally: Tally)
-    needs { Host, Posix, std.sys.Stdio }
+    needs { Host, std.sys.Clock, std.sys.Stdio }
 {
     u.blocked = false
     let escape = u.kind == KEY_DOWN && u.key == KEY_ESCAPE

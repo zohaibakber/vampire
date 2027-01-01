@@ -8,6 +8,14 @@ test "the URI list carries any name, in both directions" {
     assert back.len() == 2 && same_bytes(back[0], odd)
 }
 
+test "a literal percent escape and a plus survive a drag" {
+    let path = bytes_of("/a+b/%2F;=%")
+    let list = uri_list([path.clone()])
+    assert same_bytes(list, "file:///a%2Bb/%252F%3B%3D%25\r\n")
+    assert parse_uri_list(list) == [path]
+    assert parse_uri_list("file:///a%20b%XX+%25%") == [bytes_of("/a b%XX+%%")]
+}
+
 test "only plain local files are taken from another app's list" {
     let taken = parse_uri_list(bytes_of("# comment\r\nfile://localhost/a\r\nfile:/b\nfile:///c/\r\nfile:///d"))
     assert taken.len() == 4 && same_bytes(taken[2], bytes_of("/c"))

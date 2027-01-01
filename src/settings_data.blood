@@ -115,7 +115,7 @@ fn config_str(cfg: Config, section: str, key: str) -> str {
 
 // Colours of one's own stay in the file. They are used again when they fit the appearance.
 fn plan_appearance(dark: bool) -> Vec<TomlChange> {
-    [.Set { at: TomlKey { section: "theme", key: "appearance" }, value: format_toml_str(if dark { "dark" } else { "light" }) }]
+    [.SetText { at: TomlKey { section: "theme", key: "appearance" }, value: if dark { "dark" } else { "light" } }]
 }
 
 fn parse_font_families(raw: str) -> Vec<str> {
@@ -280,11 +280,11 @@ fn plan_rebind(base: Config, user_keys: Vec<UserKeyEntry>, cmd: str, new_chord: 
                 }
             }
         } else {
-            changes.push(.Set { at: TomlKey { section: "keys", key: canon }, value: "\"none\"" })
+            changes.push(.SetText { at: TomlKey { section: "keys", key: canon }, value: "none" })
         }
     }
     if !new_chord.is_empty() && !matches_base {
-        changes.push(.Set { at: TomlKey { section: "keys", key: new_chord.clone() }, value: format_toml_str(cmd) })
+        changes.push(.SetText { at: TomlKey { section: "keys", key: new_chord.clone() }, value: cmd.clone() })
     }
     changes
 }

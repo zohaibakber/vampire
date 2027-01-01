@@ -10,7 +10,6 @@ extern service Shots {
     fn save(x: i32, y: i32, w: i32, h: i32, path: [u8]) -> bool = "shot_save"
     fn ok() -> bool = "shot_ok"
     fn text() -> std.ffi.CStr = "shot_text"
-    fn time() -> std.ffi.CStr = "shot_time"
 }
 
 @derive(Copy)
@@ -51,7 +50,7 @@ fn pictures(dirs: str, home: str) -> str {
     ""
 }
 
-fn shot_path(folder: str) -> str needs { Shots, std.sys.Fs, std.sys.Env } {
+fn shot_path(folder: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? ""
     let dir = folder.clone()
     if dir.starts_with("~/") { dir = "$home/${dir[2..]}" }
@@ -61,7 +60,7 @@ fn shot_path(folder: str) -> str needs { Shots, std.sys.Fs, std.sys.Env } {
         dir = "${if base.is_empty() || base == home { "$home/Pictures" } else { base }}/Screenshots"
     }
     try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return "" }
-    let name = "$dir/Screenshot ${Shots.time().to_str() ?? ""}"
+    let name = "$dir/Screenshot ${std.time.format_civil(local_now(), "%F %H-%M-%S")}"
     let path = "$name.png"
     for n in 2..100u64 {
         if !(std.sys.Fs.exists(path) ?? true) { return path }
@@ -70,7 +69,7 @@ fn shot_path(folder: str) -> str needs { Shots, std.sys.Fs, std.sys.Env } {
     ""
 }
 
-fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std.sys.Fs, std.sys.Env } {
+fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     d.shoot = .None
     if d.overlay.secure() || d.greeter { return }
     if !Shots.freeze(r) {
@@ -87,7 +86,7 @@ fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std
     }
 }
 
-fn Desktop.keep(mut d: Desktop, area: Rect) needs { Shots, std.sys.Fs, std.sys.Env } {
+fn Desktop.keep(mut d: Desktop, area: Rect) needs { Shots, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let path = shot_path(d.cfg.shots)
     if path.is_empty() { d.notice = "The screenshot folder could not be created. Check screenshot.folder in vampire.toml." }
     else if !Shots.save(area.x, area.y, area.w, area.h, "$path\0") { d.notice = "The screenshot could not be taken." }

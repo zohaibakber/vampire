@@ -48,7 +48,7 @@ struct Loop {
 }
 
 fn Loop.run(mut l: Loop) -> u8
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
@@ -295,15 +295,11 @@ priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
 }
 
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, Bus, Ctl, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Ctl, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if Outputs.changed() { l.plug() }
-    let minutes = Host.minutes()
-    if minutes != l.d.minutes {
-        l.d.minutes = minutes
-        l.d.today = Host.today()
-        l.d.redraw()
-    }
+    let local = local_now()
+    if l.d.clock_face.update(local, l.d.cfg.clock_24h) { l.d.redraw() }
     let read = false
     for i in 0..l.d.screens.len() {
         if l.d.desks[l.d.screens[i].desk].windows.find_index({ id => id == SYSTEM }) is .None { continue }
@@ -323,7 +319,7 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if l.d.standalone && idle > 0 && l.d.overlay != .Locked && now - l.input_at > idle { l.lock() }
 }
 
-priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, Shots, std.sys.Fs, std.sys.Env } {
+priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, Shots, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let slot = l.d.screens[at].slot
     let w = l.d.screens[at].w
     let h = l.d.screens[at].h
@@ -617,7 +613,7 @@ priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
 }
 
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if action is .Ignore { return true }
     if !l.d.accepts(action, Host.ticks()) { return true }

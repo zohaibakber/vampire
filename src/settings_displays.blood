@@ -178,9 +178,9 @@ fn plan_display_order(names: Vec<str>) -> Vec<TomlChange> {
 }
 
 fn plan_display_mode(name: str, w: i32, h: i32, mhz: i32) -> Vec<TomlChange> {
-    [.Set {
+    [.SetText {
         at: TomlKey { section: display_section(name), key: "mode" }
-        value: format_toml_str(format_mode_spec(w, h, mhz))
+        value: format_mode_spec(w, h, mhz)
     }]
 }
 

@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 #include "clipboard.h"
 #include "events.h"
@@ -129,11 +128,3 @@ void shot_take(void *data) {
 
 bool shot_ok(void) { return result && result->ok; }
 const char *shot_text(void) { return result && result->path ? result->path : ""; }
-
-const char *shot_time(void) {
-    static char text[32];
-    time_t now = time(NULL);
-    struct tm tm;
-    if (!localtime_r(&now, &tm) || !strftime(text, sizeof text, "%Y-%m-%d %H-%M-%S", &tm)) text[0] = 0;
-    return text;
-}

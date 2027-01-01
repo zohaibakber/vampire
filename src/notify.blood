@@ -6,7 +6,6 @@ const MAX_PLAYERS: u64 = 32
 const MAX_CARD_ACTIONS: u64 = 3
 const DEFAULT_EXPIRE_MS: u64 = 5000
 
-const URGENCY_LOW: u8 = 0
 const URGENCY_NORMAL: u8 = 1
 const URGENCY_CRITICAL: u8 = 2
 

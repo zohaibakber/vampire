@@ -26,7 +26,6 @@ fn Theme.far(t: Theme) -> u32 { if t.light() { blend(t.background, t.text, 7) } 
 fn Theme.selection(t: Theme) -> u32 { t.lean(30, 24) }
 fn Theme.chip(t: Theme) -> u32 { t.lean(51, 37) }
 fn Theme.cap(t: Theme) -> u32 { t.lean(24, 13) }
-fn Theme.button(t: Theme) -> u32 { t.lean(32, 18) }
 fn Theme.faint(t: Theme) -> u32 { blend(t.background, t.muted, 175) }
 fn Theme.icon(t: Theme) -> u32 { blend(t.muted, t.text, 40) }
 fn Theme.title(t: Theme) -> u32 { blend(t.text, if t.light() { 0x000000 } else { 0xFFFFFF }, 110) }

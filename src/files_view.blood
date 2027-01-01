@@ -26,7 +26,7 @@ fn list_wide(w: i32) -> i32 { if w < PANE_FROM { w } else { std.num.clamp(w * 42
 fn items_text(n: u64) -> str { if n == 1 { "1 item" } else { "$n items" } }
 
 fn Files.draw_window(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>)
-    needs { Host, Jobs, Posix, std.sys.Fs, std.sys.Stdio }
+    needs { Host, Jobs, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     let wide = list_wide(u.w)
     let list = Rect { x: 0, y: TOP, w: wide, h: list_tall(u.h) }
@@ -215,18 +215,17 @@ priv fn Files.row_picture(mut f: Files, u: Ui, at: Rect, i: u64) -> bool needs {
 }
 
 // What stands at the end of a row: how much a folder holds, or whatever the list is sorted by.
-priv fn Files.row_detail(mut f: Files, i: u64) -> str needs { Posix } {
+priv fn Files.row_detail(mut f: Files, i: u64) -> str needs { std.sys.Clock } {
     if f.sort.column == 2 {
-        if f.spot.trash { return f.trashed[i].deleted[0..std.num.min(10, f.trashed[i].deleted.len())].clone() }
-        let t = local_time(f.entries[i].time)
-        return when_text(t).split(",")[0].clone()
+        if f.spot.trash { return f.trashed[i].deleted[0..std.text.floor_char_boundary(f.trashed[i].deleted, 10)].clone() }
+        return modified_text(f.entries[i].time, false)
     }
     if f.entries[i].kind != .Folder { return size_text(f.entries[i].size) }
     if f.entries[i].link { return "" }
     f.peek.holds(Want { path: f.path_of(i), size: f.entries[i].size, time: f.entries[i].time, w: 0, h: 0, folder: true })
 }
 
-priv fn Files.draw_list(mut f: Files, mut u: Ui, list: Rect) needs { Host, Jobs, Posix, std.sys.Fs } {
+priv fn Files.draw_list(mut f: Files, mut u: Ui, list: Rect) needs { Host, Jobs, std.sys.Clock, std.sys.Fs } {
     let t = u.theme()
     let focused = u.reach(LIST, list)
     let waiting = f.pending is .Some(p) && p.said
@@ -329,7 +328,7 @@ fn Files.short_path(f: Files, path: [u8]) -> str {
 }
 
 // What there is to say about one item.
-fn Files.about(f: Files, i: u64) -> Vec<(str, str)> needs { Posix } {
+fn Files.about(f: Files, i: u64) -> Vec<(str, str)> needs { std.sys.Clock } {
     let kind: Kind = f.entries[i].kind
     let out: Vec<(str, str)> = []
     let what = kind_text(f.entries[i].name, kind)
@@ -346,13 +345,13 @@ fn Files.about(f: Files, i: u64) -> Vec<(str, str)> needs { Posix } {
         out.push(("Deleted", f.trashed[i].deleted.replace("T", " ")))
         if !f.trashed[i].origin.is_empty() { out.push(("Was in", f.short_path(parent_path(f.trashed[i].origin)))) }
     } else {
-        out.push(("Modified", when_text(local_time(f.entries[i].time))))
+        out.push(("Modified", modified_text(f.entries[i].time)))
         out.push(("Where", f.short_path(f.spot.path)))
     }
     out
 }
 
-priv fn Files.draw_pane(mut f: Files, mut u: Ui, room: Rect) needs { Host, Posix } {
+priv fn Files.draw_pane(mut f: Files, mut u: Ui, room: Rect) needs { Host, std.sys.Clock } {
     let t = u.theme()
     let wide = std.num.min(room.w, PANE_MOST)
     let pane = Rect { x: room.x + (room.w - wide) / 2, w: wide, ..room }
@@ -377,7 +376,7 @@ priv fn Files.draw_pane(mut f: Files, mut u: Ui, room: Rect) needs { Host, Posix
         title = f.here()
         lines.push(("Holds", items_text(f.shown.len())))
         if !f.spot.trash {
-            lines.push(("Modified", when_text(local_time(f.dir.sec))))
+            lines.push(("Modified", modified_text(f.dir.sec)))
             lines.push(("Where", f.short_path(if f.spot.path.len() > 1 { parent_path(f.spot.path) } else { f.spot.path.clone() })))
         }
     }
@@ -407,7 +406,7 @@ priv fn Files.draw_pane(mut f: Files, mut u: Ui, room: Rect) needs { Host, Posix
 }
 
 priv fn Files.draw_foot(mut f: Files, mut u: Ui, wire: Wire, jobs: std.sync.Channel<Job>)
-    needs { Host, Jobs, Posix, std.sys.Fs }
+    needs { Host, Jobs, std.sys.Fs }
 {
     let t = u.theme()
     if f.finished < f.sent {

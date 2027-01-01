@@ -1,0 +1,38 @@
+namespace vampire
+
+// Every socket the desktop listens to, in one kernel queue. std.sys.Poller hides its descriptor,
+// and the thread that wakes the window system has to wait on it.
+linear struct Queue {
+    priv fd: std.os.Fd
+    priv ready: std.os.EpollEvents
+}
+
+fn Queue.open() -> Queue needs { std.os.EpollSys, std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.from_raw(std.os.EpollSys.epoll_create1(std.os.EPOLL_CLOEXEC)?)
+    Queue { fd: move fd, ready: std.os.EpollEvents { words: [0; 256] } }
+}
+
+fn Queue.close(move q: Queue) needs { std.os.Libc } {
+    let Queue { fd, .. } = move q
+    std.os.close_quiet(move fd)
+}
+
+fn Queue.raw(q: Queue) -> i32 { q.fd.borrow().raw_fd() }
+
+fn Queue.listen(q: Queue, fd: i32) needs { std.os.EpollSys } { q.control(std.os.EPOLL_CTL_ADD, fd, std.os.EPOLLIN) }
+
+// A full socket is heard again once it takes more.
+fn Queue.expect(q: Queue, fd: i32, room: bool) needs { std.os.EpollSys } {
+    q.control(std.os.EPOLL_CTL_MOD, fd, if room { std.os.EPOLLIN | std.os.EPOLLOUT } else { std.os.EPOLLIN })
+}
+
+priv fn Queue.control(q: Queue, op: i32, fd: i32, events: u32) needs { std.os.EpollSys } {
+    let _ = std.os.ep_ctl(q.raw(), op, fd, std.os.ep_entry_for(std.os.host_cpu(), events, fd.to_u64()))
+}
+
+// The descriptors that have something to say now. Closing one takes it out of the queue.
+fn Queue.news(mut q: Queue) -> Vec<i32> needs { std.os.EpollSys } {
+    let count = std.os.EpollSys.epoll_wait(q.raw(), mut q.ready, 64, 0) ?? 0
+    let layout = std.os.epoll_layout(std.os.host_cpu())
+    [std.os.ep_event_data(q.ready, layout, i).to_i32() for i in 0..count.to_u64()]
+}

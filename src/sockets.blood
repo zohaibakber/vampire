@@ -1,0 +1,25 @@
+namespace vampire
+
+// Everything the desktop hears through a socket of its own. Wayland's own queue sits in the same one until it is Blood too.
+linear struct Sockets {
+    queue: Queue
+    control: Control
+}
+
+fn Sockets.open(dir: str) -> Sockets
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys, std.os.Libc } fails { std.os.Errno }
+{
+    let queue = Queue.open()?
+    let control = Control.open(dir, queue)
+    Sockets { queue: move queue, control: move control }
+}
+
+fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.os.Libc } {
+    let Sockets { queue, control } = move s
+    Control.close(move control)
+    Queue.close(move queue)
+}
+
+fn Sockets.hear(mut s: Sockets) needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
+    for fd in s.queue.news() { s.control.hear(fd, s.queue) }
+}

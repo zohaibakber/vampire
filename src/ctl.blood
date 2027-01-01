@@ -1,0 +1,107 @@
+namespace vampire
+
+// How other programs talk to the desktop: one line in, "ok" and perhaps an answer out.
+@derive(Copy, Eq, Show)
+enum CtlError { NotRunning, NoAnswer }
+
+service Ctl default Ctl.Live {
+    fn ask(line: str) -> str fails { CtlError };
+}
+
+layer Ctl.Live: Ctl needs { std.sys.Unix, std.sys.Net, std.sys.Env } {
+    fn ask(line: str) -> str fails { CtlError } {
+        let path = std.sys.Env.var_non_empty("VAMPIRE_SOCKET") ?? fail .NotRunning
+        let socket = try { std.sys.Unix.connect(path)? } catch { std.sys.IoError { .. } => fail .NotRunning }
+        defer std.sys.Net.close_quiet(move socket)
+        let reply = std.bytes.Bytes.new()
+        try {
+            std.sys.Net.send(socket, "$line\n")?
+            while std.sys.Net.recv_upto(socket, mut reply, 4096)? > 0 {}
+        } catch { std.sys.IoError { .. } => fail .NoAnswer }
+        let text = reply.to_str() ?? ""
+        if !text.starts_with("ok\n") { fail .NoAnswer }
+        text[3..].clone()
+    }
+}
+
+priv const MAX_LINE: u64 = 1024
+priv const MAX_CALLERS: u64 = 16
+
+linear struct Caller {
+    priv fd: std.os.Fd
+    priv heard: std.bytes.Bytes
+}
+
+// An empty path means that it is not open, and nobody is heard.
+linear struct Control {
+    priv listener: Option<std.os.Fd>
+    priv callers: Vec<Caller>
+    priv commands: Vec<str>
+    path: str
+    displays: str
+}
+
+// Without a directory it stays closed.
+fn Control.open(dir: str, q: Queue) -> Control needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys } {
+    if dir.is_empty() { return Control { listener: .None, callers: Vec.new_linear(), commands: [], path: "", displays: "" } }
+    let path = std.path.join(dir, "vampire-${std.sys.Process.pid()}.sock")
+    std.sys.Fs.remove(path) ?? ()
+    let listener: Option<std.os.Fd> = (try std.sys.Unix.listen_with_mode(path, 8, 0o600)).ok()
+    if listener is .Some(fd) {
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        q.listen(fd.borrow().raw_fd())
+    } else { path = "" }
+    Control { listener: move listener, callers: Vec.new_linear(), commands: [], path, displays: "" }
+}
+
+fn Control.close(move c: Control) needs { std.sys.Net, std.sys.Fs } {
+    let Control { listener, callers, path, .. } = move c
+    if move listener is .Some(fd) {
+        std.sys.Net.close_quiet(move fd)
+        std.sys.Fs.remove(path) ?? ()
+    }
+    Vec.drain_with(move callers) { move caller => Caller.close(move caller) }
+}
+
+priv fn Caller.close(move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn Control.next(mut c: Control) -> Option<str> { c.commands.try_remove(0) }
+
+fn Control.hear(mut c: Control, fd: i32, q: Queue) needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
+    let .Some(listener) = c.listener else { return }
+    if fd == listener.borrow().raw_fd() {
+        if move ((try std.sys.Net.accept_nonblocking(listener)).ok()) is .Some(caller) { c.accept(move caller, q) }
+        return
+    }
+    let .Some(i) = c.callers.view_linear().find_index({ caller => caller.fd.borrow().raw_fd() == fd }) else { return }
+    let caller = c.callers.swap_remove(i) ?? return
+    if c.read(mut caller) { c.callers.push_linear(move caller) } else { Caller.close(move caller) }
+}
+
+// Only programs of the same user are heard. The socket's mode says so too, but not to root.
+priv fn Control.accept(mut c: Control, move fd: std.os.Fd, q: Queue) needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
+    let ours = (try std.sys.Unix.peer(fd)).ok() is .Some(peer) && std.os.current_euid() == .Some(peer.uid())
+    if ours && c.callers.len_linear() < MAX_CALLERS {
+        q.listen(fd.borrow().raw_fd())
+        c.callers.push_linear(Caller { fd: move fd, heard: std.bytes.Bytes.new() })
+    } else { std.sys.Net.close_quiet(move fd) }
+}
+
+// Whether the caller still has something to say.
+priv fn Control.read(mut c: Control, mut caller: Caller) -> bool needs { std.sys.Net } {
+    let got = std.sys.Net.recv_upto(caller.fd, mut caller.heard, MAX_LINE) catch {
+        std.sys.IoError { kind, .. } => return kind == .WouldBlock
+    }
+    let end = caller.heard.view_of().find_byte(0, caller.heard.len(), '\n')
+    if end == caller.heard.len() { return got > 0 && end < MAX_LINE }
+    let line = caller.heard.to_str_range(0, end) ?? return false
+    if line == "displays" { std.sys.Net.send(caller.fd, "ok\n${c.displays}") ?? () }
+    else if c.commands.len() < MAX_CALLERS {
+        std.sys.Net.send(caller.fd, "ok\n") ?? ()
+        c.commands.push(line)
+    }
+    false
+}

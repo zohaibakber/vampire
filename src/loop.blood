@@ -28,10 +28,11 @@ const DEVICE_NEWS: i32 = 31
 @derive(Copy, Eq)
 enum Followed { Nothing, Ours, XClient }
 
-struct Loop {
+linear struct Loop {
     look: Look
     d: Desktop
     serve: bool
+    sockets: Sockets
     services: Services = Services {}
     pointer: Pointer = Pointer {}
     touch: Touch = Touch {}
@@ -49,7 +50,7 @@ struct Loop {
 }
 
 fn Loop.run(mut l: Loop) -> u8
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Machine }
 {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
@@ -61,6 +62,7 @@ fn Loop.run(mut l: Loop) -> u8
     l.move_to(l.d.width() / 2, l.d.height() / 2)
     loop {
         if l.serve {
+            l.sockets.hear()
             if !l.clients() { return 1 }
             l.replies()
         }
@@ -105,9 +107,8 @@ fn Loop.run(mut l: Loop) -> u8
                 l.d.redraw()
             }
         }
-        let command = if l.serve { Ctl.next().to_str() ?? "" } else { "" }
         let event = Event {}
-        let action = if !command.is_empty() { l.d.outside(command) } else {
+        let action = if l.sockets.control.next() is .Some(command) { l.d.outside(command) } else {
             let ready = Host.ticks()
             let until = std.num.min(l.second_at.saturating_sub(ready), 1000u64).to_i32()
             let wait = if soon is .Some(ms) { ms.to_i32() } else { l.services.wait(ready, until) }
@@ -119,17 +120,17 @@ fn Loop.run(mut l: Loop) -> u8
     }
 }
 
-priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
+priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
     l.d.cancel_press()
     Outputs.scan()
     l.light()
 }
 
-priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
+priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland } {
     let outputs = plugged()
     let found = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
     if found.is_empty() {
-        if l.serve && !l.d.greeter { Ctl.set_displays(format_displays(outputs, [])) }
+        l.sockets.control.displays = format_displays(outputs, [])
         return
     }
     if l.serve && Wayland.dragging() { l.cancel_drag() }
@@ -163,7 +164,7 @@ priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
         high = std.num.max(high, s.y + s.h)
     }
     Outputs.bounds(wide, high)
-    if l.serve && !l.d.greeter { Ctl.set_displays(format_displays(outputs, l.d.screens)) }
+    l.sockets.control.displays = format_displays(outputs, l.d.screens)
     l.look.trim(l.d.screens)
     l.pointer.screen = l.d.on
     l.move_to(l.at_x, l.at_y)
@@ -297,7 +298,7 @@ priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
 }
 
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, Bus, Ctl, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
 {
     if Outputs.changed() { l.plug() }
     let local = local_now()
@@ -359,7 +360,7 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
 }
 
 priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs }
+    needs { Machine }
 {
     let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
     if ((kind > EXPOSED && kind < JOB_DONE) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
@@ -615,7 +616,7 @@ priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
 }
 
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Machine }
 {
     if action is .Ignore { return true }
     if !l.d.accepts(action, Host.ticks()) { return true }
@@ -751,7 +752,7 @@ priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
 }
 
 priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
-    needs { Host, Outputs, Wayland, Ctl, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Outputs, Wayland, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let path = user_config_path()
     let (text, stamp, issue) = read_user_config(path)
@@ -772,7 +773,7 @@ priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
     }
 }
 
-priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let paths = config_paths()
     l.look.stamp = config_stamp(paths)
     let (loaded, failed) = load_config(paths, if l.d.standalone { SUPER } else { ALT })

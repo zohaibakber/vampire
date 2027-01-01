@@ -147,11 +147,16 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 && d.blue.rows().len() == 3 && row(d.blue.rows(), "FakeBuds").level == 77
         })
 
+        let network_reads = d.count(NET_READ)
         d.blue.open()
         d.until(mut h, "discovery starts", { d => d.blue.rows()[0].detail == "Scanning…" })
         d.blue.close()
         d.until(mut h, "discovery stops", { d => d.blue.rows()[0].detail == "On" })
+        check(d.count(BT_SIG_PROPS) == 2, "missing Bluetooth discovery signals")
+        check(d.count(NET_SIG_PROPS) == 0 && d.count(NET_READ) == network_reads && !d.net.read.busy,
+            "Bluetooth discovery refreshed NetworkManager")
 
+        let bluetooth_reads = d.count(BT_READ)
         d.net.choose(find_row(d.net.rows(), "NewLab"))
         check(d.net.prompt() is .Some(_), "no password prompt for NewLab")
         d.net.respond(true, "wrongpass1")
@@ -172,6 +177,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         d.until(mut h, "Wi-Fi still on after toggle off", { d => !d.net.rows()[0].on && !d.net.rows()[0].busy })
         d.net.choose(0)
         d.until(mut h, "Wi-Fi still off after toggle on", { d => d.net.rows()[0].on && !d.net.rows()[0].busy })
+        check(d.count(NET_SIG_PROPS) == 2, "missing Wi-Fi radio signals")
+        check(d.count(BT_SIG_PROPS) == 2 && d.count(BT_READ) == bluetooth_reads && !d.blue.read.busy,
+            "Wi-Fi changes refreshed BlueZ")
 
         d.blue.choose(find_row(d.blue.rows(), "FakeBuds"))
         d.until(mut h, "no passkey confirmation prompt", { d => d.blue.prompt() is .Some(_) })

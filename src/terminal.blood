@@ -11,28 +11,22 @@ const LIGHT_INKS: [u32; 16] = [
     0x8A8A91, 0xD64550, 0x2F9A5B, 0xB07A1A, 0x2F78E6, 0x8A5CE0, 0x1B8C99, 0x3A3A3F,
 ]
 
+// Arch extra ships foot 1.29.0-2; foot 1.24+ renamed its colour section to colors-dark.
+priv const FOOT_COLOR_SECTION: str = "colors-dark"
+
 fn paint_code(rgb: u32) -> str { std.text.fmt_hex_u64((rgb & 0xFFFFFF).to_u64(), 6) }
 
-// foot 1.24 renamed its colour section, and complains about the old name, so it is asked once which it knows.
-fn foot_section(program: str) -> str needs { std.sys.Process } {
-    let probe = std.sys.Command {
-        args: ["--check-config", "-o", "colors-dark.background=000000"], stdout: .Null, stderr: .Null, timeout_ns: 2_000_000_000
-        ..std.sys.command(program)
-    }
-    if (try std.sys.Process.run_status(probe)).ok() is .Some(done) && done.status == .Code(0) { "colors-dark" } else { "colors" }
-}
-
-fn foot_launch(program: str, section: str, t: Theme) -> Launch {
+fn foot_launch(program: str, t: Theme) -> Launch {
     let inks = if t.light() { LIGHT_INKS } else { DARK_INKS }
     let args: Vec<str> = [program.clone(), "-o", "pad=16x12", "-o", "font=monospace:size=10"]
-    for (name, rgb) in [("background", t.background), ("foreground", t.text)] { args.append_move(["-o", "$section.$name=${paint_code(rgb)}"]) }
-    for i in 0..8u64 { args.append_move(["-o", "$section.regular$i=${paint_code(inks[i])}", "-o", "$section.bright$i=${paint_code(inks[i + 8])}"]) }
+    for (name, rgb) in [("background", t.background), ("foreground", t.text)] { args.append_move(["-o", "$FOOT_COLOR_SECTION.$name=${paint_code(rgb)}"]) }
+    for i in 0..8u64 { args.append_move(["-o", "$FOOT_COLOR_SECTION.regular$i=${paint_code(inks[i])}", "-o", "$FOOT_COLOR_SECTION.bright$i=${paint_code(inks[i + 8])}"]) }
     Launch { args }
 }
 
 // Vampire's colours are only a start: a foot.ini of the person's own wins.
-fn wears_our_colours(cfg: Config) -> bool needs { std.sys.Fs, std.sys.Env } {
-    if cfg.terminal != "foot" && !cfg.terminal.ends_with("/foot") { return false }
+fn wears_our_colours(config: Config) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if config.terminal != "foot" && !config.terminal.ends_with("/foot") { return false }
     for path in config_paths() {
         let dir = std.path.parent(std.path.parent(path) ?? "") ?? ""
         if std.sys.Fs.exists("$dir/foot/foot.ini") ?? false { return false }

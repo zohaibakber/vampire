@@ -272,4 +272,3 @@ int vp_wait(int timeout, Event *out) {
     default: return 0;
     }
 }
-

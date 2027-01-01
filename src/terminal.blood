@@ -11,7 +11,7 @@ const LIGHT_INKS: [u32; 16] = [
     0x8A8A91, 0xD64550, 0x2F9A5B, 0xB07A1A, 0x2F78E6, 0x8A5CE0, 0x1B8C99, 0x3A3A3F,
 ]
 
-// Arch extra ships foot 1.29.0-2; foot 1.24+ renamed its colour section to colors-dark.
+// The packaged foot uses colors-dark. Never run a configuration probe on the desktop thread.
 priv const FOOT_COLOR_SECTION: str = "colors-dark"
 
 fn paint_code(rgb: u32) -> str { std.text.fmt_hex_u64((rgb & 0xFFFFFF).to_u64(), 6) }

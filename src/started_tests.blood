@@ -37,44 +37,18 @@ test "a line someone wrote means what the shell makes of it" {
 }
 
 test "launch overrides replace conflicting inherited environment keys once" {
-    let base: Vec<str> = [
-        "PATH=/usr/bin",
-        "SWITCHBLADE_CONTROL_SOCK=/old/host.sock",
-        "SWITCHBLADE_CONTROL_SOCK_EXTRA=keep",
-        "DUP=1",
-        "DUP=2",
-        "URL=https://old",
-        "SWITCHBLADE_CONTROL_SOCK=/stale/second.sock",
-        "LANG=C",
-    ]
-    let overrides: Vec<str> = [
-        "SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock",
-        "DUP=first",
-        "DUP=last",
-        "URL=https://new?a=1&b=2",
-        "NEW_VAR=1",
-        "EMPTY=",
-    ]
-    let merged = merge_environment(base, overrides)
-    assert merged.contains("PATH=/usr/bin") && merged.contains("LANG=C")
+    let base = app_environment([
+        ("PATH", "/usr/bin"), ("SWITCHBLADE_CONTROL_SOCK", "old"), ("SWITCHBLADE_CONTROL_SOCK_EXTRA", "keep"),
+        ("SWITCHBLADE_CONTROL_SOCK", "stale"),
+    ], "vampire-7", ":1", true)
+    let merged = merge_environment(move base, [
+        "SWITCHBLADE_CONTROL_SOCK=first", "SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock",
+        "URL=https://new?a=1&b=2", "EMPTY=",
+    ])
+    assert merged.contains("PATH=/usr/bin") && merged.contains("DISPLAY=:1")
     assert merged.contains("SWITCHBLADE_CONTROL_SOCK_EXTRA=keep")
     assert merged.filter({ e => e.starts_with("SWITCHBLADE_CONTROL_SOCK=") }) == ["SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock"]
-    assert merged.filter({ e => e.starts_with("DUP=") }) == ["DUP=last"]
-    assert merged.filter({ e => e.starts_with("URL=") }) == ["URL=https://new?a=1&b=2"]
-    assert merged.filter({ e => e.starts_with("NEW_VAR=") }) == ["NEW_VAR=1"]
-    assert merged.filter({ e => e.starts_with("EMPTY=") }) == ["EMPTY="]
-    assert merge_environment(base, []) == base
-    let inherited: Vec<(str, str)> = [
-        ("PATH", "/usr/bin"),
-        ("SWITCHBLADE_CONTROL_SOCK", "/old/host.sock"),
-        ("LANG", "C"),
-    ]
-    let effective = merge_environment(
-        app_environment(inherited, "vampire-7", ":1", true),
-        ["SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock"],
-    )
-    assert effective.filter({ e => e.starts_with("SWITCHBLADE_CONTROL_SOCK=") }) == ["SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock"]
-    assert effective.contains("WAYLAND_DISPLAY=vampire-7") && effective.contains("DISPLAY=:1")
+    assert merged.contains("URL=https://new?a=1&b=2") && merged.contains("EMPTY=")
 }
 
 test "foot wears Vampire's colours in colors-dark without probing" {

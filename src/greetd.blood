@@ -1,0 +1,83 @@
+namespace vampire
+
+priv const MAX_REPLY: u64 = 65536
+
+// Asks the login service to let a person in and start their desktop.
+fn greet(user: str, command: str, password: str) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Env } {
+    let socket = try { std.sys.Unix.connect(std.sys.Env.var("GREETD_SOCK") ?? "")? } catch {
+        std.sys.IoError { .. } => return (2, "The login service is not answering"),
+    }
+    defer std.sys.Net.close_quiet(move socket)
+    converse(socket, user, command, password)
+}
+
+priv fn converse(socket: std.os.Fd, user: str, command: str, password: str) -> (u8, str) needs { std.sys.Net } {
+    steps(socket, user, command, password) catch { std.sys.IoError { .. } => (2, "The login service is not answering") }
+}
+
+priv fn steps(socket: std.os.Fd, user: str, command: str, password: str) -> (u8, str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let reply = ask(socket, "{\"type\":\"create_session\",\"username\":${json(user)}}")?
+    let used = false
+    for _ in 0..8 {
+        match field(reply, "type") {
+            "success" => {
+                let cmd = json(command)
+                let started = ask(socket, "{\"type\":\"start_session\",\"cmd\":[$cmd],\"env\":[]}")?
+                if field(started, "type") == "success" { return (0, "") }
+                return (2, "Could not start that desktop")
+            },
+            "auth_message" => {
+                let kind = field(reply, "auth_message_type")
+                if kind == "secret" && !used {
+                    used = true
+                    let answer = "{\"type\":\"post_auth_message_response\",\"response\":${json(password)}}"
+                    defer std.text.zeroize(mut answer)
+                    reply = ask(socket, answer)?
+                } else if kind == "info" || kind == "error" {
+                    reply = ask(socket, "{\"type\":\"post_auth_message_response\"}")?
+                } else {
+                    let _ = ask(socket, "{\"type\":\"cancel_session\"}") ?? ""
+                    return (2, "This account needs more than a password")
+                }
+            },
+            "error" => {
+                let refused = field(reply, "error_type") == "auth_error"
+                let _ = ask(socket, "{\"type\":\"cancel_session\"}") ?? ""
+                return if refused { (1, "That did not match. Try again.") } else { (2, "The login service refused the request") }
+            },
+            _ => return (2, "The login service is not answering"),
+        }
+    }
+    let _ = ask(socket, "{\"type\":\"cancel_session\"}") ?? ""
+    (2, "The login service asked too many questions")
+}
+
+// One exchange: a length in the machine's own byte order and then JSON, both ways.
+priv fn ask(socket: std.os.Fd, request: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let message = std.bytes.Bytes.new()
+    message.push_u32_le(request.len().to_u32())
+    message.push_str(request)
+    defer message.zeroize()
+    std.sys.Net.send(socket, message.view_of())?
+    let reply = std.bytes.Bytes.new()
+    read_exactly(socket, mut reply, 4)?
+    let heading = std.bytes.Reader.new(reply.view_of())
+    let length = (heading.u32_le() ?? 0).to_u64()
+    if length > MAX_REPLY { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    reply.clear()
+    read_exactly(socket, mut reply, length)?
+    std.text.from_utf8_lossy(reply)
+}
+
+priv fn read_exactly(socket: std.os.Fd, mut into: std.bytes.Bytes, count: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    while into.len() < count {
+        if std.sys.Net.recv_upto(socket, mut into, count - into.len())? == 0 { fail std.sys.IoError { kind: .BrokenPipe, path: "" } }
+    }
+}
+
+priv fn json(s: str) -> str { std.json.encode(s) }
+
+priv fn field(reply: str, name: str) -> str {
+    let v = try { std.json.Value.parse(reply)? } catch { std.json.Bad { .. } => return "" }
+    if v.get_view(name) is .Some(f) { f.as_str() ?? "" } else { "" }
+}

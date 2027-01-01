@@ -152,10 +152,6 @@ priv fn reply_bytes(body: str) -> std.bytes.Bytes {
     out
 }
 
-priv fn watch_writable(q: Queue, fd: i32) -> bool needs { std.os.EpollSys } {
-    std.os.ep_ctl(q.raw(), std.os.EPOLL_CTL_MOD, fd, std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLOUT, fd.to_u64())) == 0
-}
-
 // Sends the next piece of a queued reply. Arms EPOLLOUT only when bytes remain after the first try.
 priv fn send_reply(move fd: std.os.Fd, move reply: std.bytes.Bytes, sent: u64, arm: bool, q: Queue) -> Option<Caller>
     needs { std.sys.Net, std.os.EpollSys }
@@ -174,7 +170,7 @@ priv fn send_reply(move fd: std.os.Fd, move reply: std.bytes.Bytes, sent: u64, a
         std.sys.Net.close_quiet(move fd)
         return .None
     }
-    if arm && !watch_writable(q, fd.borrow().raw_fd()) {
+    if arm && !q.writable_only(fd.borrow().raw_fd()) {
         std.sys.Net.close_quiet(move fd)
         return .None
     }

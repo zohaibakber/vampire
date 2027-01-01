@@ -19,15 +19,20 @@ fn Queue.close(move q: Queue) needs { std.os.Libc } {
 
 fn Queue.raw(q: Queue) -> i32 { q.fd.borrow().raw_fd() }
 
-fn Queue.listen(q: Queue, fd: i32) needs { std.os.EpollSys } { q.control(std.os.EPOLL_CTL_ADD, fd, std.os.EPOLLIN) }
+fn Queue.listen(q: Queue, fd: i32) needs { std.os.EpollSys } { let _ = q.control(std.os.EPOLL_CTL_ADD, fd, std.os.EPOLLIN) }
 
 // A full socket is heard again once it takes more.
 fn Queue.expect(q: Queue, fd: i32, room: bool) needs { std.os.EpollSys } {
-    q.control(std.os.EPOLL_CTL_MOD, fd, if room { std.os.EPOLLIN | std.os.EPOLLOUT } else { std.os.EPOLLIN })
+    let _ = q.control(std.os.EPOLL_CTL_MOD, fd, if room { std.os.EPOLLIN | std.os.EPOLLOUT } else { std.os.EPOLLIN })
 }
 
-priv fn Queue.control(q: Queue, op: i32, fd: i32, events: u32) needs { std.os.EpollSys } {
-    let _ = std.os.ep_ctl(q.raw(), op, fd, std.os.ep_entry_for(std.os.host_cpu(), events, fd.to_u64()))
+// A control client has already sent its only request. A half-close must not keep waking us.
+fn Queue.writable_only(q: Queue, fd: i32) -> bool needs { std.os.EpollSys } {
+    q.control(std.os.EPOLL_CTL_MOD, fd, std.os.EPOLLOUT)
+}
+
+priv fn Queue.control(q: Queue, op: i32, fd: i32, events: u32) -> bool needs { std.os.EpollSys } {
+    std.os.ep_ctl(q.raw(), op, fd, std.os.ep_entry_for(std.os.host_cpu(), events, fd.to_u64())) == 0
 }
 
 // The descriptors that have something to say now. Closing one takes it out of the queue.

@@ -231,7 +231,7 @@ fn Message.decode(data: [u8]) -> Message fails { std.Malformed } {
             _ => skip_value(data, mut at, kind, 0)?,
         }
     }
-    at = fields_end
+    if at != fields_end { fail std.Malformed { at } }
     read_align(data, mut at, 8)?
     if at + body != data.len() { fail std.Malformed { at: 0 } }
     m.body = data[at..].to_vec()
@@ -365,6 +365,7 @@ priv fn write_body_json(mut out: std.bytes.Bytes, body: [u8], signature: [u8]) f
         write_json_value(body, mut at, mut out, signature[pos..pos + size], 0)?
         pos += size
     }
+    if at != body.len() { fail std.Malformed { at } }
     out.push_byte(']')
 }
 

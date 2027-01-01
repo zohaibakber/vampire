@@ -104,6 +104,8 @@ test "doubles, escapes, variants, non-string dicts and byte arrays encode cleanl
 }
 
 test "malformed wire bodies, utf-8, nesting and signatures are refused" {
+    assert (try body_json([1, 2], "y")).is_err()
+    assert (try body_json([1], "")).is_err()
     // Missing NUL terminator on string and signature.
     let no_nul_str = std.bytes.Bytes.new()
     no_nul_str.push_u32_le(1)
@@ -214,10 +216,15 @@ test "unknown header fields are skipped and malformed ones refused" {
     raw.push_byte(0)
     while raw.len() % 4 != 0 { raw.push_byte(0) }
     raw.push_u32_le(0)
+    // Even an empty array has the alignment of its first element.
+    while raw.len() % 8 != 0 { raw.push_byte(0) }
     raw.put_u32_le(fields_at, (raw.len() - fields_at - 4).to_u32())
     while raw.len() % 8 != 0 { raw.push_byte(0) }
     raw.push_bytes(body.view_of())
 
+    let too_short = raw.view_of().to_vec()
+    too_short[fields_at] -= 1
+    assert (try Message.decode(too_short[..])).is_err()
     let decoded = Message.decode(raw.view_of())?
     assert decoded.serial == 5 && decoded.signature == "u" && decoded.json()? == "{\"path\":\"\",\"member\":\"\",\"body\":[77]}"
 

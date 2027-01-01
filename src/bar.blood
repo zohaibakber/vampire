@@ -198,7 +198,11 @@ fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } 
             c.feedback(d, b, .Zoom, ws.zoom)
             c.feedback(d, close, .Close, false)
         }
-        c.badge(Rect { x: b.x + c.px(6), w: c.px(18), ..b }, 16, screen.owner.badge, screen.owner.name)
+        let mark = Rect { x: b.x + c.px(6), w: c.px(18), ..b }
+        let side = c.px(16)
+        if screen.owner.icon.is_empty() || !Host.app_icon(c.r, screen.owner.icon, mark.x + (mark.w - side) / 2, mark.y + (mark.h - side) / 2, side) {
+            c.badge(mark, 16, screen.owner.badge, screen.owner.name)
+        }
         words.words(Rect { x: b.x + c.px(30), w: b.w - c.px(38), ..b }, t.text, screen.owner.name)
         if here && d.overlay == .None && d.hover == action { c.icon(close, 13, if action == .Close { t.text } else { t.muted }, .Close) }
     }

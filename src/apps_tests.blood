@@ -12,11 +12,11 @@ test "only the Desktop Entry group and the unlocalized name are read" {
     assert parse_app(text) == .Some(App { name: "Bat", exec: "bat", terminal: true })
 }
 
-test "entries that must not be listed are rejected" {
+test "hidden or incomplete desktop entries are rejected" {
     assert parse_app(entry("Name=a\nExec=a")) == .Some(App { name: "a", exec: "a", terminal: false })
     assert parse_app("[Desktop Entry]\nType=Link\nName=a\nExec=a\n") == .None
     assert parse_app("[Desktop Entry]\nName=a\nExec=a\n") == .None
-    assert parse_app(entry("Name=a\nExec=a\nNoDisplay=true")) == .None
+    assert parse_app(entry("Name=a\nExec=a\nNoDisplay=true")) is .Some(_)
     assert parse_app(entry("Name=a\nExec=a\nHidden=true")) == .None
     assert parse_app(entry("Exec=a")) == .None
     assert parse_app(entry("Name=a")) == .None
@@ -83,4 +83,19 @@ test "unset or empty data variables fall back to the defaults" {
         std.sys.Env.Test.set("XDG_DATA_HOME", "/data")
         assert names(discover(app_folders())) == "home;local;usr;"
     }
+}
+
+test "the bar prefers the exact desktop ID, then StartupWMClass, then name" {
+    let .Some(browser) = parse_app(entry("Name=Browser\nExec=web\nIcon=/opt/Web\\sBrowser/icon.png\nStartupWMClass=Web-Stable\n[Desktop Action New]\nIcon=other")) else {
+        assert false
+        return
+    }
+    let d = Desktop {}
+    d.apps.push(App { name: "web-stable", id: "other", exec: "other", terminal: false, icon: "wrong" })
+    d.apps.push(App { id: "org.example.Web", ..browser.clone() })
+    assert d.owner("web-stable", "Tab").icon == "/opt/Web Browser/icon.png"
+    assert d.owner("org.example.Web.desktop", "Tab").icon == "/opt/Web Browser/icon.png"
+    d.apps.push(App { name: "Beta", id: "web-stable", exec: "beta", terminal: false, icon: "beta" })
+    assert d.owner("web-stable", "Tab").icon == "beta"
+    assert d.owner("unknown", "Tab").icon.is_empty()
 }

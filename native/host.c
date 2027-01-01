@@ -177,6 +177,7 @@ int vp_wait(int timeout, Event *out) {
         case EVENT_FLIP: return 0;
         case EVENT_JOB_DONE: job_take(e.user.data1); break;
         case EVENT_SHOT_SAVED: shot_take(e.user.data1); break;
+        case EVENT_APP_ICON: app_icon_ready(e.user.data1, e.user.data2); return EVENT_EXPOSED;
         case EVENT_EXPOSED: scene_forget(-1); break;
         }
         return e.user.code;

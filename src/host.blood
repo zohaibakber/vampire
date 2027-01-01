@@ -93,6 +93,7 @@ extern service Host {
     fn shadow(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, spread: i32, argb: u32) = "scene_shadow"
     fn rim(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, thick: i32, reach: i32, top: u32, low: u32) = "scene_rim"
     fn slope(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, low: u32) = "scene_slope"
+    fn app_icon(r: Renderer, name: [u8], x: i32, y: i32, side: i32) -> bool = "scene_app_icon"
     fn badge(r: Renderer, which: i32, x: i32, y: i32, side: i32) = "scene_badge"
     fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
     fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"

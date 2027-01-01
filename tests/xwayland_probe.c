@@ -35,6 +35,8 @@ int main(int argc, char **argv) {
     if (argc == 1) {
         xcb_change_property(c, 0, win, atom("_NET_WM_NAME"), utf, 8, 9, "Tile test");
         xcb_change_property(c, 0, win, atom("WM_PROTOCOLS"), XCB_ATOM_ATOM, 32, 1, &del);
+        static const char wm_class[] = "instance\0TestClass";
+        xcb_change_property(c, 0, win, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8, sizeof wm_class, wm_class);
         xcb_map_window(c, win);
     } else if (!strcmp(argv[1], "paste"))
         xcb_convert_selection(c, win, clip, utf, prop, 0);

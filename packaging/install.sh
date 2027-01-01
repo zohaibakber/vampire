@@ -33,7 +33,7 @@ fi
 [[ -x $pkg/../vampire ]] || die 'no ./vampire binary; run `make build` first'
 missing=()
 for dep in sdl3 sdl3_ttf wayland libxkbcommon libinput systemd-libs pam fontconfig libdrm mesa \
-           libjpeg-turbo libwebp libpulse libxcb dbus noto-fonts greetd cairo curl freetype2 harfbuzz \
+           libjpeg-turbo libwebp libpulse libxcb dbus noto-fonts greetd cairo librsvg curl freetype2 harfbuzz \
            hicolor-icon-theme libpng vulkan-icd-loader xdg-utils; do
     pacman -Qq "$dep" >/dev/null 2>&1 || missing+=("$dep")
 done

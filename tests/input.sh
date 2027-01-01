@@ -53,6 +53,19 @@ pids+=("$!")
 await 'Xvfb' test -s "$tmp/display"
 export DISPLAY=:$(<"$tmp/display")
 
+export XDG_DATA_HOME=$tmp/data
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/icons/hicolor/scalable/apps"
+cat >"$XDG_DATA_HOME/applications/right.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=right
+Exec=true
+Icon=vampire-test-right
+EOF
+cat >"$XDG_DATA_HOME/icons/hicolor/scalable/apps/vampire-test-right.svg" <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#12ef34"/></svg>
+EOF
+
 # Exercise the bundled path and the command arguments without a GPU or a user session.
 bundle="$tmp/Vampire's desktop"
 mkdir "$bundle"
@@ -151,6 +164,7 @@ right_pid=${pids[-1]}
 
 pointer move 500 300
 sleep 0.2
+await 'the installed icon for the Wayland app' is_pixel 179 12 '#12EF34'
 lit=$(pixel 49 18)
 plain=$(pixel 78 18)
 [[ $lit != "$plain" ]] || { echo 'FAIL: workspace 1 is not marked' >&2; exit 1; }
@@ -202,4 +216,5 @@ await 'the window name to tile again' seen right 'ready 508 614' $((tiled + 1))
 tap 247 18
 await 'the close button to close the focused window' eval '! kill -0 "$right_pid" 2>/dev/null'
 await 'the other window to take the space' has left 'ready 1024 614'
+await 'the icon to leave the bar on close' differs 179 12 '#12EF34'
 echo 'PASS: bar buttons hit, highlight and act only on release.'

@@ -91,9 +91,10 @@ shows the answer. **Reduce motion** turns all of it off.
 
 ## The parts
 
-**Bar.** Words and icons on the wallpaper, with no ground of its own. The mark, the workspaces, the window's name. Then
-notifications, Bluetooth, network, brightness, sound, battery, date and time. What the computer doesn't have isn't there. Press the
-name to fill the screen with the window, or the cross that appears beside it to close it.
+**Bar.** Words and icons on the wallpaper, with no ground of its own. The mark, the workspaces, the focused app's icon and name.
+The icon comes from the app's desktop entry. If it can't be loaded, use a picture of the app's kind or its initials.
+Press the name to fill the screen with the window, or the cross beside it to close it. On the right are notifications,
+Bluetooth, network, brightness, sound, battery, date and time. What the computer doesn't have isn't there.
 
 **Tiles.** Windows tile with a gap of 8. The program gets the whole tile, cut to its corners.
 

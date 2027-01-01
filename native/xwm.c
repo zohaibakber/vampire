@@ -25,14 +25,14 @@ static xcb_atom_t atoms[COUNT];
 #define A(a) atoms[A##a]
 static xcb_connection_t *conn;
 static uint32_t root, manager, focused;
-enum { LIMIT_X = 512, PROPS = 7 };
+enum { LIMIT_X = 512, PROPS = 8 };
 typedef struct {
     uint32_t id, parent;
     uint64_t serial, surface;
     int x, y, w, h;
     bool menu, mapped, input, take, del, full;
     enum { SAYS_NOTHING, SAYS_MENU, SAYS_PICTURE } kind;
-    char title[512], legacy[512];
+    char title[512], legacy[512], app[512];
     unsigned pending[PROPS];
     bool again[PROPS];
 } Window;
@@ -114,7 +114,7 @@ static void publish(Window *w) {
     if (!w->surface) return;
     bool icon = drag_icon(w);
     Window *p = icon ? NULL : find_window(w->parent);
-    vp_x_window(w->surface, w->id, *w->title ? w->title : w->legacy, p ? p->surface : 0,
+    vp_x_window(w->surface, w->id, *w->title ? w->title : w->legacy, w->app, p ? p->surface : 0,
                 w->x - (p ? p->x : 0), w->y - (p ? p->y : 0), w->menu, w->full, icon);
 }
 static void pair_window(Window *w) {
@@ -267,8 +267,21 @@ static bool properties(void) {
                     if (n) w->parent = v[0];
                 } else if (i == 5)
                     w->full = contains(v, n, A(_NET_WM_STATE_FULLSCREEN));
-                else
+                else if (i == 6)
                     w->kind = window_kind(v, n);
+                else {
+                    // WM_CLASS carries the instance and then the class, each terminated by NUL.
+                    const char *s = (const char *)v;
+                    int bytes = r->format == 8 ? len : 0;
+                    const char *end = memchr(s, 0, bytes);
+                    if (end && end + 1 < s + bytes && end[1]) {
+                        bytes -= (int)(end + 1 - s);
+                        s = end + 1;
+                    }
+                    bytes = SDL_min(bytes, sizeof w->app - 1);
+                    memcpy(w->app, s, bytes);
+                    w->app[bytes] = 0;
+                }
                 if (w->id == focused && (old_input != w->input || old_take != w->take)) {
                     focused = 0;
                     x_focus(w->id);
@@ -326,7 +339,7 @@ static void event(xcb_generic_event_t *e) {
         Window *w = find_window(((xcb_destroy_notify_event_t *)e)->window);
         if (!w) break;
         if (focused == w->id) x_focus(0);
-        if (w->surface) vp_x_window(w->surface, 0, NULL, 0, 0, 0, false, false, false);
+        if (w->surface) vp_x_window(w->surface, 0, NULL, NULL, 0, 0, 0, false, false, false);
         w->mapped = false;
         w->surface = w->serial = 0;
         if (type == XCB_DESTROY_NOTIFY) {
@@ -439,7 +452,7 @@ static bool xwm_start(int fd) {
     }
     memcpy(props,
            (uint32_t[]){A(_NET_WM_NAME), XCB_ATOM_WM_NAME, A(WM_PROTOCOLS), XCB_ATOM_WM_HINTS,
-                        XCB_ATOM_WM_TRANSIENT_FOR, A(_NET_WM_STATE), A(_NET_WM_WINDOW_TYPE)},
+                        XCB_ATOM_WM_TRANSIENT_FOR, A(_NET_WM_STATE), A(_NET_WM_WINDOW_TYPE), XCB_ATOM_WM_CLASS},
            sizeof props);
     manager = xcb_generate_id(conn);
     xcb_create_window(conn, 0, manager, root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, 0,

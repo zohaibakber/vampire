@@ -7,7 +7,7 @@ license=(custom MIT)
 options=(!strip !debug)
 depends=(libxcb sdl3 sdl3_ttf wayland libxkbcommon libinput systemd systemd-libs pam
          fontconfig glib2 libdrm mesa libjpeg-turbo libwebp libpulse dbus noto-fonts greetd
-         xdg-desktop-portal cairo curl freetype2 harfbuzz hicolor-icon-theme libgcc libpng
+         xdg-desktop-portal cairo librsvg curl freetype2 harfbuzz hicolor-icon-theme libgcc libpng
          vulkan-icd-loader xdg-utils)
 makedepends=(wayland wayland-protocols)
 optdepends=('xorg-xwayland: X11 applications' 'foot: terminal'

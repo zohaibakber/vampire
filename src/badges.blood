@@ -40,21 +40,33 @@ fn app_badge(app: App) -> Badge {
 
 // What a window belongs to, from the name its program gives itself.
 @derive(Eq)
-struct Owner { name: str, badge: Badge }
+struct Owner { name: str, badge: Badge, icon: str = "" }
+
+// A desktop ID wins over a class or a friendly name claimed by another app.
+priv fn Desktop.app_index(d: Desktop, app: str, short: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let score = 0i32
+    for i in 0..d.apps.len() {
+        let a = d.apps[i]
+        if a.id == app { return .Some(i) }
+        let rank = if std.text.eq_ignore_ascii_case(a.id, app) { 4 }
+            else if std.text.eq_ignore_ascii_case(a.wm_class, app) { 3 }
+            else if std.text.eq_ignore_ascii_case(a.id, short) || std.text.eq_ignore_ascii_case(a.wm_class, short) { 2 }
+            else if std.text.eq_ignore_ascii_case(a.name, short) { 1 } else { 0 }
+        if rank > score { score = rank; best = .Some(i) }
+    }
+    best
+}
 
 fn Desktop.owner(d: Desktop, app: str, title: str) -> Owner {
-    match app {
-        "vampire-settings" => return Owner { name: "Settings", badge: .Picture { of: .Settings } },
-        _ => {},
-    }
-    let parts = app.split(".")
+    let id = app.strip_suffix(".desktop") ?? app.clone()
+    let parts = id.split(".")
     let short = std.text.lower(parts[parts.len() - 1])
-    if !short.is_empty() {
-        for i in 0..d.apps.len() {
-            let known = d.apps[i]
-            if known.id == app || std.text.lower(known.name) == short { return Owner { name: known.name.clone(), badge: app_badge(known) } }
-        }
+    if !short.is_empty() && d.app_index(id, short) is .Some(i) {
+        let known = d.apps[i]
+        return Owner { name: known.name.clone(), badge: app_badge(known), icon: known.icon.clone() }
     }
+    if id == "vampire-settings" { return Owner { name: "Settings", badge: .Picture { of: .Settings } } }
     let name = if !title.is_empty() { title.clone() } else if !app.is_empty() { app.clone() } else { "Window" }
     let badge: Badge = if picture_named(short.split("-")[0]) is .Some(of) { .Picture { of } } else { .Initials }
     if badge == (.Picture { of: .Terminal }) { name = "Terminal" }

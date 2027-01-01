@@ -283,7 +283,7 @@ static bool rename_to(char **name, const char *to) {
     return true;
 }
 
-void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
+void vp_x_window(uint64_t id, uint32_t xid, const char *title, const char *app, uint64_t parent,
                  int x, int y, bool menu, bool full, bool icon) {
     Surface *s = by_id(id);
     if (!s || !s->surface) return;
@@ -296,7 +296,8 @@ void vp_x_window(uint64_t id, uint32_t xid, const char *title, uint64_t parent,
     s->parent = menu ? parent : 0;
     s->offset_x = x;
     s->offset_y = y;
-    if (rename_to(&s->title, title)) damage(s);
+    rename_to(&s->title, title);
+    rename_to(&s->app, app);
     if (!xid) unmap(s);
     else s->visible = !menu && s->texture;
 }

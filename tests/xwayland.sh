@@ -35,6 +35,17 @@ cc "${cflags[@]}" "$root/tests/input_probe.c" "$tmp/xdg-shell.c" -o "$tmp/xtest"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
 export XDG_RUNTIME_DIR=$tmp
 export HOME=$tmp DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
+export XDG_DATA_HOME=$tmp/data
+mkdir -p "$XDG_DATA_HOME/applications"
+magick -size 32x32 xc:'#A234E0' "$tmp/test icon.png"
+cat >"$XDG_DATA_HOME/applications/otherwise-unrelated.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Tile test
+Exec=true
+StartupWMClass=testclass
+Icon=$tmp/test icon.png
+EOF
 cat >"$tmp/bus.conf" <<EOF
 <busconfig><type>session</type><listen>unix:path=$tmp/bus</listen><policy context="default"><allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>
 EOF
@@ -92,6 +103,7 @@ start() {
 start one
 xp=$(pgrep -P "$server" -x Xwayland)
 await 'X window' is_pixel 20 100 '#00A000'
+await 'the installed icon for the X11 class' is_pixel 179 12 '#A234E0'
 await 'focus on the first window' has one focus
 "$tmp/xtest" key a
 await keyboard has one 'key 38'

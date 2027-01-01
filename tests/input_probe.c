@@ -162,6 +162,7 @@ static int client(const char *name) {
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &toplevel_listener, NULL);
     xdg_toplevel_set_title(top, name);
+    xdg_toplevel_set_app_id(top, name);
     wl_surface_commit(surface);
     while (wl_display_dispatch(display) >= 0) {}
     fprintf(stderr, "input_probe: connection lost, error %d\n", wl_display_get_error(display));

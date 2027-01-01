@@ -345,3 +345,17 @@ test "a snapshot stays while its boot entry cannot be removed" {
         assert has_tell(Diary.all(), "simulated remove failure")
     }
 }
+
+test "after an update only retained versions can be selected for rollback" {
+    provide {
+        Diary.Kept, UpdateWorld.Tracked, Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults {}),
+    } {
+        assert update()? == 6
+        go_back(4)?
+        assert place(Diary.all(), "bootctl set-default vampire-4.efi") is .Some(_)
+        let rejected = try { go_back(2)?; false } catch { Failed { step, .. } => step == "versions" }
+        assert rejected && place(Diary.all(), "bootctl set-default vampire-2.efi") is .None
+        assert UpdateWorld.entries().contains("vampire-6+3.efi")
+    }
+}

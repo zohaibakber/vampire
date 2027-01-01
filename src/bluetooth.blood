@@ -313,9 +313,9 @@ fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
 priv fn Bluetooth.on_call_reply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) {
     match id {
         BT_PAIR if ok || bt_already_exists(text) => x.advance(.Trusting, mut ops),
-        BT_TRUST => x.advance(.Connecting, mut ops),
+        BT_TRUST if ok => x.advance(.Connecting, mut ops),
         _ => {
-            if id == BT_PAIR || id == BT_CONNECT { x.flow = .None }
+            if id == BT_PAIR || id == BT_TRUST || id == BT_CONNECT { x.flow = .None }
             if id == BT_PAIR { x.asked = .None }
             if !ok { x.error_msg = bus_error(text, "Bluetooth error") }
         },

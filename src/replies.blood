@@ -43,6 +43,9 @@ fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys, std.sy
             },
         }
     }
+    // A write can synchronously close the bus and fail calls that were already waiting.
+    // There will be no readable socket to wake us for those replies.
+    if !l.sockets.bus.replies.is_empty() { l.replies() }
     if !refused.is_empty() { l.services.refused(mut l.d, refused) }
 }
 

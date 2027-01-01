@@ -147,7 +147,7 @@ test "theme.appearance parses, validates, and infers prefer_dark from background
     assert !forced_light.config.prefer_dark()
 }
 
-test "appearance actions parse and map to Moon icon" {
+test "appearance actions parse" {
     assert parse_action("appearance") == .Some(.Appearance { mode: .Toggle })
     assert parse_action("appearance toggle") == .Some(.Appearance { mode: .Toggle })
     assert parse_action("appearance dark") == .Some(.Appearance { mode: .Dark })
@@ -157,7 +157,21 @@ test "appearance actions parse and map to Moon icon" {
     assert parse_action("appearance sepia") == .None
     assert parse_action("dark") == .None
     assert parse_action("light") == .None
-    assert command_badge("appearance") == .Disc { icon: .Moon }
-    assert command_badge("appearance dark") == .Disc { icon: .Moon }
-    assert command_badge("appearance light") == .Disc { icon: .Moon }
+}
+
+test "launcher and file search are separate Switchblade actions" {
+    for key in [SUPER, ALT] {
+        let cfg = Config.default(key)
+        assert cfg.launcher == "switchblade"
+        assert cfg.lookup(key, KEY_SPACE) == .Apps && cfg.lookup(0, KEY_F2) == .Apps
+        assert cfg.lookup(key, 'e') == .Files
+        assert cfg.action("files") == .Some(.Files)
+        assert cfg.lookup(key, 'i') == .Settings
+    }
+    for old in ["builtin", "", "switchblade"] {
+        let loaded = parse_config("[apps]\nlauncher = \"$old\"", ALT)?
+        assert loaded.problems.is_empty() && loaded.config.launcher == "switchblade"
+    }
+    let custom = parse_config("[apps]\nlauncher = \"fuzzel\"", ALT)?
+    assert custom.config.launcher == "fuzzel" && custom.config.lookup(ALT, 'e') == .Files
 }

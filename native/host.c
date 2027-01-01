@@ -6,7 +6,6 @@
 #include <spawn.h>
 #include <poll.h>
 #include <sys/wait.h>
-#include "dnd.h"
 #include "events.h"
 #include "output.h"
 #include "scene.h"
@@ -181,12 +180,6 @@ int vp_wait(int timeout, Event *out) {
         case EVENT_EXPOSED: scene_forget(-1); break;
         }
         return e.user.code;
-    case SDL_EVENT_DROP_BEGIN:
-    case SDL_EVENT_DROP_POSITION:
-    case SDL_EVENT_DROP_FILE:
-    case SDL_EVENT_DROP_COMPLETE:
-        drag_sdl(&e);
-        return 0;
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return EVENT_QUIT;
     case SDL_EVENT_WINDOW_EXPOSED:

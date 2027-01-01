@@ -18,7 +18,7 @@ struct Fade {
 struct Moment { overlay: Overlay, choice: u64, fade: Fade }
 
 fn fades(o: Overlay) -> bool {
-    popover(o) || o == .Apps || o == .Power || o is .Ask { .. }
+    popover(o) || o == .Power || o is .Ask { .. }
 }
 
 fn Fade.span(f: Fade) -> u64 { if f.closing == .None { OPEN_MS } else { CLOSE_MS } }

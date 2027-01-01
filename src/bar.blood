@@ -154,7 +154,7 @@ fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } 
     }
     let status = blend(t.muted, t.text, 128)
     let mark = d.apps_button()
-    if here { c.feedback(d, mark, .Show { overlay: .Apps }, d.overlay == .Apps) }
+    if here { c.feedback(d, mark, .Apps, false) }
     c.icon(mark, 18, t.text, .Mark)
     let words = c.firm()
     for i in 0..d.desks.len() {

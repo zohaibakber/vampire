@@ -47,7 +47,7 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
     // What stands in the middle of the screen dims the rest. Panels that hang from the bar don't. The screen dims with the
     // key that opens it, before the panel shows, and clears with the key that closes it, while the panel still hides what is
     // under it. So the whole screen is redrawn once each way, and never in a frame that also blends the panel.
-    if here && (d.overlay == .Apps || d.overlay == .Power || d.overlay is .Ask { .. }) { Host.dim(if t.light() { 56 } else { 87 }) }
+    if here && (d.overlay == .Power || d.overlay is .Ask { .. }) { Host.dim(if t.light() { 56 } else { 87 }) }
     c.fill(0, 0, w, h, t.background)
     if serve { c.backdrop(w, h) }
     if serve { Wayland.draw_layers(false) }
@@ -97,7 +97,6 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Sho
         Host.dim(0)
         Host.opacity(d.fade.level)
         match d.face() {
-            .Apps => launcher(c, d, area),
             .Power => power_menu(c, d, area),
             .Quick => quick(c, d, area),
             .Network | .Bluetooth | .Notices => popup(c, d, area),
@@ -144,7 +143,6 @@ fn Desktop.header(d: Desktop) -> i32 {
             let below = d.power_room() + d.dials().len().to_i32() * d.px(58)
             if d.rows.is_empty() { below + d.px(10) } else { below + d.px(56) }
         },
-        .Apps => d.px(HEADER + 34),
         _ => d.px(HEADER + 6),
     }
 }
@@ -167,19 +165,15 @@ fn Desktop.visible_rows(d: Desktop, p: Rect) -> u64 {
 
 fn popover(o: Overlay) -> bool { o == .Network || o == .Bluetooth || o == .Quick || o == .Notices }
 
-priv const LAUNCHER_ROWS: u64 = 8
-
 fn panel(d: Desktop, area: Rect) -> Rect {
     let face = d.face()
     let drops = popover(face)
     let room = Rect { x: 0, y: 0, w: d.width(), h: d.height() }
     let edge = d.px(8)
     if d.width() == 0 { room = area }
-    let w = std.num.min(d.px(if face == .Apps { 750 } else { 360 }), room.w - 2 * edge)
+    let w = std.num.min(d.px(360), room.w - 2 * edge)
     let step = d.row_height()
     let lines = match face {
-        // The launcher keeps its size while its results change.
-        .Apps => LAUNCHER_ROWS,
         .Power => d.acts().len(),
         .Quick => std.num.min(d.rows.len(), 6u64),
         _ => std.num.clamp(d.rows.len(), 1u64, 8u64),
@@ -193,7 +187,7 @@ fn panel(d: Desktop, area: Rect) -> Rect {
         let fit = std.num.max(1, (h - d.header() - d.footing()) / step)
         h = std.num.min(h, d.header() + fit * step + d.footing())
     }
-    let y = if drops { top } else if face == .Apps { top + (most - h) * 43 / 100 } else { top + (most - h) * 2 / 5 }
+    let y = if drops { top } else { top + (most - h) * 2 / 5 }
     let x = if drops { room.x + room.w - edge - w } else { room.x + (room.w - w) / 2 }
     Rect { x, y, w, h }
 }
@@ -257,31 +251,6 @@ priv fn button(c: Canvas, d: Desktop, b: Rect, action: Action, main: bool, label
     c.film(b, 10, if over && d.pressed == action { t.veil(56, 38) } else if over { t.veil(44, 28) } else { rest })
     let left = c.keys(b.x + b.w - c.px(8), b, key)
     c.firm().words(Rect { x: b.x + c.px(14), w: left - b.x - c.px(18), ..b }, if main { t.title() } else { t.text }, label)
-}
-
-priv fn launcher(c: Canvas, d: Desktop, area: Rect) needs { Host } {
-    let t = c.t
-    let p = panel(d, area)
-    c.floating(p, R_FLOAT)
-    let head = Rect { h: c.px(HEADER), ..p }
-    c.header(p.x + c.px(SPINE), head, p.w - 2 * c.px(SPINE), d.query, "Search apps and commands…", d.overlay == .Apps)
-    let first = d.first_row(p)
-    let n = d.hits.len()
-    let label = if d.query.is_empty() { "Suggestions" } else if n == 0 { "" } else if n == 1 { "1 result" } else { "$n results" }
-    c.keycaps().words(Rect { x: p.x + c.px(SPINE), y: p.y + c.px(HEADER + 4), w: p.w - 2 * c.px(SPINE), h: c.px(24) }, t.muted, label)
-    if n == 0 { c.words(d.row_at(p, 0).pad(c.px(7)), t.muted, "Nothing is called “${d.query}”") }
-    for i in 0..std.num.min(d.visible_rows(p), n - std.num.min(first, n)) {
-        let app = d.hits[first + i]
-        let b = d.row_at(p, i)
-        row(c, d, b, d.pick(first + i), d.overlay == .Apps && d.choice == first + i)
-        let badge = app_badge(app, d.apps[app])
-        c.badge(Rect { x: b.x + c.px(7), w: c.px(25), ..b }, 24, badge, d.apps[app].name)
-        let chord = if app < BUILTINS_COUNT { d.cfg.chord(parse_action(COMMANDS[app].1) ?? .Ignore) } else { "" }
-        let right = b.x + b.w - c.px(7)
-        if !chord.is_empty() && b.w >= c.px(300) { right = c.keys(right, b, chord) - c.px(12) }
-        c.words(Rect { x: b.x + c.px(42), w: right - b.x - c.px(42), ..b }, t.text, d.apps[app].name)
-    }
-    c.footer(p, .Mark, "Vampire", [("Open", "Return"), ("Close", "Esc")])
 }
 
 priv fn act_icon(act: Act) -> Icon {

@@ -74,7 +74,7 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Keyboard, title: "Repeat rate", keywords: "speed typing", section: "keyboard", key: "repeat_rate" },
         SettingDef { page: .Keyboard, title: "Repeat delay", keywords: "typing", section: "keyboard", key: "repeat_delay" },
         SettingDef { page: .Shortcuts, title: "Keyboard shortcuts", keywords: "keys hotkeys bindings run command", section: "keys", key: "" },
-        SettingDef { page: .Apps, title: "Launcher", keywords: "switchblade builtin menu app", section: "apps", key: "launcher" },
+        SettingDef { page: .Apps, title: "Launcher", keywords: "switchblade menu app", section: "apps", key: "launcher" },
         SettingDef { page: .Apps, title: "Terminal", keywords: "emulator shell foot kitty", section: "apps", key: "terminal" },
         SettingDef { page: .Apps, title: "Where screenshots go", keywords: "screenshot path folder", section: "screenshot", key: "folder" },
         SettingDef { page: .Apps, title: "Start with Vampire", keywords: "autostart startup session login", section: "session", key: "autostart" },

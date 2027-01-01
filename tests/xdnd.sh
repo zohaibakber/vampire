@@ -24,7 +24,7 @@ if (($# == 0)); then
     compile "$build"
     groups=(
         'wayland_to_x slow_from_x x_to_x'
-        'x_to_wayland toolkit xwayland_dies second_drag next_drag late_leave late_answer action_first text_from_x many_from_x no_nudge shift_over_files'
+        'x_to_wayland toolkit xwayland_dies second_drag next_drag late_leave late_answer action_first text_from_x many_from_x no_nudge'
         'slow_to_x root_requestor last_position abandoned_transfer foreign_requestor actions text_to_x many_to_x flood socket_closes_first popup_drag menu_after_drop touch_cancel escape_stays_home'
     )
     running=()
@@ -886,30 +886,6 @@ no_nudge() {
     [[ $(sed -n '/^dnd_drop$/,$p' "$tmp/dst.log" | grep -c '^ptr_motion') == 0 ]] ||
         fail 'a Wayland window was told of movement that did not happen'
     echo 'PASS: only Xwayland is nudged.'
-}
-
-shift_over_files() {
-    mkdir -p "$tmp/from" "$tmp/into"
-    : >"$tmp/from/thrown.txt"
-    start_x xs source good text/uri-list "file://$tmp/from/thrown.txt"
-    SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" files "$tmp/into" >"$tmp/files.log" 2>&1 &
-    pid[files]=$!
-    pids+=("$!")
-    await 'Files beside the source' has xs 'tile 8 38 508 614'
-    sleep 0.5
-    drag_x xs "${L[@]}"
-    move 666 105
-    await 'over Files' has xs 'over [0-9]+'
-    sleep 0.3
-    [[ $(count xs 'status 1 .*') == 0 ]] || fail 'the Trash took a copy'
-    mouse keydown Shift_L
-    move 564 166
-    await 'the Trash offers to take it' has xs 'status 1 move'
-    mouse up
-    mouse keyup Shift_L
-    await 'moved' has xs 'finished 1 move'
-    await 'it left' test ! -e "$tmp/from/thrown.txt"
-    echo 'PASS: Shift pressed mid-drag reaches Files.'
 }
 
 popup_drag() {

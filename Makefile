@@ -1,8 +1,8 @@
 PROTOCOLS := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
-GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf fractional-scale viewporter wlr-layer-shell ext-data-control wlr-data-control text-input-v3 input-method-v2 virtual-keyboard-v1 presentation-time,native/generated/$(p).c native/generated/$(p).h) native/generated/viewporter-client.h
+GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf fractional-scale viewporter wlr-layer-shell ext-data-control wlr-data-control text-input-v3 input-method-v2 virtual-keyboard-v1 presentation-time,native/generated/$(p).c native/generated/$(p).h)
 
 .PHONY: build prepare check smoke
-build: prepare
+build: prepare switchblade
 	blood build -o vampire
 
 prepare: $(GENERATED)
@@ -34,16 +34,12 @@ native/generated/%.h:
 	mkdir -p $(@D)
 	wayland-scanner server-header $(XML) $@
 
-native/generated/viewporter-client.h:
-	mkdir -p $(@D)
-	wayland-scanner client-header $(PROTOCOLS)/stable/viewporter/viewporter.xml $@
-
 check: prepare
 	blood check
 	blood test
 	blood lint
 
-SMOKE := input popup present layer bus greeter job sound shot notify settings settings_displays appearance files files_drag xwayland dnd xdnd displays scale ime
+SMOKE := input popup present layer bus greeter job sound shot notify settings settings_displays appearance xwayland dnd xdnd displays scale ime
 export VAMPIRE_CHECK_FRAMES := 1
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build
@@ -54,3 +50,15 @@ smoke-bus smoke-sound: export BLOOD_TOOLCHAIN ?= $(shell sed -n 's/^ *toolchain:
 
 $(SMOKE:%=smoke-%): smoke-%:
 	$(if $(wildcard tests/$*.sh),bash tests/$*.sh,python3 tests/$*.py ./vampire)
+
+include packaging/switchblade.env
+SWITCHBLADE_URL := https://github.com/anomalyco/switchblade/releases/download/v$(SWITCHBLADE_VERSION)/switchblade-$(SWITCHBLADE_VERSION)-linux-x64
+
+.PHONY: switchblade
+switchblade:
+	@set -eu; \
+	if test -x $@ && echo '$(SWITCHBLADE_SHA256)  $@' | sha256sum --check --status; then exit 0; fi; \
+	tmp=$$(mktemp ./$@.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
+	curl -fLsS --retry 3 '$(SWITCHBLADE_URL)' -o "$$tmp"; \
+	echo "$(SWITCHBLADE_SHA256)  $$tmp" | sha256sum --check; \
+	chmod 755 "$$tmp"; mv -f "$$tmp" $@

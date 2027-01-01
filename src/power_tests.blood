@@ -32,49 +32,21 @@ test "windows get no input under any overlay" {
     let d = Desktop { screens: [Screen { w: 1040, h: 660 }] }
     d.open(1)
     assert target(d, 0, 500, 300) is .Some(_)
-    for overlay in [Overlay.Apps, Overlay.Power, Overlay.Network, Overlay.Greet, Overlay.Ask { act: .Logout }, Overlay.Locked, Overlay.Asleep] {
+    for overlay in [Overlay.Power, Overlay.Network, Overlay.Greet, Overlay.Ask { act: .Logout }, Overlay.Locked, Overlay.Asleep] {
         d.overlay = overlay
         assert target(d, 0, 500, 300) == .None
     }
 }
 
-test "typing narrows the launcher and Enter runs the choice" {
-    let d = Desktop { apps: command_apps() }
-    d.apps.push(App { name: "Slack", exec: "slack", terminal: false })
-    d.show(.Apps)
-    assert d.hits.len() == BUILTINS_COUNT + 1
-    assert overlay_key(mut d, KEY_ARROW_UP, "") == .Redraw
-    assert overlay_key(mut d, 13, "") == .Launch { app: BUILTINS_COUNT }
-    for key in [115i32, 'l', 'e'] { assert overlay_key(mut d, key, std.text.from_utf8_lossy([key.to_u8()])) == .Redraw }
-    assert d.query == "sle"
-    assert overlay_key(mut d, 13, "") == .Power { act: .Sleep }
-    assert overlay_key(mut d, 'q', "q") == .Redraw
-    assert overlay_key(mut d, 13, "") == .Ignore
-    assert overlay_key(mut d, 8, "") == .Redraw
-    assert overlay_key(mut d, 13, "") == .Power { act: .Sleep }
-}
-
-test "a click opens the launcher row it lands on after scrolling" {
-    let d = Desktop { apps: command_apps() }
-    for i in 0..12u64 { d.apps.push(App { name: "App $i", exec: "true", terminal: false }) }
-    d.show(.Apps)
-    let area = d.area(Screen { w: 1040, h: 660 })
-    d.choice = 11
-    let top = d.row_at(panel(d, area), 0)
-    assert overlay_click(d, area, top.x + 5, top.y + 5, 272) == d.pick(4) && d.pick(4) != d.pick(0)
-    assert overlay_click(d, area, top.x + 5, top.y + 5, 273) == .Ignore
-    assert overlay_click(d, area, 1, 60, 272) == .Show { overlay: .None }
-}
-
-test "shortcuts work from a panel, but typing and closing stay in it" {
+test "shortcuts work from a panel, but navigation and closing stay in it" {
     provide { Wayland } {
         let d = Desktop {}
         d.configure(Config.default(SUPER))
         d.open(1)
-        d.show(.Apps)
-        assert key_down(mut d, Event { key: 'e' }, "e", true) == .Redraw && d.query == "e"
+        d.show(.Power)
+        assert key_down(mut d, Event { key: KEY_ARROW_DOWN }, "", true) == .Redraw && d.choice == 1
         assert key_down(mut d, Event { mods: SUPER, key: 'q' }, "", true) == .Show { overlay: .None }
-        assert d.overlay == .Apps
+        assert d.overlay == .Power
         assert key_down(mut d, Event { mods: SUPER, key: 'e' }, "", true) == d.cfg.lookup(SUPER, 'e')
         assert d.overlay == .None && !(d.cfg.lookup(SUPER, 'e') is .Ignore)
 

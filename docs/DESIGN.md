@@ -3,7 +3,7 @@
 Vampire is a tiling desktop you drive from the keyboard. It looks like one dark sheet with a lamp behind it: near-black
 surfaces, quiet type, one line of light on whatever you are using.
 
-The look grew out of [Switchblade](https://anoma.ly/switchblade/), the launcher Vampire can run. Every Vampire surface is
+The look grew out of [Switchblade](https://anoma.ly/switchblade/), the launcher bundled with Vampire. Every Vampire surface is
 built the way that panel is: something to type into, rows, and a foot that says what the keys do. The manners come from
 macOS. Neither is copied. Vampire has no Dock, no title bars and no window buttons, and it draws its own icons and wallpaper.
 
@@ -64,10 +64,10 @@ colours of your own are kept.
 
 | Thing | Radius | | Measure | Units |
 |---|---|---|---|---|
-| Launcher, panel, preview | 22 | | Bar | 36 |
+| Panel | 22 | | Bar | 36 |
 | Card, lock field | 18 | | Header with the typed line | 56 |
 | Window | 16 | | Foot | 44 |
-| Row | 12 | | Row | 36, 40 in the launcher |
+| Row | 12 | | Row | 36, 40 in panels |
 | Control | 8 | | Edge to row | 12 |
 | Keycap | 5 | | Edge to words | 19 |
 
@@ -97,7 +97,7 @@ name to fill the screen with the window, or the cross that appears beside it to 
 
 **Tiles.** Windows tile with a gap of 8. The program gets the whole tile, cut to its corners.
 
-**Launcher.** 750 wide, a little above the middle. The typed line, then rows with their shortcuts at the end.
+**Launcher.** The mark on the bar opens Switchblade. The file shortcut opens its Search Files view.
 
 **Panels.** 360 wide, under the bar's right end: sound, brightness and battery in one, network, Bluetooth, notifications.
 
@@ -106,13 +106,9 @@ the battery is full there is no time to give, so none is shown. Then a slider fo
 
 **Notifications.** The app's icon, a title, one line, up to two acts. Opening the list puts the cards away.
 
-**Dialogs.** The title is the question. The act is named for what it does. When it can't be undone, as in Files, Return
-is on the safe one.
+**Dialogs.** The title is the question. The act is named for what it does.
 
 **Lock and login.** The time, the date, one field. Nothing else is on the screen.
-
-**Files.** Type to filter. Places are chips, and the one you are in opens to show the folders down to here. Beside the list
-is what you have chosen; Space fills the window with it.
 
 **Settings.** Type to find a setting. Lists open in place of the page and filter as you type. Every change is saved at once and
 can be undone.

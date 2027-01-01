@@ -51,7 +51,7 @@ test "commands from programs do nothing behind the lock or before login" {
     assert d.outside("workspace 2") == .Select { desk: 1, send: false }
     for overlay in [Overlay.Locked, Overlay.Asleep, Overlay.Greet] {
         d.overlay = overlay
-        for command in ["lock", "power", "terminal", "run true", "apps", "reload"] { assert d.outside(command) == .Ignore }
+        for command in ["lock", "power", "terminal", "run true", "apps", "files", "reload"] { assert d.outside(command) == .Ignore }
     }
     d.overlay = .Power
     d.greeter = true

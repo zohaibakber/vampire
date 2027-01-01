@@ -405,7 +405,7 @@ priv fn SettingsApp.leave(mut app: SettingsApp) {
     app.scroll = 0
 }
 
-priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>)
+priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>)
     needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if app.parse_issue is .Some(_) {
@@ -461,7 +461,7 @@ priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wa
 }
 
 fn settings_app(args: Vec<str>) -> u8
-    needs { Host, Ctl, Pictures, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    needs { Host, Ctl, Pictures, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
 {
     let start_page = Page.Appearance
     if args.len() > 2 { std.sys.Stdio.eprintln("usage: vampire settings [PAGE]"); return 1 }
@@ -482,11 +482,11 @@ fn settings_app(args: Vec<str>) -> u8
     app.reload()
     u.focus = SEARCH
 
-    let wants = std.sync.Channel<Want>.new(0)
-    let seen = std.sync.Channel<Seen>.new(0)
+    let wants = std.sync.Channel<str>.new(0)
+    let seen = std.sync.Channel<WallpaperPreview>.new(0)
     scope {
-        let one = fork { peek(wants, seen, "") }
-        let other = fork { peek(wants, seen, "") }
+        let one = fork { load_wallpapers(wants, seen) }
+        let other = fork { load_wallpapers(wants, seen) }
         app.serve(mut u, wants, seen)
         std.sync.Channel.close(wants)
         if app.loading() {
@@ -507,19 +507,19 @@ fn settings_app(args: Vec<str>) -> u8
 
 priv fn SettingsApp.loading(app: SettingsApp) -> bool { app.thumbs.find_index({ t => t.step == .Asked }) is .Some(_) }
 
-priv fn SettingsApp.collect(mut app: SettingsApp, u: Ui, seen: std.sync.Channel<Seen>) needs { Host } {
+priv fn SettingsApp.collect(mut app: SettingsApp, u: Ui, seen: std.sync.Channel<WallpaperPreview>) needs { Host } {
     loop {
         let .Ok(found) = seen.try_recv() else { return }
         for i in 0..app.thumbs.len() {
-            if !same_bytes(app.thumbs[i].path, found.want.path) { continue }
+            if app.thumbs[i].path != found.path { continue }
             app.thumbs[i].step = .Read
-            if found.sight is .Picture { surface } { app.thumbs[i].tex = Host.texture(u.s.canvas.r, surface) }
+            if found.picture is .Some(surface) { app.thumbs[i].tex = Host.texture(u.s.canvas.r, surface) }
         }
-        if found.sight is .Picture { surface } { Host.free_picture(surface) }
+        if found.picture is .Some(surface) { Host.free_picture(surface) }
     }
 }
 
-priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Channel<Want>, seen: std.sync.Channel<Seen>)
+priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Channel<str>, seen: std.sync.Channel<WallpaperPreview>)
     needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     while u.next() {

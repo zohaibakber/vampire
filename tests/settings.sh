@@ -75,13 +75,12 @@ SDL_VIDEO_DRIVER=x11 "$bin" settings 2>"$tmp/settings.log" &
 pids+=("$!")
 app_pid=$!
 
-python3 - "$HOME" "$app_pid" "$bin" "$tmp/vampire-$srv_pid.sock" <<'PY'
+python3 - "$HOME" "$app_pid" <<'PY'
 import os, re, subprocess, sys, time
 from ctypes import *
 
 home = sys.argv[1]
 app_pid = int(sys.argv[2])
-vampire, sock = sys.argv[3:]
 cfg_path = os.path.join(home, '.config', 'vampire', 'vampire.toml')
 wall_path = os.path.join(home, 'Pictures', 'wall.bmp')
 
@@ -156,11 +155,6 @@ def holds(wid, colour, left, top, wide, tall):
     found = any(x.XGetPixel(img, i, j) & 0xFFFFFF == colour for i in range(wide) for j in range(0, tall, 4))
     x.XDestroyImage(img)
     return found
-
-# The accent is only on what you are typing into, so the launcher is where the desktop shows it.
-x.XRaiseWindow(d, vamp_win); x.XSync(d, 0)
-subprocess.run([vampire, 'ctl', 'apps'], check=True, env=os.environ | {'VAMPIRE_SOCKET': sock})
-until('the first accent', lambda: holds(vamp_win, 0xFF617B, 100, 40, 400, 200))
 
 x.XRaiseWindow(d, set_win); x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0); time.sleep(0.15)
 OX, OY = win_origin(set_win)
@@ -251,15 +245,8 @@ print("PASS: vampire.toml matches exact expected text after colour, wallpaper, s
 
 x.XRaiseWindow(d, vamp_win)
 x.XSync(d, 0)
-deadline = time.monotonic() + 3.5
-picked = False
-while time.monotonic() < deadline:
-    if holds(vamp_win, 0x9B7BF0, 100, 40, 400, 200):
-        picked = True
-        break
-    time.sleep(0.1)
-assert picked, f"vampire --serve did not reload accent colour"
-print("PASS: running vampire --serve reloaded the configuration and painted the violet accent.")
+until('the saved wallpaper on the running desktop', lambda: read_pixel(vamp_win, 400, 300) == 0xC04090)
+print("PASS: running vampire --serve reloaded the configuration and painted the chosen wallpaper.")
 
 x.XRaiseWindow(d, set_win); x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0)
 for gone in ('"Mod+T"', 'gap = 32', 'wallpaper =', 'violet'):

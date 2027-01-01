@@ -42,8 +42,7 @@ test "scaled controls fit their panels and their centres select the drawn action
             }
             edge = b.x
         }
-        d.apps = command_apps()
-        for overlay in [Overlay.Apps, Overlay.Power, Overlay.Quick, Overlay.Network, Overlay.Bluetooth, Overlay.Notices] {
+        for overlay in [Overlay.Power, Overlay.Quick, Overlay.Network, Overlay.Bluetooth, Overlay.Notices] {
             d.show(overlay)
             let p = panel(d, area)
             assert p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h

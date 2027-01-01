@@ -4,7 +4,7 @@ namespace vampire
 enum Act { Lock, Sleep, Logout, Restart, Shutdown }
 
 @derive(Copy, Eq, Show)
-enum Overlay { None, Apps, Power, Network, Bluetooth, Quick, Notices, Ask { act: Act }, Locked, Asleep, Greet, Shoot }
+enum Overlay { None, Power, Network, Bluetooth, Quick, Notices, Ask { act: Act }, Locked, Asleep, Greet, Shoot }
 
 fn Overlay.secure(o: Overlay) -> bool { o == .Locked || o == .Asleep || o == .Greet }
 

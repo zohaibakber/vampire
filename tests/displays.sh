@@ -48,7 +48,7 @@ export XDG_RUNTIME_DIR=$tmp HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 mkdir -p "$XDG_CONFIG_HOME/vampire"
 settings() {
-    printf '[theme]\nwallpaper = "none"\n[apps]\nlauncher = "builtin"\n%b' "${1:-}" >"$XDG_CONFIG_HOME/vampire/vampire.toml"
+    printf '[theme]\nwallpaper = "none"\n%b' "${1:-}" >"$XDG_CONFIG_HOME/vampire/vampire.toml"
 }
 settings
 plug() {

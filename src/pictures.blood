@@ -47,6 +47,8 @@ fn open_picture(path: str, box_w: i32, box_h: i32) -> Option<Surface> needs { Ho
     } catch { std.sys.IoError { .. } => return .None }
 }
 
+priv fn same_bytes(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) == .Equal }
+
 fn is_jpeg(b: [u8]) -> bool { b.len() >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff }
 
 fn measure(b: [u8]) -> Option<Frame> {
@@ -129,4 +131,29 @@ priv fn exif_turn(b: [u8]) -> u32 {
         return if turn >= 1 && turn <= 8 { turn } else { 1 }
     }
     1
+}
+
+struct WallpaperPreview { path: str, picture: Option<Surface> }
+
+fn load_wallpapers(wants: std.sync.Channel<str>, seen: std.sync.Channel<WallpaperPreview>) needs { Pictures, std.sys.Fs } {
+    loop {
+        let .Ok(path) = try wants.recv() else { break }
+        let picture: Option<Surface> = .None
+        if (try std.sys.Fs.resolve(path)) is .Ok(file)
+            && (try std.sys.Fs.read_regular_bounded_nofollow(file, PICTURE_MOST)) is .Ok(data)
+            && measure(data) is .Some(frame) {
+            picture = frame.decode(data, 512, 512)
+        }
+        let _ = seen.try_send(WallpaperPreview { path, picture })
+    }
+}
+
+fn draw_filling(u: Ui, t: Texture, at: Rect, radius: i32) needs { Host } {
+    let b = u.screen(at)
+    let w = 0.0f32
+    let h = 0.0f32
+    if !Host.texture_size(t, mut w, mut h) || b.w < 1 || b.h < 1 { return }
+    let scale = std.num.min(w / b.w.to_f32(), h / b.h.to_f32())
+    let from = BoxF { x: (w - b.w.to_f32() * scale) / 2.0, y: (h - b.h.to_f32() * scale) / 2.0, w: b.w.to_f32() * scale, h: b.h.to_f32() * scale }
+    Host.photo(u.s.canvas.r, t, from, BoxF { x: b.x.to_f32(), y: b.y.to_f32(), w: b.w.to_f32(), h: b.h.to_f32() }, u.s.canvas.px(radius))
 }

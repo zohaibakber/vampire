@@ -74,7 +74,7 @@ fn Canvas.rim(c: Canvas, b: Rect, radius: i32, strong: bool) needs { Host } {
     Host.rim(c.r, b.x, b.y, b.w, b.h, c.px(radius), if strong { std.num.max(1, c.px(1)) } else { c.hair() }, c.px(40), top, low)
 }
 
-// What sits above the tiles: the launcher, panels and dialogs. It is opaque, so nothing behind it is read back or blurred.
+// What sits above the tiles: panels and dialogs. It is opaque, so nothing behind it is read back or blurred.
 fn Canvas.floating(c: Canvas, p: Rect, radius: i32) needs { Host } {
     c.shadow(p, radius, 18, 56, if c.t.light() { 51 } else { 158 })
     c.round(p, radius, c.t.background)
@@ -188,16 +188,6 @@ fn Canvas.act_width(c: Canvas, does: str, chord: str) -> i32 needs { Host } {
 fn Canvas.caret(c: Canvas, x: i32, b: Rect, tall: i32) needs { Host } {
     let h = c.px(tall)
     Host.round_box(c.r, x, b.y + (b.h - h) / 2, std.num.max(1, c.px(7) / 4), h, 1, 0xFF000000 | c.t.accent)
-}
-
-// What you type into sits at the top of a surface, large and with no box around it.
-fn Canvas.header(c: Canvas, x: i32, b: Rect, w: i32, typed: str, empty: str, typing: bool) needs { Host } {
-    let big = c.search()
-    let at = Rect { x, w, ..b }
-    let wide = std.num.min(w, big.width(typed))
-    if typed.is_empty() { big.words(at, c.t.muted, empty) }
-    else { big.label_tail(x, b.y + (b.h - Host.tall(big.font)) / 2, w, c.t.text, typed) }
-    if typing { c.caret(x + wide - if typed.is_empty() { c.px(3) } else { 0 }, b, 22) }
 }
 
 fn Canvas.toggle(c: Canvas, b: Rect, on: bool, stretch: i32) needs { Host } {

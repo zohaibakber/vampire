@@ -2,7 +2,6 @@ namespace vampire
 
 priv const USAGE: str = "usage: vampire [--serve | --greeter | --preview | --layout]
        vampire settings [PAGE] open the settings window
-       vampire files [FOLDER]  open the file manager
        vampire ctl COMMAND     run a command in this desktop, such as \"lock\" or \"workspace 2\"
        vampire check [FILE]    report mistakes in the configuration"
 
@@ -13,10 +12,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.F
         "--serve" if args.len() == 1 => provide { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal } { run(.Desktop) },
         "--greeter" if args.len() == 1 => provide { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal } { run(.Greeter) },
         "--preview" if args.len() == 1 => provide { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal } { run(.Preview) },
-        "settings" => provide { Host, Ctl, Pictures, std.os.Libc, std.os.FdAtSys, std.tasks.PoolTasks, std.sys.SystemProcess } { settings_app(args) },
-        "files" if args.len() <= 2 => provide { Host, Dnd, Jobs, Posix, Pictures, std.os.Libc, std.os.FdAtSys, std.tasks.PoolTasks } {
-            files(std.os.args_bytes())
-        },
+        "settings" => provide { Host, Ctl, Pictures, std.os.Libc, std.tasks.PoolTasks, std.sys.SystemProcess } { settings_app(args) },
         "auth" => provide { Auth } { authenticate(args)? },
         "ctl" if args.len() > 1 => provide { Ctl } { control(args)? },
         "check" if args.len() <= 2 => check_config(if args.len() == 2 { [args[1].clone()] } else { config_paths() }),
@@ -188,8 +184,11 @@ priv fn run(mode: Mode) -> u8
     d.login.user = std.sys.Env.var("USER") ?? ""
     d.program = std.sys.Fs.resolve("/proc/self/exe") ?? "vampire"
     query_sleep(mut d)
-    choose_launcher(mut d)
-    if d.launcher == "switchblade --toggle" { d.launch("switchblade --background") }
+    if d.cfg.terminal.is_empty() { d.cfg.terminal = find_terminal() }
+    if d.standalone && d.cfg.launcher == "switchblade" {
+        let cmd = d.switchblade("--background")
+        d.launch(cmd)
+    }
     let xm = std.sys.Env.var("XMODIFIERS") ?? ""
     if should_autostart_fcitx5(d.standalone, d.cfg.autostart, xm) && !find_program(["fcitx5"]).is_empty() {
         if xm.is_empty() { let _ = Host.environment("XMODIFIERS=@im=fcitx\0") }
@@ -207,16 +206,14 @@ fn report(mut d: Desktop, problems: Vec<str>) needs { std.sys.Stdio } {
     }
 }
 
-fn choose_launcher(mut d: Desktop) needs { Wayland, std.sys.Fs, std.sys.Env } {
-    let wanted = d.cfg.launcher.clone()
-    d.launcher = match wanted {
-        "" | "builtin" => "",
-        "switchblade" => if !Wayland.dmabuf() || find_program(["switchblade"]).is_empty() { "" } else { "switchblade --toggle" },
-        _ => wanted,
-    }
-    if d.cfg.terminal.is_empty() {
-        d.cfg.terminal = find_terminal()
-    }
+// vp_launch runs commands through sh. Keep a bundle path with spaces or quotes one argument.
+fn shell_path(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
+
+fn Desktop.switchblade(d: Desktop, action: str) -> str {
+    let dir = std.path.parent(d.program) ?? "."
+    let binary = shell_path(std.path.join(dir, "switchblade"))
+    // A nested desktop must never summon a panel on the host's display.
+    "$binary --socket \"$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY-switchblade.sock\" $action"
 }
 
 priv fn start(move look: Look, move d: Desktop, serve: bool) -> u8

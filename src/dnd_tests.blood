@@ -33,7 +33,7 @@ test "touch activates panel controls and reaches the top right of a tile" {
     d.open(2)
     let area = d.work()
     let apps = d.apps_button()
-    assert touch_shell_down(mut d, apps.x + 10, apps.y + 10) == (.Shell, .Show { overlay: .Apps })
+    assert touch_shell_down(mut d, apps.x + 10, apps.y + 10) == (.Shell, .Apps)
     let pwr = d.clock(1040)
     assert touch_shell_down(mut d, pwr.x + 10, pwr.y + 10) == (.Shell, .Show { overlay: .Power })
     let desk2 = d.desk_button(1, 1040)

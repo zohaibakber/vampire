@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Files
-Comment=Browse folders and manage files
-Exec=vampire files %u
-Icon=system-file-manager
-Categories=System;FileTools;FileManager;
-MimeType=inode/directory;
-StartupNotify=false

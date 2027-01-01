@@ -28,30 +28,6 @@ struct Event {
 const ON_DESKTOP: i32 = -1
 const MOVED: i32 = -2
 
-@repr(C) @derive(Copy)
-struct DragState {
-    x: i32 = 0, y: i32 = 0
-    offered: u32 = 0, action: u32 = 0
-    flags: u32 = 0
-    entered: u32 = 0
-}
-
-const DRAG_OVER: u32 = 1
-const DRAG_OWN: u32 = 2
-const DRAG_FILES: u32 = 4
-const DRAG_DROPPED: u32 = 8
-const DRAG_ENDED: u32 = 16
-
-extern service Dnd {
-    fn setup(win: Window) -> bool = "drag_setup"
-    fn stop() = "drag_teardown"
-    fn begin(icon: Renderer, uris: [u8], text: [u8], actions: u32) -> bool = "drag_begin"
-    fn poll(mut state: DragState) = "drag_poll"
-    fn data() -> std.ffi.CStr = "drag_data"
-    fn answer(actions: u32, preferred: u32) = "drag_answer"
-    fn finish(done: bool) = "drag_finish"
-}
-
 extern service Host {
     fn display_scale(win: Window) -> f32 = "SDL_GetWindowDisplayScale"
     fn init(flags: u32) -> bool = "SDL_Init"
@@ -263,7 +239,6 @@ extern service Wayland {
     fn layer_pointer(slot: i32, x: i32, y: i32, above: bool) -> bool = "vp_layer_pointer"
     fn layer_focused() -> bool = "vp_layer_focused"
     fn exclusive(mut top: i32, mut right: i32, mut bottom: i32, mut left: i32) = "vp_exclusive"
-    fn dmabuf() -> bool = "vp_dmabuf"
     fn inhibited() -> bool = "vp_inhibited"
     fn draw_drag_icon() = "vp_draw_drag_icon"
     fn dragging() -> bool = "clipboard_dragging"

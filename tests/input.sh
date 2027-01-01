@@ -53,7 +53,17 @@ pids+=("$!")
 await 'Xvfb' test -s "$tmp/display"
 export DISPLAY=:$(<"$tmp/display")
 
-SDL_VIDEO_DRIVER=x11 "$root/vampire" --serve 2>"$tmp/server.log" &
+# Exercise the bundled path and the command arguments without a GPU or a user session.
+bundle="$tmp/Vampire's desktop"
+mkdir "$bundle"
+cp "$root/vampire" "$bundle/vampire"
+cat >"$bundle/switchblade" <<'SH'
+#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = --socket ] && [ "$2" = "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY-switchblade.sock" ] || exit 1
+echo "$3" >>"$XDG_RUNTIME_DIR/switchblade.log"
+SH
+chmod +x "$bundle/switchblade"
+SDL_VIDEO_DRIVER=x11 "$bundle/vampire" --serve 2>"$tmp/server.log" &
 pids+=("$!")
 socket=vampire-$!
 await 'the Wayland socket' has server "WAYLAND_DISPLAY=$socket"
@@ -171,9 +181,12 @@ kill -0 "$right_pid" && focused right ||
     { echo 'FAIL: a click beside or below the bar buttons acted' >&2; exit 1; }
 
 tap 22 18
-await 'the launcher to take the keyboard' eval '! focused right'
-"$tmp/probe" key Escape
-await 'focus back from the launcher' focused right
+await 'the bar to toggle Switchblade' has switchblade '--toggle'
+"$tmp/probe" key F2
+await 'F2 to toggle Switchblade again' seen switchblade '--toggle' 2
+VAMPIRE_SOCKET="$tmp/$socket.sock" "$root/vampire" ctl files
+await 'Switchblade file search' has switchblade 'switchblade://command/search_files'
+focused right || { echo 'FAIL: Vampire opened an overlay' >&2; exit 1; }
 
 tap 1005 18
 await 'the power menu from the bar' eval '! focused right'

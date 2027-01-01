@@ -35,7 +35,7 @@ run() {
     sleep 1
     xdotool windowfocus "$(xdotool search --onlyvisible --name Vampire | head -1)"
     for _ in 1 2 3; do
-        WAYLAND_DISPLAY=vampire-$server SDL_VIDEO_DRIVER=wayland "$1" files "$root/src" >/dev/null 2>&1 &
+        WAYLAND_DISPLAY=vampire-$server SDL_VIDEO_DRIVER=wayland "$1" settings >/dev/null 2>&1 &
         pids+=($!)
         sleep 1.2
     done
@@ -45,8 +45,8 @@ run() {
     sleep 10
     echo "idle $(($(ticks) - before))" >>"$tmp/$2.facts"
     awk '/^Pss:/ { print "memory", int($2 / 1024) }' "/proc/$server/smaps_rollup" >>"$tmp/$2.facts"
-    say open; for _ in 1 2 3 4 5 6; do key alt+space 0.35; key Escape 0.35; done
-    say skip; key alt+space 0.4
+    say open; for _ in 1 2 3 4 5 6; do key F3 0.35; key Escape 0.35; done
+    say skip; key ctrl+f 0.4
     say type; for _ in 1 2 3; do for k in f i l e BackSpace BackSpace Down Up; do key "$k"; done; done
     say skip; key Escape 0.4
     say focus; for _ in {1..20}; do key alt+j 0.08; done

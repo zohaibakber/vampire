@@ -31,7 +31,7 @@ test "panels without a bar sit in the corner itself" {
     assert d.shell_hit(1020, 10) == overlay_click(d, hidden, 1020, 10, 272)
 }
 
-test "a popover grows with its rows and the launcher and power menu stay centred" {
+test "a popover grows with its rows and the power menu stays centred" {
     let d = busy_desk()
     let area = d.work()
     d.show(.Notices)
@@ -40,7 +40,7 @@ test "a popover grows with its rows and the launcher and power menu stay centred
     for i in 0..12u64 { d.rows.push(Row { title: "Note $i" }) }
     let full = panel(d, area)
     assert d.visible_rows(full) == 8 && full.y == empty.y && full.h == empty.h + 7 * d.row_height()
-    for overlay in [Overlay.Apps, Overlay.Power, Overlay.Ask { act: .Restart }] {
+    for overlay in [Overlay.Power, Overlay.Ask { act: .Restart }] {
         d.show(overlay)
         let p = panel(d, area)
         assert p.x - area.x == area.x + area.w - p.x - p.w
@@ -61,15 +61,13 @@ test "another status icon switches popovers in one click and the same icon dismi
     d.show(.Quick)
     d.prompt = .Some(Prompt { title: "Password", detail: "", entry: true, secret: true })
     assert overlay_click(d, area, network.x + 5, network.y + 5, 272) == .Respond { accept: false }
-    for overlay in [Overlay.Apps, Overlay.Power] {
-        d.show(overlay)
-        assert overlay_click(d, area, network.x + 5, network.y + 5, 272) == .Show { overlay: .None }
-    }
+    d.show(.Power)
+    assert overlay_click(d, area, network.x + 5, network.y + 5, 272) == .Show { overlay: .None }
 }
 
 test "a press only acts when released on the same control" {
     let d = busy_desk()
-    let open = Action.Show { overlay: .Apps }
+    let open = Action.Apps
     assert d.arm(open) == .Redraw && d.commit_press(.Show { overlay: .Power }) == .Redraw
     assert d.arm(open) == .Redraw
     d.cancel_press()
@@ -103,7 +101,7 @@ test "a second click or tap cannot confirm, cancel or close again straight away"
 test "panels fade in and out from whatever is on screen" {
     let d = busy_desk()
     let closed = d.moment()
-    d.show(.Apps)
+    d.show(.Power)
     d.transition(closed, 1000)
     assert d.fade.running && d.fade.alpha(1000) == 0 && d.fade.alpha(1000 + OPEN_MS) == 255
     let midway = d.fade.alpha(1040)
@@ -114,15 +112,15 @@ test "panels fade in and out from whatever is on screen" {
     let chosen = d.moment()
     d.show(.None)
     d.transition(chosen, 1040)
-    assert d.face() == .Apps && d.fade.choice == 9 && d.fade.alpha(1040) == midway
+    assert d.face() == .Power && d.fade.choice == 9 && d.fade.alpha(1040) == midway
     assert d.fade.alpha(1040 + CLOSE_MS) == 0
-    assert open.overlay == .Apps
+    assert open.overlay == .Power
 
     let closing = d.moment()
     let seen = d.fade.alpha(1070)
-    d.show(.Apps)
+    d.show(.Power)
     d.transition(closing, 1070)
-    assert d.face() == .Apps && d.fade.closing == .None && d.fade.alpha(1070) == seen
+    assert d.face() == .Power && d.fade.closing == .None && d.fade.alpha(1070) == seen
 
     d.step_fade(1070 + OPEN_MS)
     assert !d.fade.running && d.fade.level == 255
@@ -152,20 +150,18 @@ test "locking and reduced motion leave nothing fading behind" {
 
 test "apps get a picture of their kind or their initials" {
     let plain = App { name: "Gnu Image Editor", exec: "gimp", terminal: false }
-    assert app_badge(BUILTINS_COUNT, App { kinds: "Graphics;", ..plain.clone() }) == .Picture { of: .Photos }
-    assert app_badge(BUILTINS_COUNT, App { name: "Football", exec: "f", terminal: false }) == .Initials
-    assert app_badge(BUILTINS_COUNT, App { name: "Vim", exec: "vim", terminal: true }) == .Picture { of: .Terminal }
+    assert app_badge(App { kinds: "Graphics;", ..plain.clone() }) == .Picture { of: .Photos }
+    assert app_badge(App { name: "Football", exec: "f", terminal: false }) == .Initials
+    assert app_badge(App { name: "Vim", exec: "vim", terminal: true }) == .Picture { of: .Terminal }
     assert monogram(plain.name) == "GI" && monogram("élan") == "É" && monogram("") == ""
-    for i in 0..BUILTINS_COUNT { assert app_badge(i, command_apps()[i]) != .Disc { icon: .Apps } }
 }
 
 test "a window goes by its app's name and falls back to its title" {
-    let d = Desktop { apps: command_apps() }
+    let d = Desktop {}
     d.apps.push(App { name: "Web Browser", exec: "b", terminal: false, kinds: "Network;WebBrowser;", id: "org.example.browser" })
     assert d.owner("org.example.browser", "A page") == Owner { name: "Web Browser", badge: .Picture { of: .Web } }
     assert d.owner("foot", "~") == Owner { name: "Terminal", badge: .Picture { of: .Terminal } }
     assert d.owner("", "Untitled") == Owner { name: "Untitled", badge: .Initials }
-    assert d.owner("vampire-files", "Pictures").name == "Files"
 }
 
 @budget(max_heap_allocs: 0)

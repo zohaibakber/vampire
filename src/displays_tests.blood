@@ -168,7 +168,7 @@ test "Host.wait and native code agree on what an event is called" {
         ("SLEEPING", SLEEPING), ("WOKE", WOKE), ("LOCK_ASKED", LOCK_ASKED), ("DISPLAYS", DISPLAYS),
         ("SOUND", SOUND_NEWS), ("SHOT_SAVED", SHOT_SAVED), ("TOUCH_DOWN", TOUCH_DOWN), ("TOUCH_UP", TOUCH_UP),
         ("TOUCH_MOTION", TOUCH_MOTION), ("TOUCH_CANCEL", TOUCH_CANCEL), ("TOUCH_CHANGED", TOUCH_CHANGED),
-        ("TEXT_INPUT", TEXT_INPUT), ("TEXT_EDIT", TEXT_EDIT), ("DRAGGED", DRAGGED), ("DEVICE", DEVICE_NEWS),
+        ("TEXT_INPUT", TEXT_INPUT), ("TEXT_EDIT", TEXT_EDIT), ("DEVICE", DEVICE_NEWS),
     ]
     let seen: Vec<i32> = []
     for line in text.split("\n") {

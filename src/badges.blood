@@ -1,33 +1,8 @@
 namespace vampire
 
-// How an app or a command is shown: with a picture, or with a line icon in a quiet disc.
+// Window and notification icons.
 @derive(Copy, Eq, Show)
-enum Badge { Picture { of: Picture }, Disc { icon: Icon }, Initials }
-
-fn command_badge(action: str) -> Badge {
-    match action {
-        "files" => .Picture { of: .Files },
-        "settings" => .Picture { of: .Settings },
-        "terminal" => .Picture { of: .Terminal },
-        "calculator" => .Picture { of: .Calculator },
-        "monitor" => .Picture { of: .Monitor },
-        "screenshot" | "screenshot screen" | "screenshot window" => .Disc { icon: .Camera },
-        "brightness up" | "brightness down" => .Disc { icon: .Sun },
-        "lock" => .Disc { icon: .Lock },
-        "sleep" | "quiet" | "appearance" | "appearance toggle" | "appearance dark" | "appearance light" | "dark mode" | "light mode" => .Disc { icon: .Moon },
-        "logout" => .Disc { icon: .Exit },
-        "restart" | "reload" => .Disc { icon: .Restart },
-        "shutdown" | "power" => .Disc { icon: .Power },
-        "network" => .Disc { icon: .Network },
-        "bluetooth" => .Disc { icon: .Bluetooth },
-        "quick" | "sound" | "volume up" | "volume down" | "media play" | "media next" | "media previous" => .Disc { icon: .Sound },
-        "volume mute" | "volume mic" => .Disc { icon: .Mute },
-        "notifications" => .Disc { icon: .Bell },
-        "maximize" | "focus next" => .Disc { icon: .Zoom },
-        "close" => .Disc { icon: .Close },
-        _ => .Disc { icon: .Apps },
-    }
-}
+enum Badge { Picture { of: Picture }, Initials }
 
 priv const KINDS: [(str, Picture); 13] = [
     ("TerminalEmulator", .Terminal), ("FileManager", .Files), ("WebBrowser", .Web), ("Email", .Mail), ("Calculator", .Calculator),
@@ -52,8 +27,7 @@ priv fn picture_named(word: str) -> Option<Picture> {
     }
 }
 
-fn app_badge(i: u64, app: App) -> Badge {
-    if i < BUILTINS_COUNT { return command_badge(COMMANDS[i].1) }
+fn app_badge(app: App) -> Badge {
     if app.terminal { return .Picture { of: .Terminal } }
     for pair in KINDS {
         for kind in app.kinds.split(";") { if kind == pair.0 { return .Picture { of: pair.1 } } }
@@ -70,16 +44,15 @@ struct Owner { name: str, badge: Badge }
 
 fn Desktop.owner(d: Desktop, app: str, title: str) -> Owner {
     match app {
-        "vampire-files" => return Owner { name: "Files", badge: .Picture { of: .Files } },
         "vampire-settings" => return Owner { name: "Settings", badge: .Picture { of: .Settings } },
         _ => {},
     }
     let parts = app.split(".")
     let short = std.text.lower(parts[parts.len() - 1])
     if !short.is_empty() {
-        for i in BUILTINS_COUNT..d.apps.len() {
+        for i in 0..d.apps.len() {
             let known = d.apps[i]
-            if known.id == app || std.text.lower(known.name) == short { return Owner { name: known.name.clone(), badge: app_badge(i, known) } }
+            if known.id == app || std.text.lower(known.name) == short { return Owner { name: known.name.clone(), badge: app_badge(known) } }
         }
     }
     let name = if !title.is_empty() { title.clone() } else if !app.is_empty() { app.clone() } else { "Window" }
@@ -91,7 +64,6 @@ fn Desktop.owner(d: Desktop, app: str, title: str) -> Owner {
 fn Canvas.badge(c: Canvas, b: Rect, size: i32, badge: Badge, name: str) needs { Host } {
     match badge {
         .Picture { of } => c.picture(b, size, of),
-        .Disc { icon } => c.disc(b, size, icon),
         .Initials => c.initials(b, size, name),
     }
 }

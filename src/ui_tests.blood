@@ -214,37 +214,6 @@ test "a button cancels when released outside or on blur" {
     }
 }
 
-test "files keeps focus on an armed button until release, then returns focus to the list" {
-    provide { Host, std.sys.MemFs, std.sys.Env.Test } {
-        let u = offscreen()?
-        u.focus = LIST
-        // Pressing a button keeps focus on it while armed.
-        u.push(50, 20)
-        assert !u.button(8, SPOT, "Name", false)
-        assert !files_resets_focus(u, false)
-        assert u.focus == 8
-        u.end()
-        // Releasing activates the button and then resets focus back to LIST.
-        u.release(50, 20)
-        assert u.button(8, SPOT, "Name", false)
-        assert files_resets_focus(u, false)
-        u.focus = LIST
-        u.end()
-        // Pressing non-button space resets focus immediately; blocked/typing/Tab preserve focus.
-        u.focus = 8
-        u.push(400, 400)
-        let _ = u.button(8, SPOT, "Name", false)
-        assert u.armed == 0 && files_resets_focus(u, false)
-        assert !files_resets_focus(u, true)
-        u.blocked = true
-        assert !files_resets_focus(u, false)
-        u.blocked = false
-        u.press(KEY_TAB, 0)
-        assert !files_resets_focus(u, false)
-        u.close()
-    }
-}
-
 test "a scrolled list stays within its content" {
     provide { Host, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?

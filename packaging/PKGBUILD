@@ -1,15 +1,18 @@
 pkgname=vampire
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='A Wayland desktop with its own compositor, shell and greeter'
 arch=(x86_64)
-license=(custom)
+license=(custom MIT)
+options=(!strip !debug)
 depends=(libxcb sdl3 sdl3_ttf wayland libxkbcommon libinput systemd systemd-libs pam
          fontconfig glib2 libdrm mesa libjpeg-turbo libwebp libpulse dbus noto-fonts greetd
-         xdg-desktop-portal)
+         xdg-desktop-portal cairo curl freetype2 harfbuzz hicolor-icon-theme libgcc libpng
+         vulkan-icd-loader xdg-utils)
 makedepends=(wayland wayland-protocols)
 optdepends=('xorg-xwayland: X11 applications' 'foot: terminal'
-            'xdg-utils: open the settings file in your editor'
+            'vulkan-driver: GPU rendering for Switchblade'
+            'wl-clipboard: clipboard support in Switchblade'
             'xdg-desktop-portal-gtk: file chooser and other portals')
 backup=(etc/pam.d/vampire etc/xdg/vampire/greetd.toml)
 

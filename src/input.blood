@@ -1,9 +1,6 @@
 namespace vampire
 
 @derive(Copy, Eq, Show)
-enum Own { Files, Settings }
-
-@derive(Copy, Eq, Show)
 enum AppearanceMode { Toggle, Dark, Light }
 
 @derive(Copy, Eq, Show)
@@ -11,8 +8,7 @@ enum Action {
     Ignore, Redraw, Exit, Open, Close, Cycle, Terminal, Calculate, Monitor, Zoom,
     Select { desk: u64, send: bool },
     Focus { index: u64 },
-    Launch { app: u64 },
-    Start { app: Own },
+    Apps, Files, Settings,
     Power { act: Act },
     Confirm { act: Act },
     Show { overlay: Overlay },
@@ -64,12 +60,6 @@ fn click(d: Desktop, area: Rect, x: i32, y: i32) -> Action {
     .Focus { index }
 }
 
-fn command_apps() -> Vec<App> {
-    let apps: Vec<App> = []
-    for i in 0..BUILTINS_COUNT { apps.push(App { name: COMMANDS[i].0.clone(), exec: "", terminal: false }) }
-    apps
-}
-
 const ACTS: [Act; 5] = [.Lock, .Sleep, .Logout, .Restart, .Shutdown]
 const GREETER_ACTS: [Act; 3] = [.Sleep, .Restart, .Shutdown]
 
@@ -77,11 +67,6 @@ fn Desktop.acts(d: Desktop) -> Vec<Act> { if d.greeter { GREETER_ACTS.to_vec() }
 
 fn Desktop.pick(d: Desktop, row: u64) -> Action {
     match d.overlay {
-        .Apps => {
-            if row >= d.hits.len() { return .Ignore }
-            let i = d.hits[row]
-            if i < BUILTINS_COUNT { parse_action(COMMANDS[i].1) ?? .Ignore } else { .Launch { app: i } }
-        },
         .Power => if row < d.acts().len() { .Power { act: d.acts()[row] } } else { .Ignore },
         .Quick => {
             let dials = d.dials().len()
@@ -131,7 +116,6 @@ priv fn Desktop.turned(d: Desktop, up: bool) -> Action {
 
 fn Desktop.lines(d: Desktop) -> u64 {
     match d.overlay {
-        .Apps => d.hits.len(),
         .Power => d.acts().len(),
         .Quick => d.dials().len() + d.rows.len(),
         .Network | .Bluetooth | .Notices => d.rows.len(),
@@ -208,16 +192,7 @@ fn overlay_key(mut d: Desktop, key: i32, typed: str) -> Action {
         KEY_ARROW_DOWN | KEY_TAB if rows > 0 => { d.choice = (d.choice + 1) % rows },
         KEY_ARROW_LEFT | KEY_ARROW_RIGHT if d.overlay == .Quick => return d.turned(key == KEY_ARROW_RIGHT),
         'm' if d.overlay == .Quick => return .Mute,
-        _ => {
-            if d.overlay != .Apps { return .Ignore }
-            if key == KEY_BACKSPACE {
-                if d.query.is_empty() { return .Ignore }
-                d.query = drop_last(d.query)
-            } else if !typed.is_empty() {
-                d.query.push(typed)
-            } else { return .Ignore }
-            d.filter()
-        },
+        _ => return .Ignore,
     }
     .Redraw
 }
@@ -384,7 +359,7 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
 }
 
 fn Desktop.bar_click(d: Desktop, x: i32, y: i32) -> Action {
-    if d.apps_button().contains(x, y) { return .Show { overlay: .Apps } }
+    if d.apps_button().contains(x, y) { return .Apps }
     for i in 0..d.desks.len() {
         if d.desk_button(i, d.width()).contains(x, y) { return .Select { desk: i, send: false } }
     }

@@ -66,8 +66,6 @@ struct Desktop {
     choice: u64 = 0
     apps: Vec<App> = []
     apps_stamp: str = ""
-    query: str = ""
-    hits: Vec<u64> = []
     sleep: Sleep = .Unknown
     calc: Calculator = Calculator {}
     monitor: Monitor = Monitor {}
@@ -85,7 +83,6 @@ struct Desktop {
     greeter: bool = false
     standalone: bool = false
     program: str = "vampire"
-    launcher: str = ""
 }
 
 fn Desktop.active(d: Desktop) -> u64 { d.screens[d.on].desk }
@@ -199,12 +196,6 @@ fn Desktop.summon(mut d: Desktop, id: u64) {
     d.open(id)
 }
 
-fn Desktop.filter(mut d: Desktop) {
-    d.cancel_press()
-    d.hits = search(d.apps, d.query)
-    d.choice = 0
-}
-
 fn Desktop.show(mut d: Desktop, overlay: Overlay) {
     if overlay.secure() || d.overlay.secure() { d.redraw() }
     d.cancel_press()
@@ -214,10 +205,6 @@ fn Desktop.show(mut d: Desktop, overlay: Overlay) {
     d.prompt = .None
     d.entry = ""
     d.login.reset()
-    if overlay == .Apps {
-        d.query = ""
-        d.filter()
-    }
 }
 
 fn Desktop.resting(d: Desktop) -> Overlay { if d.greeter { .Greet } else { .None } }

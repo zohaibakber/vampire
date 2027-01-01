@@ -33,12 +33,16 @@ fi
 [[ -x $pkg/../vampire ]] || die 'no ./vampire binary; run `make build` first'
 missing=()
 for dep in sdl3 sdl3_ttf wayland libxkbcommon libinput systemd-libs pam fontconfig libdrm mesa \
-           libjpeg-turbo libwebp libpulse libxcb dbus noto-fonts greetd; do
+           libjpeg-turbo libwebp libpulse libxcb dbus noto-fonts greetd cairo curl freetype2 harfbuzz \
+           hicolor-icon-theme libpng vulkan-icd-loader xdg-utils; do
     pacman -Qq "$dep" >/dev/null 2>&1 || missing+=("$dep")
 done
 ((${#missing[@]} == 0)) || die "install these first: pacman -S --needed ${missing[*]}"
 
 bash "$pkg/stage.sh" ''
+# Only remove the old desktop entry if it still points to the retired command.
+old=/usr/share/applications/vampire-files.desktop
+if [[ -f $old ]] && grep -Fxq 'Exec=vampire files %u' "$old"; then rm -f "$old"; fi
 install -Dm755 "$pkg/rollback.sh" /usr/lib/vampire/rollback
 systemctl daemon-reload
 id greeter >/dev/null 2>&1 || systemd-sysusers

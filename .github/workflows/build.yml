@@ -25,7 +25,7 @@ jobs:
         run: |
           pacman -Syu --needed --noconfirm clang git wayland wayland-protocols \
             sdl3 sdl3_ttf libxkbcommon libxcb libinput systemd-libs pam fontconfig \
-            libpulse libdrm mesa libglvnd libjpeg-turbo libwebp ttf-dejavu
+            libpulse libdrm mesa libglvnd libjpeg-turbo libwebp ttf-dejavu cairo curl harfbuzz libpng vulkan-icd-loader
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -52,7 +52,9 @@ jobs:
           BLOOD_OFFLINE: '1'
         run: |
           make -j"$(nproc)" build
-          tar -czf vampire-linux-x86_64.tar.gz vampire
+          ./switchblade ext validate packaging/switchblade.toml
+          ./switchblade commands | grep -Fq 'switchblade://command/search_files'
+          tar -czf vampire-linux-x86_64.tar.gz vampire switchblade packaging/LICENSE.* packaging/switchblade.toml
 
       - name: Check, test and lint
         env:

@@ -99,8 +99,7 @@ fn Desktop.find_apps(mut d: Desktop) needs { std.sys.Fs, std.sys.Env } {
     let stamp = config_stamp(folders)
     if stamp == d.apps_stamp { return }
     d.apps_stamp = stamp
-    d.apps = command_apps()
-    d.apps.append_move(discover(folders))
+    d.apps = discover(folders)
 }
 
 fn discover(folders: Vec<str>) -> Vec<App> needs { std.sys.Fs } {
@@ -116,25 +115,4 @@ fn discover(folders: Vec<str>) -> Vec<App> needs { std.sys.Fs } {
     }
     apps.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
     apps
-}
-
-fn search(apps: Vec<App>, query: str) -> Vec<u64> {
-    let prefix = std.text.lower(query)
-    let word = " $prefix"
-    let first: Vec<u64> = []
-    let later: Vec<u64> = []
-    let inner: Vec<u64> = []
-    for i in 0..apps.len() {
-        let name = std.text.lower(apps[i].name)
-        if name.starts_with(prefix) {
-            first.push(i)
-        } else if name.contains(word) {
-            later.push(i)
-        } else if name.contains(prefix) {
-            inner.push(i)
-        }
-    }
-    first.append_move(move later)
-    first.append_move(move inner)
-    first
 }

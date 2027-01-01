@@ -83,7 +83,7 @@ priv fn SettingsApp.draw_accents(mut app: SettingsApp, mut u: Ui, mut c: Column)
 }
 
 fn wallpaper_name(path: str) -> str {
-    match path { "folds" => "Folds", "none" => "None", _ => readable(leaf_name(bytes_of(path))) }
+    match path { "folds" => "Folds", "none" => "None", _ => { let parts = path.split("/"); parts.pop() ?? "" } }
 }
 
 fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
@@ -116,7 +116,7 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column) n
 }
 
 // Every wallpaper as a picture of itself.
-fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<Want>) needs { Host } {
+fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
     let t = u.theme()
     let at = key("theme", "wallpaper")
     let q = std.text.lower(app.search.trim())
@@ -142,7 +142,7 @@ fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, w
                 let i = shown[(n - first).to_u64()]
                 if app.thumbs[i].step == .Unseen {
                     app.thumbs[i].step = .Asked
-                    let _ = wants.try_send(Want { path: bytes_of(app.thumbs[i].path), size: 0, time: 0, w: 512, h: 512 })
+                    let _ = wants.try_send(app.thumbs[i].path.clone())
                 }
                 path = app.thumbs[i].path.clone()
                 name = app.thumbs[i].name.clone()
@@ -291,13 +291,13 @@ fn SettingsApp.draw_shortcuts(mut app: SettingsApp, mut u: Ui, mut c: Column) ne
 
 fn SettingsApp.draw_apps(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
     let launch = key("apps", "launcher")
-    let known = app.cfg.launcher == "builtin" || app.cfg.launcher == "switchblade"
+    let known = app.cfg.launcher == "switchblade"
     if app.line(mut u, mut c, "Launcher", launch, 6001) is .Some(r) {
-        let names: Vec<str> = ["Built in", "Switchblade", "A command of my own"]
-        let now = if app.own_launcher || !known { 2u64 } else if app.cfg.launcher == "builtin" { 0 } else { 1 }
+        let names: Vec<str> = ["Switchblade", "A command of my own"]
+        let now = if app.own_launcher || !known { 1u64 } else { 0 }
         if menu_choice(mut u, 6001, r, names, now, names[now]) is .Some(i) {
-            app.own_launcher = i == 2
-            if i < 2 { app.change_text(launch, if i == 0 { "builtin" } else { "switchblade" }) }
+            app.own_launcher = i == 1
+            if i == 0 { app.change_text(launch, "switchblade") }
         }
     }
     if app.own_launcher || !known { app.words_row(mut u, mut c, "Launcher command", key("apps", "launcher"), 6004, if known { "" } else { app.cfg.launcher }, "fuzzel") }

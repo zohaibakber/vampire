@@ -15,14 +15,6 @@ test "the clock refreshes on a date or format change even at the same minute" {
     }
 }
 
-test "file dates have a short and a full form and tolerate extreme timestamps" {
-    provide { std.sys.Clock.Fixed } {
-        assert modified_text(0, false) == "1 Jan 1970"
-        assert modified_text(-1) == "31 Dec 1969, 23:59"
-        assert modified_text(std.i64.MAX) == "—"
-    }
-}
-
 test "screenshots taken in the same second get distinct local names" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.SystemEnv } {
         let path = shot_path("/pictures")

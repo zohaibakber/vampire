@@ -90,9 +90,8 @@ const KEY_F5: i32 = 0x4000003E
 const KEY_F10: i32 = 0x40000043
 const KEY_F12: i32 = 0x40000045
 
-const BUILTINS_COUNT: u64 = 18
 const COMMANDS: [(str, str); 34] = [
-    ("Files", "files"), ("Settings", "settings"),
+    ("Search Files", "files"), ("Settings", "settings"),
     ("Terminal", "terminal"), ("Screenshot", "screenshot"), ("Calculator", "calculator"), ("System monitor", "monitor"),
     ("Lock", "lock"), ("Sleep", "sleep"), ("Log out", "logout"),
     ("Restart", "restart"), ("Shut down", "shutdown"),
@@ -143,7 +142,7 @@ struct Config {
     options: str = ""
     repeat_rate: i32 = 25
     repeat_delay: i32 = 600
-    launcher: str = "builtin"
+    launcher: str = "switchblade"
     terminal: str = ""
     shots: str = ""
     lock_after: i32 = 0
@@ -272,15 +271,15 @@ fn parse_action(command: str) -> Option<Action> {
     if !rest.is_empty() { return .None }
     let action: Action = match words[0] {
         "none" => .Ignore,
-        "apps" => .Show { overlay: .Apps },
+        "apps" => .Apps,
         "power" => .Show { overlay: .Power },
         "network" => .Show { overlay: .Network },
         "bluetooth" => .Show { overlay: .Bluetooth },
         "notifications" => .Show { overlay: .Notices },
         "quiet" => .Quiet,
         "quick" | "sound" | "display" | "battery" => .Show { overlay: .Quick },
-        "files" => .Start { app: .Files },
-        "settings" => .Start { app: .Settings },
+        "files" => .Files,
+        "settings" => .Settings,
         "terminal" => .Terminal,
         "calculator" => .Calculate,
         "monitor" => .Monitor,
@@ -502,7 +501,10 @@ priv fn Loaded.apply(mut l: Loaded, doc: toml.Value) {
                 "keyboard.options" => l.config.options = quoted(mut l, v, name, d.options),
                 "keyboard.repeat_rate" => l.config.repeat_rate = whole(mut l, v, name, 0, 100, d.repeat_rate),
                 "keyboard.repeat_delay" => l.config.repeat_delay = whole(mut l, v, name, 100, 2000, d.repeat_delay),
-                "apps.launcher" => l.config.launcher = quoted(mut l, v, name, d.launcher),
+                "apps.launcher" => {
+                    let value = quoted(mut l, v, name, d.launcher)
+                    l.config.launcher = if value == "builtin" || value.is_empty() { "switchblade" } else { value }
+                },
                 "apps.terminal" => l.config.terminal = quoted(mut l, v, name, d.terminal),
                 "screenshot.folder" => l.config.shots = quoted(mut l, v, name, d.shots),
                 "lock.after_minutes" => l.config.lock_after = whole(mut l, v, name, 0, 1440, d.lock_after),

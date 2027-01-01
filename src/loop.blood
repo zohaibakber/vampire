@@ -23,7 +23,6 @@ const TOUCH_UP: i32 = 22
 const TOUCH_MOTION: i32 = 23
 const TOUCH_CANCEL: i32 = 24
 const TOUCH_CHANGED: i32 = 25
-const DRAGGED: i32 = 30
 const DEVICE_NEWS: i32 = 31
 
 @derive(Copy, Eq)
@@ -669,15 +668,17 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             if cmd.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
             else { l.d.launch(cmd) }
         },
-        .Start { app } => {
-            let cmd = "'${l.d.program}' ${match app { .Files => "files", .Settings => "settings" }}"
+        .Apps => {
+            let cmd = if l.d.cfg.launcher == "switchblade" { l.d.switchblade("--toggle") } else { l.d.cfg.launcher.clone() }
             l.d.launch(cmd)
         },
-        .Launch { app } => {
-            let exec = l.d.apps[app].exec.clone()
-            let terminal = l.d.cfg.terminal.clone()
-            let flag = if terminal == "xdg-terminal-exec" { "" } else { " -e" }
-            l.d.launch(if l.d.apps[app].terminal { "$terminal$flag $exec" } else { exec })
+        .Files => {
+            let cmd = l.d.switchblade("switchblade://command/search_files")
+            l.d.launch(cmd)
+        },
+        .Settings => {
+            let cmd = "${shell_path(l.d.program)} settings"
+            l.d.launch(cmd)
         },
         .Reload => {
             l.reload()
@@ -720,15 +721,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
     true
 }
 
-priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { Host, Bus, std.sys.Fs, std.sys.Env } {
-    if overlay == .Apps {
-        if !l.d.launcher.is_empty() {
-            let cmd = l.d.launcher.clone()
-            l.d.launch(cmd)
-            return
-        }
-        l.d.find_apps()
-    }
+priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { Bus, std.sys.Env } {
     if overlay == .Power { query_sleep(mut l.d) }
     l.d.show(overlay)
     l.services.opened(mut l.d)
@@ -793,7 +786,7 @@ priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, Portal, st
         }
         l.d.configure(cfg.clone())
         l.services.appearance(l.d.cfg)
-        choose_launcher(mut l.d)
+        if l.d.cfg.terminal.is_empty() { l.d.cfg.terminal = find_terminal() }
         l.light()
     }
     report(mut l.d, problems)

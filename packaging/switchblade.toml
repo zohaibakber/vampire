@@ -3,6 +3,16 @@ slug = "vampire"
 title = "Vampire"
 
 [[commands]]
+name = "terminal"
+title = "Open terminal"
+argv = ["vampire", "ctl", "terminal"]
+
+[[commands]]
+name = "quiet"
+title = "Do not disturb"
+argv = ["vampire", "ctl", "quiet"]
+
+[[commands]]
 name = "network"
 title = "Network settings"
 argv = ["vampire", "ctl", "network"]

@@ -212,8 +212,9 @@ fn shell_path(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
 fn Desktop.switchblade(d: Desktop, action: str) -> str {
     let dir = std.path.parent(d.program) ?? "."
     let binary = shell_path(std.path.join(dir, "switchblade"))
+    // Layer-shell keeps the fixed-size panel centered instead of stretching it to a tile.
     // A nested desktop must never summon a panel on the host's display.
-    "$binary --socket \"$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY-switchblade.sock\" $action"
+    "env SWITCHBLADE_WAYLAND_LAYER_SHELL=1 $binary --socket \"$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY-switchblade.sock\" $action"
 }
 
 priv fn start(move look: Look, move d: Desktop, serve: bool) -> u8

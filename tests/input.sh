@@ -29,6 +29,7 @@ cc -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -I"$tmp" \
 [[ -z ${INPUT_COMPILE_ONLY:-} ]] || exit 0
 
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
+unset SWITCHBLADE_WAYLAND_LAYER_SHELL
 export XDG_RUNTIME_DIR=$tmp
 export HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME=$tmp/state XDG_CONFIG_DIRS=$tmp
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
@@ -72,6 +73,7 @@ mkdir "$bundle"
 cp "$root/vampire" "$bundle/vampire"
 cat >"$bundle/switchblade" <<'SH'
 #!/bin/sh
+[ "$SWITCHBLADE_WAYLAND_LAYER_SHELL" = 1 ] || { echo 'Switchblade needs layer-shell' >&2; exit 1; }
 [ "$#" = 3 ] && [ "$1" = --socket ] && [ "$2" = "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY-switchblade.sock" ] || exit 1
 echo "$3" >>"$XDG_RUNTIME_DIR/switchblade.log"
 SH

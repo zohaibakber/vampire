@@ -1,25 +1,27 @@
 name: Probe
 on: {push: {branches: [vm-probe]}}
-permissions: {contents: read}
+permissions: {contents: read, actions: read}
 jobs:
   probe:
     runs-on: ubuntu-latest
     container: {image: 'archlinux:base-devel', options: --privileged}
-    timeout-minutes: 8
+    timeout-minutes: 12
+    defaults: {run: {working-directory: vm}}
     steps:
+      - run: pacman -Syu --needed --noconfirm git clang qemu-system-x86 qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga edk2-ovmf >/dev/null 2>&1
+        working-directory: /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with: {name: image, path: /tmp/image, run-id: 53164716637, github-token: '${{ github.token }}'}
+      - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
+        with: {working-directory: vm}
+      - run: blood build -o /tmp/vm
+      - run: /tmp/vm /tmp/live report.service /tmp/image/vampire.raw -- "wait=vm: over" shot=desktop off
+        continue-on-error: true
       - run: |
-          set +e
-          pacman -Syu --needed --noconfirm qemu-system-x86 qemu-hw-display-virtio-vga qemu-hw-usb-host edk2-ovmf >/dev/null 2>&1
-          pacman -Q | grep -i 'qemu\|edk\|libpng\|slirp'
-          ls -l /dev/kvm /usr/share/edk2/x64/; lscpu | head -20; free -m
-          truncate -s 1G /tmp/a.raw
-          try() { echo "== $*"; timeout 4 qemu-system-x86_64 -nodefaults -display none -m 4G "$@"; echo "exit $?"; }
-          P="-drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd"
-          ldd /usr/lib/qemu/hw-display-virtio-vga.so | grep -i "not found"; ls /usr/lib/qemu | head -50
-          try -machine q35,accel=kvm -device virtio-vga
-          pacman -S --noconfirm qemu-hw-display-virtio-gpu >/dev/null 2>&1; pacman -Q | grep virtio
-          try -machine q35,accel=kvm -device virtio-vga
-          try -machine q35,accel=kvm -device virtio-vga,xres=1440,yres=900 -cpu max $P
-          try -machine q35,accel=kvm -device bochs-display,xres=1440,yres=900
-          try -machine q35,accel=kvm -device VGA,xres=1440,yres=900
-          true
+          truncate --size=32G /tmp/disk.img
+          /tmp/vm /tmp/install install.service /tmp/image/vampire.raw /tmp/disk.img -- "wait=vm: over" off
+        continue-on-error: true
+      - run: /tmp/vm /tmp/installed report.service /tmp/disk.img -- sleep=15 shot=password type=moonlight key=ret "wait=vm: over" shot=desktop off
+        continue-on-error: true
+      - run: for l in live install installed; do echo "=== $l"; tail -c 30000 /tmp/$l/serial.log; done

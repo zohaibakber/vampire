@@ -16,12 +16,14 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
         with: {working-directory: vm}
       - run: blood build -o /tmp/vm
-      - run: /tmp/vm /tmp/live report.service /tmp/image/vampire.raw -- "wait=vm: over" shot=desktop off
+      - run: |
+          /tmp/vm /tmp/live report.service /tmp/image/vampire.raw -- "wait=vm: over" shot=desktop off
         continue-on-error: true
       - run: |
           truncate --size=32G /tmp/disk.img
           /tmp/vm /tmp/install install.service /tmp/image/vampire.raw /tmp/disk.img -- "wait=vm: over" off
         continue-on-error: true
-      - run: /tmp/vm /tmp/installed report.service /tmp/disk.img -- sleep=15 shot=password type=moonlight key=ret "wait=vm: over" shot=desktop off
+      - run: |
+          /tmp/vm /tmp/installed report.service /tmp/disk.img -- sleep=15 shot=password type=moonlight key=ret "wait=vm: over" shot=desktop off
         continue-on-error: true
       - run: for l in live install installed; do echo "=== $l"; tail -c 30000 /tmp/$l/serial.log; done

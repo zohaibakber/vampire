@@ -8,11 +8,12 @@ jobs:
     timeout-minutes: 8
     steps:
       - run: |
+          set +e
           pacman -Syu --needed --noconfirm qemu-system-x86 qemu-hw-display-virtio-vga qemu-hw-usb-host edk2-ovmf >/dev/null 2>&1
           pacman -Q | grep -i 'qemu\|edk\|libpng\|slirp'
           ls -l /dev/kvm /usr/share/edk2/x64/; lscpu | head -20; free -m
           truncate -s 1G /tmp/a.raw
-          try() { echo "== $*"; timeout 8 qemu-system-x86_64 -nodefaults -display none -m 4G "$@"; echo "exit $?"; }
+          try() { echo "== $*"; timeout 4 qemu-system-x86_64 -nodefaults -display none -m 4G "$@"; echo "exit $?"; }
           P="-drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd"
           try -machine q35,accel=kvm -cpu max
           try -machine q35,accel=kvm -cpu host
@@ -23,4 +24,7 @@ jobs:
           try -machine q35,accel=kvm:tcg -cpu host $P -device qemu-xhci -drive if=none,id=d,format=raw,file=/tmp/a.raw,snapshot=on -device usb-storage,removable=on,drive=d,bootindex=1
           try -machine q35,accel=kvm:tcg -cpu host $P -device virtio-keyboard-pci -device virtio-tablet-pci
           try -machine q35,accel=kvm:tcg -cpu host $P -daemonize -pidfile /tmp/p
+          try -machine q35,accel=kvm:tcg -cpu max $P -smbios "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=ttyS0 console=tty0"
+          try -machine q35,accel=kvm:tcg -cpu max $P -serial file:/tmp/s.log -qmp unix:/tmp/q.sock,server=on,wait=off
+          qemu-system-x86_64 -device help | grep -i "virtio-vga\|usb-storage\|virtio-tablet"
           true

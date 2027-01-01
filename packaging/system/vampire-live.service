@@ -1,0 +1,17 @@
+[Unit]
+Description=Vampire, running from the USB stick
+ConditionKernelCommandLine=vampire.live
+After=systemd-user-sessions.service getty@tty1.service plymouth-quit-wait.service
+Conflicts=getty@tty1.service
+
+[Service]
+ExecStartPre=/usr/bin/systemd-sysusers --inline 'u live 1000 "Live session" /home/live /usr/bin/bash'
+ExecStartPre=/usr/bin/systemd-tmpfiles --create --inline 'd /home/live 0700 live live'
+ExecStart=/usr/bin/greetd --config /usr/share/vampire/live.toml
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared
+
+[Install]
+WantedBy=graphical.target

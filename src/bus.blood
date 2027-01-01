@@ -11,26 +11,11 @@ fn bus_push(mut fields: std.bytes.Bytes, part: str) {
     fields.push_byte(0)
 }
 
+// What a part of the desktop wants sent. The loop hands it to the bus.
 enum BusOp {
-    Watch { id: u32, rule: std.ffi.CStr }
+    Watch { id: u32, rule: str }
     Call { id: u32, fields: std.bytes.Bytes }
     Answer { accept: bool, value: str }
-}
-
-fn bus_send(move op: BusOp) -> Option<u32> needs { Bus } {
-    match move op {
-        .Watch { id, rule } => { let _ = Bus.watch(id, rule) },
-        .Answer { accept, value } => {
-            provide { std.mem.Arena } { Bus.answer(accept, std.ffi.CStr.from_str(value) ?? c"") }
-            std.text.zeroize(mut value)
-        },
-        .Call { id, fields } => {
-            let sent = Bus.call(id, fields)
-            std.bytes.Bytes.zeroize(mut fields)
-            if !sent { return .Some(id) }
-        },
-    }
-    .None
 }
 
 @derive(Copy)
@@ -76,4 +61,23 @@ fn bus_new_owner(signal: str, service: str) -> Option<str> {
 fn bus_error(text: str, fallback: str) -> str {
     let s = text.trim()
     if s.is_empty() { fallback.clone() } else { s.clone() }
+}
+
+// A partial update is safe only when it accounts for the entire PropertiesChanged signal.
+struct Measurement { path: str, interface: str, name: str, value: i64 }
+
+fn measurement(message: str) -> Option<Measurement> {
+    try {
+        let root = std.json.Cursor.new(message)
+        let body = root.field("body")?
+        let properties = body.index(1)?
+        let invalidated = body.index(2)?
+        if invalidated.next_elem()? is .Some(_) { return .None }
+        let .Some(property) = properties.next_field()? else { return .None }
+        if properties.next_field()? is .Some(_) { return .None }
+        .Some(Measurement {
+            path: root.field("path")?.as_str()?, interface: body.index(0)?.as_str()?,
+            name: property.key_str()?, value: property.value.as_i64()?
+        })
+    } catch { std.json.Bad { .. } => .None }
 }

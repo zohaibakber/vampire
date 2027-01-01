@@ -147,3 +147,33 @@ test "bluetooth summary shows count for multiple connected devices" {
     assert bt_read(mut b, mut ops, two)
     assert b.summary() == "2 devices"
 }
+
+test "single Bluetooth measurements update cached devices without fetching all objects" {
+    let ops: Vec<BusOp> = []
+    let blue = bt_loaded(mut ops)
+    ops.clear()
+    let signal = bus_message(DEV_MOUSE, "PropertiesChanged", r#""org.bluez.Device1",{"RSSI":-60},[]"#)
+    let changed = blue.step_event(BT_SIG_PROPS, true, signal, mut ops)
+    assert bus_count(ops, "GetManagedObjects") == 0
+    assert changed && blue.devices[2].rssi == -60
+    assert !blue.step_event(BT_SIG_PROPS, true, signal, mut ops)
+    let battery = bus_message(blue.devices[0].path, "PropertiesChanged", r#""org.bluez.Battery1",{"Percentage":51},[]"#)
+    assert blue.step_event(BT_SIG_PROPS, true, battery, mut ops)
+    assert blue.devices[0].battery == 51 && ops.is_empty()
+
+    let mixed = bus_message(DEV_MOUSE, "PropertiesChanged", r#""org.bluez.Device1",{"RSSI":-50,"Connected":true},[]"#)
+    assert !blue.step_event(BT_SIG_PROPS, true, mixed, mut ops)
+    assert blue.devices[2].rssi == -60 && bus_count(ops, "GetManagedObjects") == 1
+    assert !blue.step_event(BT_SIG_PROPS, true, signal, mut ops) && blue.read.again
+}
+
+test "an unsuccessful trust reply ends pairing without starting a connection" {
+    let ops: Vec<BusOp> = []
+    let blue = bt_loaded(mut ops)
+    ops.clear()
+    blue.step_choose(4, mut ops)
+    assert bt_answer(mut blue, mut ops, DEV_MOUSE, "Pair", true, bus_reply(""))
+    assert bt_answer(mut blue, mut ops, DEV_MOUSE, "Set", false, "The system bus went away")
+    assert blue.flow is .None && !blue.rows()[4].busy
+    assert blue.take_error() == "The system bus went away" && bus_count(ops, "Connect") == 0
+}

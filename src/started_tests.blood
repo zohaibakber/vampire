@@ -1,0 +1,83 @@
+namespace vampire
+
+test "apps talk to this desktop only, and draw without a GPU when there is none" {
+    let inherited: Vec<(str, str)> = [("PATH", "/usr/bin"), ("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-1"), ("WAYLAND_SOCKET", "3"), ("LANG", "C")]
+    let env = app_environment(inherited, "vampire-7", ":1", false)
+    assert env.contains("PATH=/usr/bin") && env.contains("LANG=C")
+    assert env.contains("WAYLAND_DISPLAY=vampire-7") && env.contains("DISPLAY=:1") && env.contains("LIBGL_ALWAYS_SOFTWARE=1")
+    assert !env.contains("WAYLAND_DISPLAY=wayland-1") && !env.contains("DISPLAY=:0") && !env.contains("WAYLAND_SOCKET=3")
+    let plain = app_environment(inherited, "vampire-7", "", true)
+    assert !plain.contains("LIBGL_ALWAYS_SOFTWARE=1") && plain.find_index({ e => e.starts_with("DISPLAY=") }) is .None
+}
+
+// A real program ends in its own time, so this looks for two seconds at most.
+priv fn noticed(mut started: Started) -> bool needs { std.sys.Host } {
+    for _ in 0..200 {
+        if started.ended_badly() { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "a started app is followed until it ends, and an error is noticed once" {
+    provide { std.sys.Host } {
+        let started = Started.new()
+        defer Started.close(move started)
+        let slow = started.start(Launch.line("sleep 5"), ["PATH=/usr/bin:/bin"]) ?? 0
+        let bad = started.start(Launch { args: ["/bin/sh", "-c", "exit 3"] }, []) ?? 0
+        assert slow != 0 && bad != 0 && started.running(slow)
+        assert noticed(mut started) && !started.ended_badly() && started.running(slow) && !started.running(bad)
+        assert started.start(Launch { args: ["/no/such/program"] }, []) is .None
+        assert started.start(Launch { args: [] }, []) is .None
+    }
+}
+
+test "a line someone wrote means what the shell makes of it" {
+    assert Launch.line("foot -e 'htop'").args == ["/bin/sh", "-c", "exec foot -e 'htop'"]
+}
+
+test "launch overrides replace conflicting inherited environment keys once" {
+    let base = app_environment([
+        ("PATH", "/usr/bin"), ("SWITCHBLADE_CONTROL_SOCK", "old"), ("SWITCHBLADE_CONTROL_SOCK_EXTRA", "keep"),
+        ("SWITCHBLADE_CONTROL_SOCK", "stale"),
+    ], "vampire-7", ":1", true)
+    let merged = merge_environment(move base, [
+        "SWITCHBLADE_CONTROL_SOCK=first", "SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock",
+        "URL=https://new?a=1&b=2", "EMPTY=",
+    ])
+    assert merged.contains("PATH=/usr/bin") && merged.contains("DISPLAY=:1")
+    assert merged.contains("SWITCHBLADE_CONTROL_SOCK_EXTRA=keep")
+    assert merged.filter({ e => e.starts_with("SWITCHBLADE_CONTROL_SOCK=") }) == ["SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock"]
+    assert merged.contains("URL=https://new?a=1&b=2") && merged.contains("EMPTY=")
+}
+
+test "foot wears Vampire's colours in colors-dark without probing" {
+    let t = Theme {}
+    let launch = foot_launch("foot", t)
+    assert launch.args[0] == "foot" && launch.args.len() == 41
+    assert !launch.args.contains("--check-config")
+    assert launch.args.contains("colors-dark.background=${paint_code(t.background)}")
+    assert launch.args.contains("colors-dark.foreground=${paint_code(t.text)}")
+    assert launch.args.contains("colors-dark.regular0=${paint_code(DARK_INKS[0])}")
+    assert launch.args.contains("colors-dark.bright7=${paint_code(DARK_INKS[15])}")
+    let light = foot_launch("/usr/bin/foot", PALE)
+    assert light.args[0] == "/usr/bin/foot"
+    assert light.args.contains("colors-dark.background=${paint_code(PALE.background)}")
+    assert light.args.contains("colors-dark.regular0=${paint_code(LIGHT_INKS[0])}")
+}
+
+test "custom terminals and user foot configs keep their own settings" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        std.sys.Env.Test.set("XDG_CONFIG_DIRS", "")
+        assert !wears_our_colours(Config { terminal: "kitty" })
+        assert !wears_our_colours(Config { terminal: "foot-wrapper" })
+        assert wears_our_colours(Config { terminal: "foot" })
+        assert wears_our_colours(Config { terminal: "/usr/bin/foot" })
+        std.sys.Fs.make_dir_all("/cfg/vampire")?
+        std.sys.Fs.make_dir_all("/cfg/foot")?
+        std.sys.Fs.write("/cfg/vampire/vampire.toml", [])?
+        std.sys.Fs.write("/cfg/foot/foot.ini", [])?
+        assert !wears_our_colours(Config { terminal: "foot" })
+    }
+}

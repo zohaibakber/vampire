@@ -108,12 +108,6 @@ extern service Sound {
     fn set_default(is_input: bool, name: [u8]) = "sound_set_default"
 }
 
-extern service Bus {
-    fn call(id: u32, fields: [u8]) -> bool = "stub_bus_call"
-    fn watch(id: u32, rule: std.ffi.CStr) -> bool = "stub_bus_watch"
-    fn answer(accept: bool, value: std.ffi.CStr) = "stub_bus_answer"
-}
-
 @repr(C) @derive(Copy)
 struct Rect { x: i32, y: i32, w: i32, h: i32 }
 struct Theme { background: u32 = 0, surface: u32 = 0, raised: u32 = 0, line: u32 = 0, text: u32 = 0, muted: u32 = 0, accent: u32 = 0 }
@@ -134,9 +128,6 @@ cat > "$TMP/pkg/native/stubs.c" <<'EOF'
 #include <stdint.h>
 #include <time.h>
 
-bool stub_bus_call(uint32_t id, const char *fields, size_t len) { (void)id, (void)fields, (void)len; return false; }
-bool stub_bus_watch(uint32_t id, const char *rule) { (void)id, (void)rule; return false; }
-void stub_bus_answer(bool accept, const char *value) { (void)accept, (void)value; }
 bool test_sdl_init(void) { return SDL_Init(SDL_INIT_EVENTS); }
 void test_sdl_quit(void) { SDL_Quit(); }
 uint64_t test_now_ms(void) {
@@ -202,7 +193,7 @@ fn find_row(rows: Vec<Row>, title: str) -> u64 {
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    provide { Sound, Bus, T } {
+    provide { Sound, T } {
         let args = std.os.args()
         if !T.init() { return 1 }
         defer T.quit()

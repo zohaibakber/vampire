@@ -1,0 +1,4 @@
+#!/bin/sh
+# pacman's record of what is installed belongs to a version of the system. /var is shared by all of them.
+set -eu
+mv "$BUILDROOT/var/lib/pacman" "$BUILDROOT/usr/lib/pacman"

@@ -35,19 +35,17 @@ struct Services {
     notices: Notices = Notices {}
 }
 
-fn Services.start(mut v: Services) needs { Host, Wayland, Devices, Bus, Sound, Notify, Portal, std.sys.Fs, std.sys.Env } {
+fn Services.start(mut v: Services) needs { Host, Wayland, Sound, Notify, Portal, std.sys.Fs, std.sys.Env } {
     v.live = true
     v.net.start()
     v.blue.start()
     v.status.start(Host.ticks())
     v.notices.start(Wayland.event_loop())
     let _ = Portal.start(Wayland.event_loop())
-    let _ = Devices.start(Wayland.event_loop())
 }
 
-fn Services.stop(mut v: Services) needs { Devices, Sound, Notify, Portal } {
+fn Services.stop(mut v: Services) needs { Sound, Notify, Portal } {
     if !v.live { return }
-    Devices.stop()
     v.status.stop()
     v.notices.stop()
     Portal.stop()
@@ -60,12 +58,28 @@ fn Services.appearance(v: Services, cfg: Config) needs { Wayland, Portal } {
     Wayland.appearance(dark)
 }
 
-fn Services.event(mut v: Services, mut d: Desktop, id: u32, ok: bool, text: str) -> bool needs { Bus, std.sys.Fs } {
+fn Services.event(mut v: Services, mut d: Desktop, id: u32, ok: bool, text: str) -> bool needs { std.sys.Fs } {
     let news = if id >= STATUS_BUS_START && id < STATUS_BUS_END { v.status.event(id, ok, text) }
         else if id >= 100 && id < 200 { v.net.event(id, ok, text) }
         else { v.blue.event(id, ok, text) }
     if id == 0 && v.blue.prompt() is .Some(_) && d.overlay == .None { d.show(.Bluetooth) }
     news
+}
+
+// What network, Bluetooth and status want sent, in the order they asked.
+fn Services.outgoing(mut v: Services) -> Vec<BusOp> {
+    let ops = std.mem.take(mut v.status.outbox)
+    ops.append_move(std.mem.take(mut v.net.outbox))
+    ops.append_move(std.mem.take(mut v.blue.outbox))
+    ops
+}
+
+fn Services.unsent(mut v: Services, id: u32) -> bool needs { std.sys.Fs } {
+    if id >= STATUS_BUS_START && id < STATUS_BUS_END { return v.status.event(id, false, "") }
+    if id >= 100 && id < 200 { v.net.unsent(id) }
+    else if id >= 200 && id < 300 { v.blue.unsent(id) }
+    else { return false }
+    true
 }
 
 fn Services.turn(mut v: Services, mut d: Desktop, now: u64) -> bool needs { Sound, Notify, std.sys.Fs } {
@@ -139,7 +153,7 @@ fn Services.sync(mut v: Services, mut d: Desktop) -> bool {
     changed
 }
 
-fn Services.opened(mut v: Services, mut d: Desktop) needs { Bus } {
+fn Services.opened(mut v: Services, mut d: Desktop)  {
     match d.overlay {
         .Network => v.net.open(),
         .Bluetooth => v.blue.open(),
@@ -149,7 +163,7 @@ fn Services.opened(mut v: Services, mut d: Desktop) needs { Bus } {
     let _ = v.sync(mut d)
 }
 
-fn Services.leave(mut v: Services, overlay: Overlay) needs { Bus } {
+fn Services.leave(mut v: Services, overlay: Overlay)  {
     match overlay {
         .Bluetooth => v.blue.close(),
         // Its own sliders have already shown the level.
@@ -158,7 +172,7 @@ fn Services.leave(mut v: Services, overlay: Overlay) needs { Bus } {
     }
 }
 
-fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs { Host, Bus, Sound, Notify } {
+fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs { Host, Sound, Notify } {
     let now = Host.ticks()
     match action {
         .Volume { delta } => v.status.volume(delta, now),

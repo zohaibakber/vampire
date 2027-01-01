@@ -20,8 +20,10 @@ bool SDL_WaitEventTimeout(SDL_Event *e, Sint32 ms) {
     bool any = real(e, ms);
     woke = now(CLOCK_MONOTONIC);
     woke_cpu = now(CLOCK_PROCESS_CPUTIME_ID);
-    if (any && !input && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN))
-        input = woke - (SDL_GetTicksNS() - e->common.timestamp) / 1e6;
+    // A key such as Alt may never produce a frame. Measure from the latest input
+    // delivered before presentation, including the key that completes a chord.
+    if (any && e && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN))
+        input = woke - ((double)SDL_GetTicksNS() - (double)e->common.timestamp) / 1e6;
     return any;
 }
 

@@ -2,32 +2,34 @@ namespace vampire
 
 // foot, the terminal Vampire suggests, wears Vampire's colours until it is given settings of its own.
 
-priv const DARK_INKS: [u32; 16] = [
+const DARK_INKS: [u32; 16] = [
     0x2A2A2D, 0xF07178, 0x7FC98F, 0xE6B673, 0x6CA8FF, 0xB79AF5, 0x6CC7CF, 0xC9C9CE,
     0x6B6B72, 0xFF8B92, 0x98DBA6, 0xF3C98B, 0x8FBEFF, 0xCBB4FA, 0x8ADAE1, 0xF2F2F4,
 ]
-priv const LIGHT_INKS: [u32; 16] = [
+const LIGHT_INKS: [u32; 16] = [
     0x1D1D20, 0xC0343C, 0x24804A, 0x96660F, 0x1A62D0, 0x7345C9, 0x0F7480, 0x6A6A70,
     0x8A8A91, 0xD64550, 0x2F9A5B, 0xB07A1A, 0x2F78E6, 0x8A5CE0, 0x1B8C99, 0x3A3A3F,
 ]
 
-priv fn paint_code(rgb: u32) -> str { std.text.fmt_hex_u64((rgb & 0xFFFFFF).to_u64(), 6) }
+// The packaged foot uses colors-dark. Never run a configuration probe on the desktop thread.
+priv const FOOT_COLOR_SECTION: str = "colors-dark"
 
-// Newer versions of foot call the section something else, and complain about the old name, so it is asked first.
-fn foot_line(program: str, t: Theme) -> str {
+fn paint_code(rgb: u32) -> str { std.text.fmt_hex_u64((rgb & 0xFFFFFF).to_u64(), 6) }
+
+fn foot_launch(program: str, t: Theme) -> Launch {
     let inks = if t.light() { LIGHT_INKS } else { DARK_INKS }
-    let line = "sh -c 's=colors; $program --check-config -o colors-dark.background=000000 >/dev/null 2>&1 && s=colors-dark; exec $program -o pad=16x12 -o font=monospace:size=10"
-    line.push(" -o $$s.background=${paint_code(t.background)} -o $$s.foreground=${paint_code(t.text)}")
-    for i in 0..8u64 { line.push(" -o $$s.regular$i=${paint_code(inks[i])} -o $$s.bright$i=${paint_code(inks[i + 8])}") }
-    line.push("'")
-    line
+    let args: Vec<str> = [program.clone(), "-o", "pad=16x12", "-o", "font=monospace:size=10"]
+    for (name, rgb) in [("background", t.background), ("foreground", t.text)] { args.append_move(["-o", "$FOOT_COLOR_SECTION.$name=${paint_code(rgb)}"]) }
+    for i in 0..8u64 { args.append_move(["-o", "$FOOT_COLOR_SECTION.regular$i=${paint_code(inks[i])}", "-o", "$FOOT_COLOR_SECTION.bright$i=${paint_code(inks[i + 8])}"]) }
+    Launch { args }
 }
 
-fn terminal_line(cfg: Config) -> str needs { std.sys.Fs, std.sys.Env } {
-    if cfg.terminal != "foot" && !cfg.terminal.ends_with("/foot") { return cfg.terminal.clone() }
+// Vampire's colours are only a start: a foot.ini of the person's own wins.
+fn wears_our_colours(config: Config) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if config.terminal != "foot" && !config.terminal.ends_with("/foot") { return false }
     for path in config_paths() {
         let dir = std.path.parent(std.path.parent(path) ?? "") ?? ""
-        if std.sys.Fs.exists("$dir/foot/foot.ini") ?? false { return cfg.terminal.clone() }
+        if std.sys.Fs.exists("$dir/foot/foot.ini") ?? false { return false }
     }
-    foot_line(cfg.terminal, cfg.theme)
+    true
 }

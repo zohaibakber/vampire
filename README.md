@@ -13,7 +13,7 @@ make check
 ./vampire
 ```
 
-`make` downloads [Switchblade 0.1.38](https://github.com/anomalyco/switchblade/releases/tag/v0.1.38) for Linux x86-64 and checks its SHA-256. Keep `switchblade` beside `vampire`. Install the Vulkan driver for your graphics card. The session installer also registers Vampire commands in Switchblade.
+`make` downloads [Switchblade 0.1.38](https://github.com/anomalyco/switchblade/releases/tag/v0.1.38) for Linux x86-64 and checks its SHA-256. Keep `switchblade` beside `vampire`. Install the Vulkan driver for your graphics card. The `vampire` package also registers Vampire commands in Switchblade.
 
 In a window, power actions are simulated and the lock has no password. Device controls are real.
 
@@ -27,8 +27,16 @@ Dark or light mode, the accent colour and reduced motion apply to other apps as 
 
 Edit `~/.config/vampire/vampire.toml` and validate with `./vampire check`. See [defaults](packaging/vampire.toml).
 
-## Session
+## Packages
 
-Install `greetd`, then run `sudo packaging/install.sh` to add Vampire to your login screen. Adding `--enable` replaces the login screen on the next boot.
+Everything is installed by pacman. `packaging/` has one PKGBUILD for each part: `blood` and `switchblade` from their releases, `vampire`, and `vampire-system`, which names what the whole system needs and how it is set up. Build them in that order with `makepkg -si`. On an Arch system you already have, install `vampire` alone and pick it in your login screen.
 
-To recover from a failed login screen, press Ctrl+Alt+F2, log in, run `sudo /usr/lib/vampire/rollback` and reboot.
+## The system
+
+`image/` describes a disk image that starts from a USB stick, for [mkosi](https://github.com/systemd/mkosi) 27. Put the built packages in `image/mkosi.packages/` and run `mkosi build` there. Computers need UEFI, with Secure Boot off.
+
+`tools/vm` starts an image in QEMU and keeps what it shows:
+
+```sh
+cd tools/vm && blood run -- /tmp/vm ../../image/mkosi.output/vampire.raw -- "wait=report is complete" shot=desktop off
+```

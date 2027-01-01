@@ -1,0 +1,74 @@
+/// Each version has one file on the start-up partition, with the kernel, its first programs and its options in it.
+namespace vampire_system
+
+pub const WORK: str = "/run/vampire"
+
+fn entry_path(boot: str, version: u64, tries: bool) -> str {
+    let counter = if tries { "+3" } else { "" }
+    "$boot/EFI/Linux/vampire-$version$counter.efi"
+}
+
+/// What the start-up menu calls a version and sorts it by.
+fn entry_release(os_release: str, version: u64, made: str) -> str {
+    let lines: Vec<str> = []
+    for line in os_release.lines() {
+        if line.starts_with("PRETTY_NAME=") || line.starts_with("IMAGE_ID=") || line.starts_with("IMAGE_VERSION=") { continue }
+        if !line.is_empty() { lines.push(line.clone()) }
+    }
+    lines.push("PRETTY_NAME=\"Vampire, $made\"")
+    lines.push("IMAGE_ID=vampire")
+    lines.push("IMAGE_VERSION=$version")
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// The one kernel a version has.
+fn kernel_of(root: str) -> str needs { Machine } fails { Failed } {
+    for name in Machine.list("$root/usr/lib/modules")? {
+        if Machine.exists("$root/usr/lib/modules/$name/vmlinuz") { return name.clone() }
+    }
+    fail Failed { step: "kernel", reason: "$root has none" }
+}
+
+/// Builds the start-up file of the system this runs in, for `version`, without putting it in place.
+fn build_start_file(version: u64, options: str, out: str) needs { Machine } fails { Failed } {
+    let kernel = kernel_of("")?
+    let made = Machine.run(["date", "+%-d %B %Y, %H:%M"], "")?
+    Machine.make_dir(WORK)?
+    Machine.write("$WORK/cmdline", "$options\n", false)?
+    Machine.write("$WORK/os-release", entry_release(Machine.read("/etc/os-release")?, version, made.trim()), false)?
+    let _ = Machine.run(["mkinitcpio", "--kernel", kernel, "--cmdline", "$WORK/cmdline", "--osrelease", "$WORK/os-release", "--uki", out.clone()], "")?
+}
+
+/// Puts a start-up file in place whole, so that a power cut leaves the old one or the new one.
+fn place_start_file(from: str, to: str) needs { Machine } fails { Failed } {
+    Machine.make_dir(std.path.parent(to) ?? "/")?
+    errdefer { Machine.remove("$to.new") catch { e => Machine.tell("Could not remove the staging file ($e).") } }
+    Machine.copy(from, "$to.new")?
+    Machine.rename("$to.new", to)?
+}
+
+/// Where a version leaves the start-up file it made for itself, until the running system puts it in place.
+const START_FILE: str = "/usr/lib/vampire/start.efi"
+
+/// The version this system is, and the options it starts with.
+priv fn myself() -> (u64, str) needs { Machine } fails { Failed } {
+    let options = Machine.read("/etc/kernel/cmdline")?.trim()
+    let .Some(version) = running_version(options) else { fail Failed { step: "start-up", reason: "/etc/kernel/cmdline names no version" } }
+    (version, options)
+}
+
+/// Makes this system's start-up file and leaves it at `START_FILE`. An update asks the copy for it.
+pub fn leave_start_file() needs { Machine } fails { Failed } {
+    let (version, options) = myself()?
+    build_start_file(version, options, START_FILE)?
+}
+
+/// Remakes this system's own start-up file after pacman changed the kernel or what goes in with it.
+/// The stick has no options of its own there, and keeps the file it came with.
+pub fn refresh_start_file() needs { Machine } fails { Failed } {
+    if !Machine.exists("/etc/kernel/cmdline") { return }
+    let (version, options) = myself()?
+    build_start_file(version, options, "$WORK/start.efi")?
+    let boot = Machine.run(["bootctl", "--print-boot-path"], "")?.trim()
+    place_start_file("$WORK/start.efi", entry_path(boot, version, false))?
+}

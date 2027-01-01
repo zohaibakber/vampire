@@ -20,18 +20,20 @@ priv const MAX_DEVICES: u64 = 64
 priv const MAX_SYSFS: u64 = 32
 
 const STATUS_SIG_UPOWER: u32 = 400
+const STATUS_OWNER_UPOWER: u32 = 401
 const STATUS_SET_BRIGHTNESS: u32 = 402
 const STATUS_GET_SESSION: u32 = 403
 const STATUS_ASK_UPOWER: u32 = 404
 
-const DEVICE_BACKLIGHT: u32 = 1
-const DEVICE_SUPPLY: u32 = 2
-const DEVICE_HOTKEY: u32 = 4
 const STATUS_BUS_START: u32 = 400
 const STATUS_BUS_END: u32 = 500
 
-priv const UPOWER_MATCH: std.ffi.CStr =
-    c"type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'"
+const DEVICE_BACKLIGHT: u32 = 1
+const DEVICE_SUPPLY: u32 = 2
+const DEVICE_HOTKEY: u32 = 4
+
+priv const UPOWER_MATCH: str =
+    "type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'"
 
 @derive(Eq)
 struct AudioDevice {
@@ -84,6 +86,7 @@ struct Osd {
 }
 
 struct Status {
+    outbox: Vec<BusOp> = []
     sysfs: str = "/sys"
     standalone: bool = false
     sound_active: bool = false
@@ -317,29 +320,30 @@ fn parse_session_path(reply: str) -> str {
     if path.starts_with("/org/freedesktop/login1/session/") { path } else { "" }
 }
 
-priv fn query_session() needs { Bus } {
-    let _ = Bus.call(STATUS_GET_SESSION, bus_fields([
+priv fn Status.query_session(mut s: Status) {
+    s.outbox.push(.Call { id: STATUS_GET_SESSION, fields: bus_fields([
         "org.freedesktop.login1",
         "/org/freedesktop/login1",
         "org.freedesktop.login1.Manager",
         "GetSessionByPID",
         "u",
         "0",
-    ]))
+    ]) })
 }
 
 // UPower follows batteries whose drivers never report a change. Where it runs, its signals replace our timer.
-priv fn ask_upower() needs { Bus } {
-    let _ = Bus.call(STATUS_ASK_UPOWER, bus_fields([
+priv fn Status.ask_upower(mut s: Status) {
+    s.outbox.push(.Call { id: STATUS_ASK_UPOWER, fields: bus_fields([
         "org.freedesktop.UPower",
         "/org/freedesktop/UPower",
         "org.freedesktop.UPower",
         "GetCriticalAction",
-    ]))
+        "",
+    ]) })
 }
 
-priv fn send_set_brightness(session: str, name: str, raw: u32) needs { Bus } {
-    let _ = Bus.call(STATUS_SET_BRIGHTNESS, bus_fields([
+priv fn Status.send_set_brightness(mut s: Status, session: str, name: str, raw: u32) {
+    s.outbox.push(.Call { id: STATUS_SET_BRIGHTNESS, fields: bus_fields([
         "org.freedesktop.login1",
         session.clone(),
         "org.freedesktop.login1.Session",
@@ -348,17 +352,18 @@ priv fn send_set_brightness(session: str, name: str, raw: u32) needs { Bus } {
         "backlight",
         name.clone(),
         "$raw",
-    ]))
+    ]) })
 }
 
-fn Status.start(mut s: Status, now: u64) needs { Sound, Bus, std.sys.Fs, std.sys.Env } {
+fn Status.start(mut s: Status, now: u64) needs { Sound, std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var_non_empty("VAMPIRE_SYSFS") is .Some(root) { s.sysfs = root }
     s.backlight = pick_backlight(s.sysfs)
     let _ = s.refresh_battery()
     s.battery_at = if s.battery.present { now + BATTERY_MS } else { 0 }
-    let _ = Bus.watch(STATUS_SIG_UPOWER, UPOWER_MATCH)
-    if s.battery.present { ask_upower() }
-    if s.backlight.present { query_session() }
+    s.outbox.push(.Watch { id: STATUS_SIG_UPOWER, rule: UPOWER_MATCH })
+    s.outbox.push(.Watch { id: STATUS_OWNER_UPOWER, rule: "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.UPower'" })
+    if s.battery.present { s.ask_upower() }
+    if s.backlight.present { s.query_session() }
     s.sound_active = Sound.start()
 }
 
@@ -476,9 +481,19 @@ priv fn Status.refresh_battery(mut s: Status) -> bool needs { std.sys.Fs } {
     visible
 }
 
-fn Status.event(mut s: Status, id: u32, ok: bool, text: str) -> bool needs { Bus, std.sys.Fs } {
+fn Status.event(mut s: Status, id: u32, ok: bool, text: str) -> bool needs { std.sys.Fs } {
     match id {
-        STATUS_SIG_UPOWER => s.refresh_battery(),
+        STATUS_SIG_UPOWER => if ok { s.refresh_battery() } else {
+            s.upower = false
+            false
+        },
+        STATUS_OWNER_UPOWER => {
+            s.upower = false
+            if ok && s.battery.present && bus_new_owner(text, "org.freedesktop.UPower") is .Some(owner) && !owner.is_empty() {
+                s.ask_upower()
+            }
+            false
+        },
         STATUS_GET_SESSION => {
             let pending = std.mem.take(mut s.backlight.pending)
             let path = if ok { parse_session_path(text) } else { "" }
@@ -494,7 +509,7 @@ fn Status.event(mut s: Status, id: u32, ok: bool, text: str) -> bool needs { Bus
         },
         STATUS_ASK_UPOWER => {
             s.upower = ok
-            if ok { s.battery_at = 0 }
+            // Keep the deadline so a lost owner can resume fallback reads immediately.
             false
         },
         STATUS_SET_BRIGHTNESS => {
@@ -522,7 +537,7 @@ fn Status.turn(mut s: Status, now: u64) -> bool needs { Sound, std.sys.Fs } {
         s.back_off(now)
         let _ = Sound.connect()
     }
-    if s.battery_at > 0 && now >= s.battery_at {
+    if !s.upower && s.battery_at > 0 && now >= s.battery_at {
         s.battery_at = now + BATTERY_MS
         if s.refresh_battery() { changed = true }
     }
@@ -537,7 +552,7 @@ fn Status.wait(s: Status, now: u64) -> i32 {
     let due = std.u64.MAX
     if s.osd.kind != .None { due = s.osd.until }
     if s.sound_active && !s.connected && s.retry_at > 0 { due = std.num.min(due, s.retry_at) }
-    if s.battery_at > 0 { due = std.num.min(due, s.battery_at) }
+    if !s.upower && s.battery_at > 0 { due = std.num.min(due, s.battery_at) }
     if due == std.u64.MAX { return -1 }
     std.num.min(due.saturating_sub(now), 2147483647u64).to_i32()
 }
@@ -588,19 +603,19 @@ fn Status.mic(mut s: Status, now: u64) needs { Sound } {
     s.show_osd(.Mic, if muted { "Mic muted" } else { "Microphone" }, s.sources[i].volume, muted, now)
 }
 
-fn Status.brightness(mut s: Status, delta: i32, now: u64) needs { Bus } {
+fn Status.brightness(mut s: Status, delta: i32, now: u64) {
     if !s.backlight.present { return }
     let (percent, raw) = step_backlight(s.backlight, delta)
     s.shine(percent, raw, now)
 }
 
-fn Status.set_brightness(mut s: Status, percent: i32, now: u64) needs { Bus } {
+fn Status.set_brightness(mut s: Status, percent: i32, now: u64) {
     if !s.backlight.present { return }
     let p = std.num.clamp(percent, 1, 100)
     s.shine(p, backlight_raw(s.backlight.max, p), now)
 }
 
-priv fn Status.shine(mut s: Status, percent: i32, raw: u32, now: u64) needs { Bus } {
+priv fn Status.shine(mut s: Status, percent: i32, raw: u32, now: u64) {
     let same = raw == s.backlight.brightness
     s.backlight.percent = percent
     s.backlight.brightness = raw
@@ -609,23 +624,23 @@ priv fn Status.shine(mut s: Status, percent: i32, raw: u32, now: u64) needs { Bu
 }
 
 // One request at a time. While it is on its way only the newest value waits, so a drag never queues up.
-priv fn Status.send_brightness(mut s: Status, raw: u32) needs { Bus } {
+priv fn Status.send_brightness(mut s: Status, raw: u32) {
     if s.backlight.session.is_empty() || s.backlight.sending {
-        if s.backlight.session.is_empty() && s.backlight.pending is .None { query_session() }
+        if s.backlight.session.is_empty() && s.backlight.pending is .None { s.query_session() }
         s.backlight.pending = .Some(raw)
         return
     }
     s.backlight.sending = true
-    send_set_brightness(s.backlight.session, s.backlight.name, raw)
+    s.send_set_brightness(s.backlight.session, s.backlight.name, raw)
 }
 
 // The kernel reported a change that may have come from anywhere: a key the firmware handles, another program or a charger.
-fn Status.devices(mut s: Status, news: u32, now: u64) -> bool needs { Bus, std.sys.Fs } {
+fn Status.devices(mut s: Status, news: u32, now: u64) -> bool needs { std.sys.Fs } {
     let changed = false
     if news & DEVICE_BACKLIGHT != 0 && !s.backlight.sending && s.backlight.pending is .None {
         let was = s.backlight.clone()
         s.backlight = Backlight { session: was.session.clone(), ..pick_backlight(s.sysfs) }
-        if s.backlight.present && s.backlight.session.is_empty() { query_session() }
+        if s.backlight.present && s.backlight.session.is_empty() { s.query_session() }
         changed = was.percent != s.backlight.percent || was.present != s.backlight.present
         if news & DEVICE_HOTKEY != 0 && s.backlight.present {
             s.show_osd(.Brightness, "Brightness", s.backlight.percent, false, now)
@@ -635,9 +650,10 @@ fn Status.devices(mut s: Status, news: u32, now: u64) -> bool needs { Bus, std.s
     if news & DEVICE_SUPPLY != 0 {
         let had = s.battery.present
         if s.refresh_battery() { changed = true }
+        if !s.battery.present { s.battery_at = 0 }
         if s.battery.present && !had {
             s.battery_at = now + BATTERY_MS
-            ask_upower()
+            s.ask_upower()
         }
     }
     changed

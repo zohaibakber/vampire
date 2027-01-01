@@ -1,0 +1,19 @@
+pkgname=blood
+pkgver=0.0.30
+pkgrel=1
+pkgdesc='Compiler and standard library for the Blood language'
+arch=(x86_64)
+url='https://github.com/anomalyco/blood'
+license=(MIT)
+depends=(glibc clang)
+options=(!strip !debug)
+source=("$url/releases/download/v$pkgver/blood-$pkgver-linux-x86_64.tar.gz")
+noextract=("${source[0]##*/}")
+sha256sums=('634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab')
+
+package() {
+    install -d "$pkgdir/usr/lib/blood" "$pkgdir/usr/bin"
+    bsdtar -xf "${noextract[0]}" -C "$pkgdir/usr/lib/blood" --no-same-owner
+    ln -s ../lib/blood/blood "$pkgdir/usr/bin/blood"
+    install -Dm644 "$pkgdir/usr/lib/blood/LICENSE" -t "$pkgdir/usr/share/licenses/$pkgname"
+}

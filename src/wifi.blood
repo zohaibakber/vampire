@@ -1,0 +1,79 @@
+namespace vampire
+
+// How a Wi-Fi network is named, secured, labelled and ranked.
+
+fn detect_security(flags: u64, wpa: u64, rsn: u64) -> WifiSecurity {
+    let sec = wpa | rsn
+    let has_eap = (sec & (NM_SEC_802_1X | NM_SEC_SUITE_B)) != 0
+    let has_psk = (sec & NM_SEC_PSK) != 0
+    let has_sae = (sec & NM_SEC_SAE) != 0
+    let has_owe = (sec & (NM_SEC_OWE | NM_SEC_OWE_TM)) != 0
+    if has_eap && !has_psk && !has_sae { return .Enterprise }
+    if has_psk { return .WpaPsk }
+    if has_sae { return .Sae }
+    if has_owe { return .Owe }
+    if (flags & NM_AP_PRIVACY) != 0 { return .Wep }
+    .Open
+}
+
+fn net_deactivate(active_conn: str, mut ops: Vec<BusOp>) {
+    ops.push(.Call { id: NET_DEACTIVATE, fields: bus_fields([NM_SERVICE, NM_PATH, NM_IFACE, "DeactivateConnection", "o", active_conn.clone()]) })
+}
+
+fn net_password_problem(security: WifiSecurity, secret: str) -> str {
+    match security {
+        .WpaPsk | .Sae if secret.len() < 8 || secret.len() > 64 => "Password must be 8–64 characters",
+        .Wep if secret.is_empty() => "Enter the WEP key",
+        _ => "",
+    }
+}
+
+fn net_security_label(sec: WifiSecurity) -> str {
+    match sec {
+        .Open => "Open",
+        .Wep => "WEP",
+        .WpaPsk => "WPA2",
+        .Sae => "WPA3",
+        .Owe => "Enhanced Open",
+        .Enterprise => "Enterprise (unsupported)",
+    }
+}
+
+fn net_row_detail(connected: bool, busy: bool, saved: bool, sec: WifiSecurity) -> str {
+    let label = net_security_label(sec)
+    if busy { return "Connecting…" }
+    if connected { return "Connected · $label" }
+    if saved { return "Saved · $label" }
+    label
+}
+
+fn net_rank(w: NetWifi) -> u8 {
+    if w.on { 0 } else if !w.saved_conn.is_empty() { 1 } else { 2 }
+}
+
+fn net_cmp(a: NetWifi, b: NetWifi) -> Ordering {
+    if net_rank(a) != net_rank(b) { return net_rank(a).cmp(net_rank(b)) }
+    if a.strength != b.strength { return b.strength.cmp(a.strength) }
+    std.text.cmp(std.text.lower(a.target.display), std.text.lower(b.target.display))
+}
+
+fn net_merge_key(ssid: Vec<u8>, sec: WifiSecurity) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in ssid { out.push_hex(b.to_u64(), 2, .Lower) }
+    "${out.to_str() ?? ""} $sec"
+}
+
+fn net_ssid_name(ssid: Vec<u8>) -> str {
+    if ssid.is_empty() { "Hidden network" } else { std.text.from_utf8_lossy(ssid.view_of()) }
+}
+
+fn net_read_bytes(props: std.json.Cursor, key: str) -> Vec<u8> fails { std.json.Bad } {
+    let out: Vec<u8> = []
+    if props.opt_field(key)? is .Some(arr) {
+        let cur = arr
+        while cur.next_elem()? is .Some(elem) {
+            out.push(std.num.clamp(elem.as_u64()?, 0, 255).to_u8())
+        }
+    }
+    out
+}

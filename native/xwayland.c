@@ -167,7 +167,7 @@ out:
     }
     return 0;
 }
-const char *x_display(void) { return name[0] ? name : NULL; }
+const char *vp_x_display(void) { return name[0] ? name : NULL; }
 void x_stop(void) {
     if (pid > 0) {
         kill(pid, SIGKILL);

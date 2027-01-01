@@ -128,6 +128,7 @@ enum NetEnd {
 }
 
 struct Network {
+    outbox: Vec<BusOp> = []
     started: bool = false
     service_present: bool = false
     wireless_enabled: bool = false
@@ -147,7 +148,7 @@ struct Network {
     outdated: str = ""
 }
 
-fn Network.start(mut x: Network) needs { Bus } {
+fn Network.start(mut x: Network) {
     let ops: Vec<BusOp> = []
     x.step_start(mut ops)
     x.run(move ops)
@@ -155,16 +156,16 @@ fn Network.start(mut x: Network) needs { Bus } {
 
 fn Network.step_start(mut x: Network, mut ops: Vec<BusOp>) {
     x.started = true
-    ops.push(.Watch { id: NET_SIG_PROPS, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'" })
-    ops.push(.Watch { id: NET_SIG_ADDED, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'" })
-    ops.push(.Watch { id: NET_SIG_REMOVED, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'" })
-    ops.push(.Watch { id: NET_SIG_OWNER, rule: c"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.NetworkManager'" })
-    ops.push(.Watch { id: NET_SIG_DEV_STATE, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Device',member='StateChanged'" })
-    ops.push(.Watch { id: NET_SIG_AC_STATE, rule: c"type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Connection.Active',member='StateChanged'" })
+    ops.push(.Watch { id: NET_SIG_PROPS, rule: "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'" })
+    ops.push(.Watch { id: NET_SIG_ADDED, rule: "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'" })
+    ops.push(.Watch { id: NET_SIG_REMOVED, rule: "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'" })
+    ops.push(.Watch { id: NET_SIG_OWNER, rule: "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.NetworkManager'" })
+    ops.push(.Watch { id: NET_SIG_DEV_STATE, rule: "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Device',member='StateChanged'" })
+    ops.push(.Watch { id: NET_SIG_AC_STATE, rule: "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.NetworkManager.Connection.Active',member='StateChanged'" })
     x.request_read(mut ops)
 }
 
-fn Network.open(mut x: Network) needs { Bus } {
+fn Network.open(mut x: Network) {
     let ops: Vec<BusOp> = []
     x.step_open(mut ops)
     x.run(move ops)
@@ -178,7 +179,7 @@ fn Network.step_open(mut x: Network, mut ops: Vec<BusOp>) {
     }
 }
 
-fn Network.event(mut x: Network, id: u32, ok: bool, text: str) -> bool needs { Bus } {
+fn Network.event(mut x: Network, id: u32, ok: bool, text: str) -> bool {
     let ops: Vec<BusOp> = []
     let changed = x.step_event(id, ok, text, mut ops)
     x.run(move ops)
@@ -189,6 +190,17 @@ fn Network.step_event(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec
     let changed = x.apply(id, ok, text, mut ops)
     if changed { x.wifi = x.networks() }
     changed
+}
+
+priv fn Network.measure(mut x: Network, m: Measurement) -> Option<bool> {
+    if m.interface != NM_AP_IFACE || m.name != "Strength" || m.value < 0 || m.value > 100 { return .None }
+    for ap in mut x.aps {
+        if ap.path != m.path { continue }
+        let changed = ap.strength != m.value.to_i32()
+        ap.strength = m.value.to_i32()
+        return .Some(changed)
+    }
+    .None
 }
 
 priv fn Network.apply(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
@@ -202,6 +214,10 @@ priv fn Network.apply(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec
             changed
         },
         NET_SIG_PROPS | NET_SIG_ADDED | NET_SIG_REMOVED | NET_DELETE_BROKEN => {
+            // An outstanding snapshot could overwrite the new value, so queue a fresh one in that case.
+            if id == NET_SIG_PROPS && ok && !x.read.busy && measurement(text) is .Some(m) && x.measure(m) is .Some(changed) {
+                return changed
+            }
             x.request_read(mut ops)
             false
         },
@@ -235,7 +251,7 @@ fn Network.rows(x: Network) -> Vec<Row> {
     out
 }
 
-fn Network.choose(mut x: Network, row: u64) needs { Bus } {
+fn Network.choose(mut x: Network, row: u64) {
     let ops: Vec<BusOp> = []
     x.step_choose(row, mut ops)
     x.run(move ops)
@@ -252,7 +268,7 @@ fn Network.step_choose(mut x: Network, row: u64, mut ops: Vec<BusOp>) {
     }
 }
 
-fn Network.forget(mut x: Network, row: u64) needs { Bus } {
+fn Network.forget(mut x: Network, row: u64) {
     let ops: Vec<BusOp> = []
     x.step_forget(row, mut ops)
     x.run(move ops)
@@ -271,7 +287,7 @@ fn Network.prompt(x: Network) -> Option<Prompt> {
     .Some(Prompt { title: ask.target.display.clone(), detail: ask.detail.clone(), entry: true, secret: true })
 }
 
-fn Network.respond(mut x: Network, accept: bool, value: str) needs { Bus } {
+fn Network.respond(mut x: Network, accept: bool, value: str) {
     let ops: Vec<BusOp> = []
     x.step_respond(accept, value, mut ops)
     x.run(move ops)
@@ -304,13 +320,10 @@ fn Network.take_error(mut x: Network) -> str {
     std.mem.take(mut x.error_msg)
 }
 
-priv fn Network.run(mut x: Network, move ops: Vec<BusOp>) needs { Bus } {
-    for op in move ops {
-        if bus_send(move op) is .Some(id) { x.unsent(id) }
-    }
-}
+priv fn Network.run(mut x: Network, move ops: Vec<BusOp>) { x.outbox.append_move(move ops) }
 
-priv fn Network.unsent(mut x: Network, id: u32) {
+// A call the bus could not take.
+fn Network.unsent(mut x: Network, id: u32) {
     match id {
         NET_READ => x.read = BusRead {},
         NET_RADIO => {
@@ -728,80 +741,4 @@ priv fn Network.ethernet_connected(x: Network) -> bool {
 
 priv fn Network.has_device(x: Network, kind: u64) -> bool {
     x.devices.any({ d => d.kind == kind })
-}
-
-priv fn detect_security(flags: u64, wpa: u64, rsn: u64) -> WifiSecurity {
-    let sec = wpa | rsn
-    let has_eap = (sec & (NM_SEC_802_1X | NM_SEC_SUITE_B)) != 0
-    let has_psk = (sec & NM_SEC_PSK) != 0
-    let has_sae = (sec & NM_SEC_SAE) != 0
-    let has_owe = (sec & (NM_SEC_OWE | NM_SEC_OWE_TM)) != 0
-    if has_eap && !has_psk && !has_sae { return .Enterprise }
-    if has_psk { return .WpaPsk }
-    if has_sae { return .Sae }
-    if has_owe { return .Owe }
-    if (flags & NM_AP_PRIVACY) != 0 { return .Wep }
-    .Open
-}
-
-priv fn net_deactivate(active_conn: str, mut ops: Vec<BusOp>) {
-    ops.push(.Call { id: NET_DEACTIVATE, fields: bus_fields([NM_SERVICE, NM_PATH, NM_IFACE, "DeactivateConnection", "o", active_conn.clone()]) })
-}
-
-priv fn net_password_problem(security: WifiSecurity, secret: str) -> str {
-    match security {
-        .WpaPsk | .Sae if secret.len() < 8 || secret.len() > 64 => "Password must be 8–64 characters",
-        .Wep if secret.is_empty() => "Enter the WEP key",
-        _ => "",
-    }
-}
-
-priv fn net_security_label(sec: WifiSecurity) -> str {
-    match sec {
-        .Open => "Open",
-        .Wep => "WEP",
-        .WpaPsk => "WPA2",
-        .Sae => "WPA3",
-        .Owe => "Enhanced Open",
-        .Enterprise => "Enterprise (unsupported)",
-    }
-}
-
-priv fn net_row_detail(connected: bool, busy: bool, saved: bool, sec: WifiSecurity) -> str {
-    let label = net_security_label(sec)
-    if busy { return "Connecting…" }
-    if connected { return "Connected · $label" }
-    if saved { return "Saved · $label" }
-    label
-}
-
-priv fn net_rank(w: NetWifi) -> u8 {
-    if w.on { 0 } else if !w.saved_conn.is_empty() { 1 } else { 2 }
-}
-
-priv fn net_cmp(a: NetWifi, b: NetWifi) -> Ordering {
-    if net_rank(a) != net_rank(b) { return net_rank(a).cmp(net_rank(b)) }
-    if a.strength != b.strength { return b.strength.cmp(a.strength) }
-    std.text.cmp(std.text.lower(a.target.display), std.text.lower(b.target.display))
-}
-
-priv fn net_merge_key(ssid: Vec<u8>, sec: WifiSecurity) -> str {
-    let out = std.bytes.Bytes.new()
-    for b in ssid { out.push_hex(b.to_u64(), 2, .Lower) }
-    "${out.to_str() ?? ""} $sec"
-}
-
-priv fn net_ssid_name(ssid: Vec<u8>) -> str {
-    if ssid.is_empty() { "Hidden network" } else { std.text.from_utf8_lossy(ssid.view_of()) }
-}
-
-priv fn net_read_bytes(props: std.json.Cursor, key: str) -> Vec<u8> fails { std.json.Bad } {
-    let out: Vec<u8> = []
-    if props.opt_field(key)? is .Some(arr) {
-        let cur = arr
-        while cur.next_elem()? is .Some(elem) {
-            out.push(std.num.clamp(elem.as_u64()?, 0, 255).to_u8())
-        }
-    }
-    out
 }

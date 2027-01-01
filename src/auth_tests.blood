@@ -2,17 +2,17 @@ namespace vampire
 
 test "only a matching helper's success unlocks" {
     let l = Login { job: 4, attempts: 4 }
-    assert !l.finish(3, 0, "")
+    assert !l.finish(Verdict { id: 3, status: 0 })
     assert l.busy()
-    assert !l.finish(4, 1, "")
+    assert !l.finish(Verdict { id: 4, status: 1 })
     assert !l.busy() && !l.status.is_empty()
-    assert !l.finish(4, 0, "")
+    assert !l.finish(Verdict { id: 4, status: 0 })
     l.job = 5
-    assert !l.finish(5, 255, "")
+    assert !l.finish(Verdict { id: 5, status: 255 })
     l.job = 6
-    assert l.finish(6, 0, "")
+    assert l.finish(Verdict { id: 6, status: 0 })
     l.reset()
-    assert !l.finish(6, 0, "")
+    assert !l.finish(Verdict { id: 6, status: 0 })
 }
 
 test "Backspace removes a whole character and typing waits while checking" {
@@ -63,6 +63,6 @@ test "locking again drops a password check already under way" {
     d.show(.Locked)
     d.login.job = 3
     d.show(.Locked)
-    assert !d.login.finish(3, 0, "")
+    assert !d.login.finish(Verdict { id: 3, status: 0 })
     assert d.overlay == .Locked
 }

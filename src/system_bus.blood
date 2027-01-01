@@ -1,0 +1,429 @@
+namespace vampire
+
+// The connection to the system's message bus: NetworkManager, BlueZ, UPower and logind all answer here.
+
+@derive(Eq, Show)
+struct BusReply { id: u32, ok: bool, text: str }
+
+priv const DBUS_SERVICE: str = "org.freedesktop.DBus"
+priv const DBUS_PATH: str = "/org/freedesktop/DBus"
+priv const AGENT_PATH: str = "/org/vampire/agent"
+priv const AGENT: str = "org.bluez.Agent1"
+priv const CALL_PATIENCE_MS: u64 = 120_000
+
+// A signal rule as the bus reads it. Matched here again, so that each watch gets only its own signals.
+@derive(Eq, Show)
+struct BusRule {
+    interface: str = ""
+    member: str = ""
+    path: str = ""
+    under: str = ""
+    arg0: str = ""
+    sender: str = ""
+}
+
+fn BusRule.parse(text: str) -> BusRule {
+    let r = BusRule {}
+    for part in text.split(",") {
+        let pair = part.split("=")
+        if pair.len() != 2 || pair[1].len() < 2 || !pair[1].starts_with("'") || !pair[1].ends_with("'") { continue }
+        let value = pair[1][1..pair[1].len() - 1].clone()
+        match pair[0] {
+            "interface" => r.interface = value, "member" => r.member = value, "path" => r.path = value,
+            "path_namespace" => r.under = value, "arg0" => r.arg0 = value, "sender" => r.sender = value,
+            _ => {},
+        }
+    }
+    r
+}
+
+priv fn is_well_known(sender: str) -> bool {
+    !sender.is_empty() && !sender.starts_with(":") && sender != DBUS_SERVICE
+}
+
+priv fn sender_matches(want: str, actual: str, owners: Map<str, Option<str>>) -> bool {
+    if want.starts_with(":") || want == DBUS_SERVICE { return want == actual }
+    if actual.is_empty() { return false }
+    let .Some(slot) = owners.get_view_str(want) else { return false }
+    if slot is .Some(owner) { owner == actual } else { false }
+}
+
+priv fn path_under(path: str, under: str) -> bool {
+    if under == "/" { return path.starts_with("/") }
+    path == under || (path.starts_with(under) && path.len() > under.len() && path.byte(under.len()) == '/')
+}
+
+// Well-known senders are matched through the unique owner learned from GetNameOwner and NameOwnerChanged.
+fn BusRule.matches(r: BusRule, m: Message, owners: Map<str, Option<str>>) -> bool {
+    if m.kind != MESSAGE_SIGNAL { return false }
+    if !r.interface.is_empty() && r.interface != m.interface { return false }
+    if !r.member.is_empty() && r.member != m.member { return false }
+    if !r.path.is_empty() && r.path != m.path { return false }
+    if !r.under.is_empty() && !path_under(m.path, r.under) { return false }
+    if !r.sender.is_empty() && !sender_matches(r.sender, m.sender, owners) { return false }
+    if r.arg0.is_empty() { return true }
+    let .Some(first) = first_text(m) else { return false }
+    first == r.arg0
+}
+
+priv fn first_text(m: Message) -> Option<str> {
+    if !m.signature.starts_with("s") { return .None }
+    let w = Wire { data: m.body[..], at: 0 }
+    (try w.text()).ok()
+}
+
+priv fn error_text(m: Message) -> str {
+    if first_text(m) is .Some(text) && !text.trim().is_empty() { return text }
+    m.error.clone()
+}
+
+priv fn owner_change(m: Message) -> Option<(str, str)> {
+    if m.sender != DBUS_SERVICE || m.path != DBUS_PATH || m.interface != DBUS_SERVICE || m.member != "NameOwnerChanged" || m.signature != "sss" {
+        return .None
+    }
+    let w = Wire { data: m.body[..], at: 0 }
+    try {
+        let name = w.text()?
+        let _ = w.text()?
+        let next = w.text()?
+        .Some((name, next))
+    } catch { std.Malformed { .. } => .None }
+}
+
+// Where the system bus listens: the path in DBUS_SYSTEM_BUS_ADDRESS, or the usual one.
+fn system_bus_path(address: str) -> str {
+    for entry in address.split(";") {
+        if !entry.starts_with("unix:") { continue }
+        let rest = entry[5..].clone()
+        for part in rest.split(",") {
+            if part.starts_with("path=") { return unescape_address(part[5..].clone()) }
+        }
+    }
+    "/run/dbus/system_bus_socket"
+}
+
+priv fn unescape_address(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '%' && i + 2 < text.len() + 0 && i + 2 <= text.len() - 1 {
+            if (try std.text.from_hex(text[i + 1..i + 3])).ok() is .Some(bytes) && bytes.len() == 1 {
+                out.push_byte(bytes[0])
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+@derive(Copy)
+priv struct Waiting { serial: u32, id: u32, until: u64 }
+priv struct Watch { id: u32, rule: BusRule }
+
+// Closed until `open` reaches the bus, and closed again if the bus goes away.
+linear struct SystemBus {
+    priv fd: Option<std.os.Fd>
+    priv greeted: bool = false
+    priv write_armed: bool = false
+    priv heard: std.bytes.Bytes
+    priv unsent: std.bytes.Bytes
+    priv sent: u64 = 0
+    priv later: std.bytes.Bytes
+    priv serial: u32 = 0
+    priv waiting: Vec<Waiting> = []
+    priv watches: Vec<Watch> = []
+    priv owners: Map<str, Option<str>> = Map.new()
+    priv owner_lookups: Map<u32, str> = Map.new()
+    priv question: Option<Message> = .None
+    replies: Vec<BusReply> = []
+}
+
+fn SystemBus.closed() -> SystemBus {
+    SystemBus { fd: .None, heard: std.bytes.Bytes.new(), unsent: std.bytes.Bytes.new(), later: std.bytes.Bytes.new() }
+}
+
+fn SystemBus.open(path: str, q: Queue) -> SystemBus needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
+    let .Some(fd) = (try std.sys.Unix.connect(path)).ok() else { return SystemBus.closed() }
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    q.listen(fd.borrow().raw_fd())
+    let uid = "${std.os.current_euid() ?? 0}"
+    let digits: [u8] = uid
+    let sign_in = std.bytes.Bytes.new()
+    sign_in.push_byte(0)
+    sign_in.push_str("AUTH EXTERNAL ${std.text.to_hex(digits.to_vec())}\r\n")
+    let b = SystemBus { fd: .Some(move fd), unsent: sign_in, heard: std.bytes.Bytes.new(), later: std.bytes.Bytes.new() }
+    let _ = b.send(Message {
+        kind: MESSAGE_CALL, destination: DBUS_SERVICE, path: DBUS_PATH, interface: DBUS_SERVICE, member: "Hello"
+    }, q)
+    b
+}
+
+fn SystemBus.live(b: SystemBus) -> bool { b.fd is .Some(_) }
+
+fn SystemBus.close(move b: SystemBus) needs { std.sys.Net } {
+    let SystemBus { fd, unsent, later, .. } = move b
+    unsent.zeroize()
+    later.zeroize()
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+// A method call from fields ended by zero bytes: service, path, interface, method, signature, then one token per value.
+fn SystemBus.call(mut b: SystemBus, id: u32, fields: [u8], now: u64, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
+    if !b.live() || fields.is_empty() || fields[fields.len() - 1] != 0 { return false }
+    let tokens = std.text.from_utf8_lossy(fields[..fields.len() - 1]).split("\0")
+    if tokens.len() < 5 { return false }
+    let body = std.bytes.Bytes.new()
+    defer body.zeroize()
+    if (try write_body(mut body, tokens[4], tokens.slice(5, tokens.len()))).is_err() { return false }
+    b.ask(id, Message {
+        kind: MESSAGE_CALL, destination: tokens[0].clone(), path: tokens[1].clone(), interface: tokens[2].clone(), member: tokens[3].clone()
+        signature: tokens[4].clone(), body: body.view_of().to_vec()
+    }, now, q)
+    true
+}
+
+fn SystemBus.watch(mut b: SystemBus, id: u32, rule: str, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
+    if !b.live() { return false }
+    let parsed = BusRule.parse(rule)
+    if is_well_known(parsed.sender) && !b.track_owner(parsed.sender, q) { return false }
+    let body = std.bytes.Bytes.new()
+    put_text(mut body, rule)
+    let _ = b.send(Message {
+        kind: MESSAGE_CALL, destination: DBUS_SERVICE, path: DBUS_PATH, interface: DBUS_SERVICE
+        member: "AddMatch", signature: "s", body: body.view_of().to_vec()
+    }, q)
+    if !b.live() { return false }
+    b.watches.push(Watch { id, rule: parsed })
+    true
+}
+
+// Watches NameOwnerChanged before GetNameOwner so no handoff between the two can be missed.
+priv fn SystemBus.track_owner(mut b: SystemBus, name: str, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
+    if b.owners.contains_str(name) { return true }
+    let owner_rule = "type='signal',sender='$DBUS_SERVICE',interface='$DBUS_SERVICE',member='NameOwnerChanged',arg0='$name'"
+    let match_body = std.bytes.Bytes.new()
+    put_text(mut match_body, owner_rule)
+    let _ = b.send(Message {
+        kind: MESSAGE_CALL, destination: DBUS_SERVICE, path: DBUS_PATH, interface: DBUS_SERVICE
+        member: "AddMatch", signature: "s", body: match_body.view_of().to_vec()
+    }, q)
+    if !b.live() { return false }
+    let name_body = std.bytes.Bytes.new()
+    put_text(mut name_body, name)
+    let serial = b.send(Message {
+        kind: MESSAGE_CALL, destination: DBUS_SERVICE, path: DBUS_PATH, interface: DBUS_SERVICE
+        member: "GetNameOwner", signature: "s", body: name_body.view_of().to_vec()
+    }, q)
+    if !b.live() { return false }
+    b.owners.insert(name.clone(), .None)
+    b.owner_lookups.insert(serial, name.clone())
+    true
+}
+
+// Answers the Bluetooth question that waits, if one does.
+fn SystemBus.answer(mut b: SystemBus, accept: bool, value: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let .Some(question) = std.mem.take(mut b.question) else { return }
+    if !accept { return b.refuse(question, "org.bluez.Error.Rejected", "rejected", q) }
+    let body = std.bytes.Bytes.new()
+    defer body.zeroize()
+    let signature = match question.member {
+        "RequestPinCode" => {
+            put_text(mut body, value)
+            "s"
+        },
+        "RequestPasskey" => {
+            body.push_u32_le((std.num.parse_u64(value) ?? 0).to_u32())
+            "u"
+        },
+        _ => "",
+    }
+    let _ = b.send(Message { kind: MESSAGE_RETURN, reply_to: question.serial, destination: question.sender.clone(), signature, body: body.view_of().to_vec(), wants_reply: false }, q)
+}
+
+priv fn SystemBus.ask(mut b: SystemBus, id: u32, m: Message, now: u64, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !b.live() { return }
+    b.serial += 1
+    let serial = b.serial
+    b.waiting.push(Waiting { serial, id, until: now + CALL_PATIENCE_MS })
+    b.write_message(serial, m, q)
+}
+
+priv fn SystemBus.refuse(mut b: SystemBus, question: Message, name: str, text: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let body = std.bytes.Bytes.new()
+    put_text(mut body, text)
+    let _ = b.send(Message {
+        kind: MESSAGE_ERROR, reply_to: question.serial, destination: question.sender.clone(), error: name.clone(), signature: "s"
+        body: body.view_of().to_vec(), wants_reply: false
+    }, q)
+}
+
+// Messages wait until the bus has taken the sign-in.
+priv fn SystemBus.send(mut b: SystemBus, m: Message, q: Queue) -> u32 needs { std.sys.Net, std.os.EpollSys } {
+    if !b.live() { return 0 }
+    b.serial += 1
+    let serial = b.serial
+    b.write_message(serial, m, q)
+    serial
+}
+
+priv fn SystemBus.write_message(mut b: SystemBus, serial: u32, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let bytes = m.encode(serial)
+    if b.greeted { b.unsent.push_bytes(bytes.view_of()) } else { b.later.push_bytes(bytes.view_of()) }
+    bytes.zeroize()
+    b.flush(q)
+}
+
+priv fn SystemBus.flush(mut b: SystemBus, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let .Some(fd) = b.fd else { return }
+    while b.sent < b.unsent.len() {
+        let took = std.sys.Net.send_from(fd, b.unsent, b.sent) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { b.lose() }
+                break
+            },
+        }
+        if took == 0 { break }
+        b.sent += took
+    }
+    if b.sent == b.unsent.len() && b.sent > 0 {
+        b.unsent.zeroize()
+        b.sent = 0
+    }
+    if b.fd is .Some(open) {
+        let more = b.sent < b.unsent.len()
+        if more || b.write_armed {
+            q.expect(open.borrow().raw_fd(), more)
+            b.write_armed = more
+        }
+    }
+}
+
+fn SystemBus.hear(mut b: SystemBus, fd: i32, now: u64, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    b.expire(now)
+    let .Some(open) = b.fd else { return }
+    if fd != open.borrow().raw_fd() { return }
+    b.flush(q)
+    let .Some(open) = b.fd else { return }
+    loop {
+        let got = std.sys.Net.recv_upto(open, mut b.heard, 65536) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { b.lose() }
+                break
+            },
+        }
+        if got == 0 {
+            b.lose()
+            break
+        }
+    }
+    if !b.live() { return }
+    if !b.greeted && !b.greet(q) { return }
+    loop {
+        if !b.live() { break }
+        let size = message_size(b.heard.view_of()) catch { std.Malformed { .. } => return b.lose() }
+        let .Some(length) = size else { break }
+        if b.heard.len() < length { break }
+        let m = Message.decode(b.heard.view_of()[..length]) catch { std.Malformed { .. } => return b.lose() }
+        b.heard.consume(length)
+        b.take(m, q)
+    }
+    b.flush(q)
+}
+
+priv fn SystemBus.greet(mut b: SystemBus, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
+    let text = b.heard.view_of()
+    let end = text.find_byte(0, text.len(), '\n')
+    if end == text.len() { return false }
+    if !(b.heard.to_str_range(0, end) ?? "").starts_with("OK ") {
+        b.lose()
+        return false
+    }
+    b.heard.consume(end + 1)
+    b.greeted = true
+    b.unsent.push_str("BEGIN\r\n")
+    b.unsent.push_bytes(b.later.view_of())
+    b.later.zeroize()
+    b.flush(q)
+    b.live()
+}
+
+priv fn SystemBus.take(mut b: SystemBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    match m.kind {
+        MESSAGE_RETURN | MESSAGE_ERROR => {
+            if b.owner_lookups.remove(m.reply_to) is .Some(name) {
+                if b.owners.contains_str(name) {
+                    let owner: Option<str> = if m.kind == MESSAGE_RETURN {
+                        match first_text(m) {
+                            .Some(text) if !text.is_empty() => .Some(text),
+                            _ => .None,
+                        }
+                    } else { .None }
+                    b.owners.insert(name, owner)
+                }
+                return
+            }
+            let .Some(i) = b.waiting.find_index({ w => w.serial == m.reply_to }) else { return }
+            let id = b.waiting[i].id
+            let _ = b.waiting.remove(i) ?? b.waiting[0]
+            let ok = m.kind == MESSAGE_RETURN
+            let text = if ok { (try m.json()).ok() ?? "" } else { error_text(m) }
+            b.replies.push(BusReply { id, ok: ok && !text.is_empty(), text: if text.is_empty() { "unreadable reply" } else { text } })
+        },
+        MESSAGE_SIGNAL => {
+            if owner_change(m) is .Some((name, next)) && b.owners.contains_str(name) {
+                b.owners.insert(name, if next.is_empty() { .None } else { .Some(next) })
+            }
+            // The first match owns the encoding. Only a second consumer needs a copy.
+            let first = b.replies.len()
+            for watch in b.watches {
+                if !watch.rule.matches(m, b.owners) { continue }
+                let text = if b.replies.len() == first { (try m.json()).ok() ?? "" } else { b.replies[first].text.clone() }
+                b.replies.push(BusReply { id: watch.id, ok: true, text })
+            }
+        },
+        MESSAGE_CALL if m.path == AGENT_PATH && m.interface == AGENT => b.agent(m, q),
+        MESSAGE_CALL if m.interface == "org.freedesktop.DBus.Peer" && m.member == "Ping" => {
+            let _ = b.send(Message { kind: MESSAGE_RETURN, reply_to: m.serial, destination: m.sender.clone(), wants_reply: false }, q)
+        },
+        MESSAGE_CALL if m.wants_reply => b.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "No such method here", q),
+        _ => {},
+    }
+}
+
+// BlueZ asks about pairing here. A question waits for `answer`; a newer one replaces it.
+priv fn SystemBus.agent(mut b: SystemBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let ask = m.member.starts_with("Request") || m.member == "AuthorizeService"
+    if ask || m.member == "Cancel" || m.member == "Release" {
+        if std.mem.take(mut b.question) is .Some(older) && ask { b.refuse(older, "org.bluez.Error.Canceled", "replaced", q) }
+    }
+    b.replies.push(BusReply { id: 0, ok: true, text: (try m.json()).ok() ?? "" })
+    if ask { b.question = .Some(m.clone()) }
+    else { let _ = b.send(Message { kind: MESSAGE_RETURN, reply_to: m.serial, destination: m.sender.clone(), wants_reply: false }, q) }
+}
+
+priv fn SystemBus.expire(mut b: SystemBus, now: u64) {
+    let i = 0u64
+    while i < b.waiting.len() {
+        if now < b.waiting[i].until { i += 1; continue }
+        let gone = b.waiting.remove(i) ?? break
+        b.replies.push(BusReply { id: gone.id, ok: false, text: "The system did not answer in time" })
+    }
+}
+
+// Every call still waiting fails, so nothing stays busy for an answer that cannot come.
+priv fn SystemBus.lose(mut b: SystemBus) needs { std.sys.Net } {
+    if move (std.mem.take(mut b.fd)) is .Some(open) { std.sys.Net.close_quiet(move open) }
+    for w in std.mem.take(mut b.waiting) { b.replies.push(BusReply { id: w.id, ok: false, text: "The system bus went away" }) }
+    b.unsent.zeroize()
+    b.later.zeroize()
+    b.sent = 0
+    b.write_armed = false
+    b.question = .None
+    b.owner_lookups.clear()
+    b.owners.clear()
+    b.watches.clear()
+}

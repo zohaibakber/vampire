@@ -20,3 +20,87 @@ test "lsblk's own answer is understood" {
     assert l.blockdevices[0].size == 256060514304
     assert l.blockdevices[0].children[0].parttype == .Some(ESP)
 }
+
+priv service DiskLog { fn add(line: str); fn all() -> Vec<str>; }
+
+priv layer DiskLog.Kept(): DiskLog {
+    let lines: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn add(line: str) { std.sync.Shared.with_mutex<Vec<str>, ()>(lines, |mut all: Vec<str>| { all.push(line.clone()) }) }
+    fn all() -> Vec<str> { std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(lines, |mut all: Vec<str>| -> Vec<str> { all.clone() }) }
+}
+
+priv layer PretendDisks(move stick: str, move listing_json: str): Machine needs { DiskLog } {
+    fn run(argv: [str], input: str) -> str fails { Failed } {
+        DiskLog.add(std.text.join(argv.to_vec(), " "))
+        match argv[0] {
+            "realpath" => "$stick\n",
+            "lsblk" => listing_json.clone(),
+            _ => "",
+        }
+    }
+    fn read(path: str) -> str fails { Failed } { "" }
+    fn write(path: str, text: str, secret: bool) fails { Failed } {}
+    fn exists(path: str) -> bool { false }
+    fn list(path: str) -> Vec<str> fails { Failed } { [] }
+    fn remove(path: str) {}
+    fn rename(from: str, to: str) fails { Failed } {}
+    fn copy(from: str, to: str) fails { Failed } {}
+    fn make_dir(path: str) fails { Failed } {}
+    fn call(socket: str, method: str, parameters: str, heard: |str| -> ()) fails { Failed } {}
+    fn id() -> str { "11111111-1111-4111-8111-111111111111" }
+    fn tell(line: str) {}
+}
+
+priv const EXPECTED_LSBLK: str = "lsblk --json --tree --bytes --output PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE"
+
+test "disks requests a tree, filters the live stick and recognizes existing partitions" {
+    let json = r#"{"blockdevices":[
+        {"path":"/dev/sda","type":"disk","size":64000000000,"model":"Live USB","ro":false,"children":[
+            {"path":"/dev/sda1","type":"part","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},
+            {"path":"/dev/sda2","type":"part","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","fstype":"btrfs"}
+        ]},
+        {"path":"/dev/sdb","type":"disk","size":64000000000,"model":"Read Only","ro":true,"children":[]},
+        {"path":"/dev/sdc","type":"disk","size":10000000000,"model":"Too Small","ro":false,"children":[]},
+        {"path":"/dev/nvme0n1","type":"disk","size":256060514304,"model":"  Main NVMe  ","ro":false,"children":[
+            {"path":"/dev/nvme0n1p1","type":"part","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},
+            {"path":"/dev/nvme0n1p2","type":"part","parttype":null,"fstype":"ntfs"}
+        ]},
+        {"path":"/dev/nvme1n1","type":"disk","size":256060514304,"model":"Empty NVMe","ro":false,"children":[]}
+    ]}"#
+    provide { DiskLog.Kept, PretendDisks(move "/dev/sda2", move json) } {
+        let found = disks()?
+        assert found.len() == 2
+        assert found[0].path == "/dev/nvme0n1"
+        assert found[0].name == "Main NVMe"
+        assert found[0].holds == .Windows
+        assert found[0].beside
+        assert found[1].path == "/dev/nvme1n1"
+        assert found[1].holds == .Nothing
+        assert !found[1].beside
+        let log = DiskLog.all()
+        assert log[1] == EXPECTED_LSBLK
+    }
+}
+
+test "disks filters a live stick resolved to the whole disk and partitions_on requests a tree" {
+    let json = r#"{"blockdevices":[
+        {"path":"/dev/sdd","type":"disk","size":64000000000,"model":"Whole Stick","ro":false,"children":[]},
+        {"path":"/dev/vda","type":"disk","size":64000000000,"model":"Target","ro":false,"children":[
+            {"path":"/dev/vda1","type":"part","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},
+            {"path":"/dev/vda2","type":"part","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","fstype":"crypto_LUKS"}
+        ]}
+    ]}"#
+    provide { DiskLog.Kept, PretendDisks(move "/dev/sdd", move json.clone()) } {
+        let found = disks()?
+        assert found.len() == 1
+        assert found[0].path == "/dev/vda"
+        assert found[0].holds == .Linux
+    }
+    provide { DiskLog.Kept, PretendDisks(move "/dev/sdd", move json) } {
+        let parts = partitions_on("/dev/vda")?
+        assert parts.len() == 2
+        assert parts[0].path == "/dev/vda1"
+        assert parts[1].path == "/dev/vda2"
+        assert DiskLog.all()[0] == "$EXPECTED_LSBLK /dev/vda"
+    }
+}

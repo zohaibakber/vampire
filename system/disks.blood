@@ -53,7 +53,7 @@ fn Device.holds(d: Device) -> Holds {
 }
 
 priv fn listing(disks: [str]) -> Listing needs { Machine } fails { Failed } {
-    let argv: Vec<str> = ["lsblk", "--json", "--bytes", "--output", "PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE"]
+    let argv: Vec<str> = ["lsblk", "--json", "--tree", "--bytes", "--output", "PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE"]
     for disk in disks { argv.push(disk.clone()) }
     let text = Machine.run(argv, "")?
     std.json.decode<Listing>(text) catch { e => fail Failed { step: "lsblk", reason: "$e" } }
@@ -71,7 +71,7 @@ pub fn disks() -> Vec<Disk> needs { Machine } fails { Failed } {
     let all: Vec<Disk> = []
     for d in listing([])?.blockdevices {
         if d.kind != "disk" || d.ro || d.size < LEAST { continue }
-        let running = false
+        let running = d.path == stick
         for p in d.children { if p.path == stick { running = true } }
         if running { continue }
         let holds = d.holds()

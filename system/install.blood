@@ -61,9 +61,19 @@ fn partitions(p: Plan, source: str, root_id: str) -> Vec<(str, str)> {
     ]
 }
 
-fn kernel_options(p: Plan, root_id: str, files_id: str) -> str {
-    let root = if p.locked { "rd.luks.name=$root_id=vampire rd.luks.options=$root_id=discard root=/dev/mapper/vampire" } else { "root=UUID=$files_id" }
-    "$root rootflags=subvol=versions/1 rw quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=error vt.global_cursor_default=0"
+enum Root {
+    /// Unencrypted Btrfs filesystem UUID.
+    Plain(str),
+    /// LUKS container UUID (distinct from the GPT PARTUUID).
+    Locked(str),
+}
+
+fn kernel_options(root: Root) -> str {
+    let source = match root {
+        .Locked(luks_id) => "rd.luks.name=$luks_id=vampire rd.luks.options=$luks_id=discard root=/dev/mapper/vampire",
+        .Plain(files_id) => "root=UUID=$files_id",
+    }
+    "$source rootflags=subvol=versions/1 rw quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=error vt.global_cursor_default=0"
 }
 
 fn mounts(files_id: str) -> str {
@@ -117,6 +127,14 @@ fn repart(p: Plan, dry: bool, heard: |str| -> ()) needs { Machine } fails { Fail
     )?
 }
 
+priv fn luks_uuid(partition: str) -> str needs { Machine } fails { Failed } {
+    let raw = Machine.run(["cryptsetup", "luksUUID", partition.clone()], "")?.trim()
+    let id = std.Uuid.parse(raw) catch {
+        std.Malformed { .. } => fail Failed { step: "cryptsetup", reason: "invalid LUKS UUID \"$raw\"" }
+    }
+    id.text()
+}
+
 pub fn install(p: Plan) needs { Machine } fails { Failed } {
     if p.fault() is .Some(reason) { fail Failed { step: "plan", reason } }
     defer { let_go() }
@@ -131,8 +149,10 @@ pub fn install(p: Plan) needs { Machine } fails { Failed } {
     let partition = "/dev/disk/by-partuuid/$root_id"
     do(["udevadm", "wait", "--timeout=20", partition.clone()])?
     let files = partition.clone()
+    let root = Root.Plain(files_id.clone())
     if p.locked {
-        do(["systemd-cryptsetup", "attach", MAPPED, partition, KEY])?
+        do(["systemd-cryptsetup", "attach", MAPPED, partition.clone(), KEY])?
+        root = Root.Locked(luks_uuid(partition)?)
         files = "/dev/mapper/$MAPPED"
     }
     // The copy gets a name of its own, or the kernel would take it for the stick.
@@ -143,7 +163,7 @@ pub fn install(p: Plan) needs { Machine } fails { Failed } {
     settle(p, files_id)?
 
     report(.Start, 0)
-    let options = kernel_options(p, root_id, files_id)
+    let options = kernel_options(root)
     Machine.make_dir("$TARGET/etc/kernel")?
     Machine.write("$TARGET/etc/kernel/cmdline", "$options\n", false)?
     start_up(p, options)?
@@ -171,15 +191,44 @@ priv fn settle(p: Plan, files_id: str) needs { Machine } fails { Failed } {
     Machine.write(settings, login(p, Machine.read(settings)?), false)?
 }
 
+struct BootPartitions {
+    esp: str
+    xbootldr: Option<str>
+}
+
+fn boot_partitions(found: [Partition], beside: bool) -> BootPartitions fails { Failed } {
+    let esps: Vec<str> = []
+    let xboots: Vec<str> = []
+    for partition in found {
+        let .Some(parttype) = partition.parttype else { continue }
+        if std.text.eq_ignore_ascii_case(parttype, ESP) {
+            esps.push(partition.path.clone())
+        } else if beside && std.text.eq_ignore_ascii_case(parttype, XBOOTLDR) {
+            xboots.push(partition.path.clone())
+        }
+    }
+    if esps.len() != 1 {
+        fail Failed { step: "start", reason: "expected 1 ESP partition, found ${esps.len()}" }
+    }
+    let xbootldr: Option<str> = if beside {
+        if xboots.len() != 1 {
+            fail Failed { step: "start", reason: "expected 1 XBOOTLDR partition, found ${xboots.len()}" }
+        }
+        .Some(xboots[0].clone())
+    } else {
+        .None
+    }
+    BootPartitions { esp: esps[0].clone(), xbootldr }
+}
+
 /// The start-up files. The kernel on the stick is the one that was copied, so its file can be made here.
 priv fn start_up(p: Plan, options: str) needs { Machine } fails { Failed } {
+    let parts = boot_partitions(partitions_on(p.disk)?, p.beside)?
+    do(["mount", "-o", "umask=0077", parts.esp, "$TARGET/efi"])?
     let boot = "$TARGET/efi"
-    for partition in partitions_on(p.disk)? {
-        if partition.parttype == .Some(ESP) { do(["mount", "-o", "umask=0077", partition.path.clone(), "$TARGET/efi"])? }
-        if p.beside && partition.parttype == .Some(XBOOTLDR) {
-            do(["mount", "-o", "umask=0077", partition.path.clone(), "$TARGET/boot"])?
-            boot = "$TARGET/boot"
-        }
+    if parts.xbootldr is .Some(xboot) {
+        do(["mount", "-o", "umask=0077", xboot, "$TARGET/boot"])?
+        boot = "$TARGET/boot"
     }
     do(["bootctl", "--root=$TARGET", "--variables=yes", "--random-seed=yes", "install"])?
     Machine.write("$TARGET/efi/loader/loader.conf", "timeout 0\nconsole-mode keep\neditor no\n", false)?

@@ -197,37 +197,30 @@ struct BootPartitions {
 }
 
 fn boot_partitions(found: [Partition], beside: bool) -> BootPartitions fails { Failed } {
-    let esps: Vec<str> = []
-    let xboots: Vec<str> = []
+    let esp = unique_partition(found, ESP, "ESP")?
+    let xbootldr: Option<str> = if beside { .Some(unique_partition(found, XBOOTLDR, "XBOOTLDR")?) } else { .None }
+    BootPartitions { esp, xbootldr }
+}
+
+priv fn unique_partition(found: [Partition], guid: str, name: str) -> str fails { Failed } {
+    let path: Option<str> = .None
     for partition in found {
-        let .Some(parttype) = partition.parttype else { continue }
-        if std.text.eq_ignore_ascii_case(parttype, ESP) {
-            esps.push(partition.path.clone())
-        } else if beside && std.text.eq_ignore_ascii_case(parttype, XBOOTLDR) {
-            xboots.push(partition.path.clone())
-        }
+        let .Some(kind) = partition.parttype else { continue }
+        if !std.text.eq_ignore_ascii_case(kind, guid) { continue }
+        if path is .Some(_) { fail Failed { step: "start", reason: "multiple $name partitions" } }
+        path = .Some(partition.path.clone())
     }
-    if esps.len() != 1 {
-        fail Failed { step: "start", reason: "expected 1 ESP partition, found ${esps.len()}" }
-    }
-    let xbootldr: Option<str> = if beside {
-        if xboots.len() != 1 {
-            fail Failed { step: "start", reason: "expected 1 XBOOTLDR partition, found ${xboots.len()}" }
-        }
-        .Some(xboots[0].clone())
-    } else {
-        .None
-    }
-    BootPartitions { esp: esps[0].clone(), xbootldr }
+    let .Some(value) = path else { fail Failed { step: "start", reason: "missing $name partition" } }
+    value
 }
 
 /// The start-up files. The kernel on the stick is the one that was copied, so its file can be made here.
 priv fn start_up(p: Plan, options: str) needs { Machine } fails { Failed } {
     let parts = boot_partitions(partitions_on(p.disk)?, p.beside)?
-    do(["mount", "-o", "umask=0077", parts.esp, "$TARGET/efi"])?
+    do(["mount", "--mkdir", "-o", "umask=0077", parts.esp, "$TARGET/efi"])?
     let boot = "$TARGET/efi"
     if parts.xbootldr is .Some(xboot) {
-        do(["mount", "-o", "umask=0077", xboot, "$TARGET/boot"])?
+        do(["mount", "--mkdir", "-o", "umask=0077", xboot, "$TARGET/boot"])?
         boot = "$TARGET/boot"
     }
     do(["bootctl", "--root=$TARGET", "--variables=yes", "--random-seed=yes", "install"])?

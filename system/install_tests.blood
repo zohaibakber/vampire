@@ -1,7 +1,7 @@
 namespace vampire_system
 
 /// Keeps what was done, in order, for the test to read.
-priv service Diary {
+pub service Diary {
     fn add(line: str);
     fn all() -> Vec<str>;
     fn save(path: str, text: str);
@@ -13,7 +13,7 @@ priv struct Recorded {
     files: Map<str, str> = Map.new()
 }
 
-priv layer Diary.Kept(): Diary {
+pub layer Diary.Kept(): Diary {
     let kept: std.sync.Shared<std.sync.Mutex<Recorded>> = std.sync.Shared.new_mutex<Recorded>(Recorded {})
     fn add(line: str) { std.sync.Shared.with_mutex<Recorded, ()>(kept, |mut r: Recorded| { r.lines.push(line.clone()) }) }
     fn all() -> Vec<str> { std.sync.Shared.with_mutex<Recorded, Vec<str>>(kept, |mut r: Recorded| -> Vec<str> { r.lines.clone() }) }
@@ -24,22 +24,28 @@ priv layer Diary.Kept(): Diary {
 priv const TEST_ROOT_ID: str = "11111111-1111-4111-8111-111111111111"
 priv const TEST_FILES_ID: str = "22222222-2222-4222-8222-222222222222"
 priv const TEST_LUKS_ID: str = "33333333-3333-4333-8333-333333333333"
-priv const TEST_LSBLK_TREE: str = "lsblk --json --tree --bytes --output PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE"
+pub const TEST_LSBLK_TREE: str = "lsblk --json --tree --bytes --output PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE"
 priv const SINGLE_ESP_LAYOUT: str = r#"{"blockdevices":[{"path":"/dev/vda","type":"disk","size":256060514304,"ro":false,"children":[{"path":"/dev/vda1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},{"path":"/dev/vda2","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","fstype":"crypto_LUKS"}]}]}"#
 priv const BESIDE_LAYOUT: str = r#"{"blockdevices":[{"path":"/dev/vda","type":"disk","size":256060514304,"ro":false,"children":[{"path":"/dev/vda1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},{"path":"/dev/vda2","parttype":"bc13c2ff-59e6-4262-a352-b275fd6f7172","fstype":"vfat"},{"path":"/dev/vda3","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","fstype":"crypto_LUKS"}]}]}"#
 
-/// A computer with one disk that does what it is told, except for the program named in `broken`.
-priv layer PretendWith(move broken: str, move layout: str, move luks_out: str): Machine needs { Diary } {
+pub struct Computer {
+    pub broken: str = ""
+    pub stick: str = "/dev/sda2"
+    pub layout: str = SINGLE_ESP_LAYOUT
+    pub luks_id: str = TEST_LUKS_ID
+}
+
+pub layer Pretend(move computer: Computer): Machine needs { Diary } {
     let next_id: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     fn run(argv: [str], input: str) -> str fails { Failed } {
         Diary.add(std.text.join(argv.to_vec(), " "))
-        if argv[0] == broken { fail Failed { step: argv[0].clone(), reason: "no" } }
+        if argv[0] == computer.broken { fail Failed { step: argv[0].clone(), reason: "no" } }
         match argv[0] {
-            "realpath" => "/dev/sda2\n",
+            "realpath" => "${computer.stick}\n",
             "findmnt" => "/dev/vda2\n",
             "bootctl" if argv[1] == "--print-boot-path" => "/efi\n",
-            "cryptsetup" if argv[1] == "luksUUID" => "$luks_out\n",
-            "lsblk" => layout.clone(),
+            "cryptsetup" if argv[1] == "luksUUID" => "${computer.luks_id}\n",
+            "lsblk" => computer.layout.clone(),
             _ => "",
         }
     }
@@ -86,7 +92,7 @@ priv layer PretendWith(move broken: str, move layout: str, move luks_out: str): 
 
 priv fn plan() -> Plan { Plan { disk: "/dev/vda", name: "Zara Khan", account: "zara", password: "moon light" } }
 
-priv fn place(lines: Vec<str>, start: str) -> Option<u64> {
+pub fn place(lines: Vec<str>, start: str) -> Option<u64> {
     for i in 0..lines.len() { if lines[i].starts_with(start) { return .Some(i) } }
     .None
 }
@@ -109,21 +115,21 @@ test "a plan locks the disk unless it is told not to" {
 test "installing beside another system adds partitions and erases nothing" {
     let p = Plan { beside: true, ..plan() }
     assert partitions(p, "/dev/sda2", "id")[0].1.contains("Type=xbootldr")
-    provide { Diary.Kept, PretendWith(move "", move BESIDE_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer { layout: BESIDE_LAYOUT }) } {
         install(p)?
         let done = Diary.all()
         let .Some(at) = place(done, "io.systemd.Repart.Run") else { assert false }
         assert done[at].contains(r#""empty":"refuse""#)
         assert place(done, "$TEST_LSBLK_TREE /dev/vda") is .Some(_)
-        assert place(done, "mount -o umask=0077 /dev/vda1 $TARGET/efi") is .Some(_)
-        assert place(done, "mount -o umask=0077 /dev/vda2 $TARGET/boot") is .Some(_)
+        assert place(done, "mount --mkdir -o umask=0077 /dev/vda1 $TARGET/efi") is .Some(_)
+        assert place(done, "mount --mkdir -o umask=0077 /dev/vda2 $TARGET/boot") is .Some(_)
         assert place(done, "bootctl --root=$TARGET --variables=yes --random-seed=yes install") is .Some(_)
         assert place(done, "rename to $TARGET/boot/EFI/Linux/vampire-1.efi") is .Some(_)
     }
 }
 
 test "the password is in no program's arguments and its file is for root, then gone" {
-    provide { Diary.Kept, PretendWith(move "", move SINGLE_ESP_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer {}) } {
         install(plan())?
         let done = Diary.all()
         for line in done { assert !line.contains("moon light") }
@@ -133,14 +139,14 @@ test "the password is in no program's arguments and its file is for root, then g
 }
 
 test "progress is the copy's own" {
-    provide { Diary.Kept, PretendWith(move "", move SINGLE_ESP_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer {}) } {
         install(plan())?
         assert place(Diary.all(), r#"tell {"step":"copying","percent":40}"#) is .Some(_)
     }
 }
 
 test "a failed install lets go of the disk" {
-    provide { Diary.Kept, PretendWith(move "btrfstune", move SINGLE_ESP_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer { broken: "btrfstune" }) } {
         let failed = try { install(plan())?; false } catch { Failed { step, .. } => step == "btrfstune" }
         assert failed
         let done = Diary.all()
@@ -155,7 +161,7 @@ test "a locked disk opens the desktop without asking twice" {
 }
 
 test "an update works in the next version, starts it with three tries and keeps three" {
-    provide { Diary.Kept, PretendWith(move "", move SINGLE_ESP_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer {}) } {
         assert update()? == 6
         let done = Diary.all()
         let .Some(copied) = place(done, "btrfs --quiet subvolume snapshot $TOP/versions/4 $TOP/versions/6") else { assert false }
@@ -169,7 +175,7 @@ test "an update works in the next version, starts it with three tries and keeps 
 }
 
 test "an update that fails takes its copy away" {
-    provide { Diary.Kept, PretendWith(move "systemd-nspawn", move SINGLE_ESP_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer { broken: "systemd-nspawn" }) } {
         assert (try { let _ = update()?; false } catch { Failed { .. } => true })
         assert place(Diary.all(), "btrfs --quiet subvolume delete --recursive $TOP/versions/6") is .Some(_)
     }
@@ -189,7 +195,7 @@ test "varlink messages end with a zero byte" {
 }
 
 test "a locked install uses distinct GPT PARTUUID, LUKS UUID and Btrfs UUID" {
-    provide { Diary.Kept, PretendWith(move "", move SINGLE_ESP_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer {}) } {
         install(plan())?
         let done = Diary.all()
         let .Some(root_conf) = Diary.written("$DEFINITIONS/20-root.conf") else { assert false }
@@ -213,13 +219,13 @@ test "a locked install uses distinct GPT PARTUUID, LUKS UUID and Btrfs UUID" {
         assert cmdline.contains("root=/dev/mapper/vampire")
         assert !cmdline.contains(TEST_ROOT_ID)
         assert !cmdline.contains(TEST_FILES_ID)
-        assert place(done, "mount -o umask=0077 /dev/vda1 $TARGET/efi") is .Some(_)
+        assert place(done, "mount --mkdir -o umask=0077 /dev/vda1 $TARGET/efi") is .Some(_)
         assert place(done, "rename to $TARGET/efi/EFI/Linux/vampire-1.efi") is .Some(_)
     }
 }
 
 test "a locked install stops when cryptsetup reports an invalid LUKS UUID" {
-    provide { Diary.Kept, PretendWith(move "", move SINGLE_ESP_LAYOUT, move "not-a-uuid") } {
+    provide { Diary.Kept, Pretend(move Computer { luks_id: "not-a-uuid" }) } {
         let failed = try { install(plan())?; false } catch { Failed { step, .. } => step == "cryptsetup" }
         assert failed
         let done = Diary.all()
@@ -231,7 +237,7 @@ test "a locked install stops when cryptsetup reports an invalid LUKS UUID" {
 }
 
 test "an unencrypted install boots by Btrfs UUID without LUKS tooling" {
-    provide { Diary.Kept, PretendWith(move "", move SINGLE_ESP_LAYOUT, move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer {}) } {
         install(Plan { locked: false, ..plan() })?
         let done = Diary.all()
         let .Some(root_conf) = Diary.written("$DEFINITIONS/20-root.conf") else { assert false }
@@ -253,12 +259,12 @@ test "an unencrypted install boots by Btrfs UUID without LUKS tooling" {
 }
 
 priv fn assert_boot_rejected(p: Plan, layout: str) {
-    provide { Diary.Kept, PretendWith(move "", move layout.clone(), move TEST_LUKS_ID) } {
+    provide { Diary.Kept, Pretend(move Computer { layout: layout.clone() }) } {
         let failed = try { install(p)?; false } catch { Failed { step, .. } => step == "start" }
         assert failed
         let done = Diary.all()
         assert place(done, "bootctl") is .None
-        assert place(done, "mount -o umask=0077") is .None
+        assert place(done, "mount --mkdir -o umask=0077") is .None
     }
 }
 

@@ -1,0 +1,78 @@
+namespace vampire
+
+@derive(Copy, Eq)
+enum SwitchbladeAction { Background, Toggle, Hide, Files }
+
+fn Desktop.switchblade(d: Desktop, action: SwitchbladeAction, running: bool = false) -> str {
+    let dir = std.path.parent(d.program) ?? "."
+    let binary = shell_path(std.path.join(dir, "switchblade"))
+    let files = "switchblade://command/search_files"
+    // A custom socket bypasses Switchblade's Linux single-instance daemon.
+    if d.standalone {
+        let arg = match action {
+            .Background => "--background", .Toggle => "--toggle", .Hide => "--hide", .Files => files,
+        }
+        return "$binary $arg"
+    }
+
+    // A nested desktop must never summon a panel on the host's display.
+    let socket = "\"$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY-switchblade.sock\""
+    let control = "$binary --socket $socket"
+    match action {
+        .Hide => "$control hide",
+        .Toggle if running => "$control show",
+        .Files if running => "$control $files",
+        .Background => "$control --resident --background",
+        .Toggle | .Files => {
+            // A URL can cold-start the panel with an environment socket. With
+            // --socket it requires an existing listener instead.
+            let url = if action == .Files { files } else { "switchblade://search" }
+            "env SWITCHBLADE_CONTROL_SOCK=$socket $binary --resident $url"
+        },
+    }
+}
+
+fn switchblade_focused() -> bool needs { Wayland } {
+    let id = Wayland.focused_layer()
+    id != 0 && (Wayland.app(id).to_str() ?? "") == "switchblade"
+}
+
+// Until the first panel gets focus, remember the last request instead of
+// starting another instance or sending a command before its socket is ready.
+@derive(Copy, Eq)
+enum LauncherStart { Idle, Show, Hide, Files }
+
+fn Loop.launcher_ready(mut l: Loop) needs { Host, Wayland } {
+    let wanted = l.launcher_start
+    l.launcher_start = .Idle
+    if wanted == .Hide { l.launcher(.Hide) }
+    if wanted == .Files { l.launcher(.Files) }
+}
+
+fn Loop.launcher(mut l: Loop, action: SwitchbladeAction) needs { Host, Wayland } {
+    if l.d.standalone {
+        let cmd = l.d.switchblade(action)
+        l.d.launch(cmd)
+        return
+    }
+    if !Host.child_running(l.launcher_pid) {
+        if action == .Hide { return }
+        let cmd = l.d.switchblade(action)
+        l.launcher_pid = Host.launch("$cmd\0")
+        l.launcher_start = if l.launcher_pid == 0 { .Idle } else { .Show }
+        if l.launcher_pid == 0 { l.d.notice = "Could not start Switchblade." }
+        return
+    }
+    if l.launcher_start != .Idle {
+        l.launcher_start = match action {
+            .Toggle if l.launcher_start == .Hide => .Show,
+            .Toggle | .Hide => .Hide,
+            .Files => .Files,
+            .Background => l.launcher_start,
+        }
+        return
+    }
+    let request = if action == .Toggle && switchblade_focused() { SwitchbladeAction.Hide } else { action }
+    let cmd = l.d.switchblade(request, true)
+    l.d.launch(cmd)
+}

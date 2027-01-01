@@ -186,7 +186,7 @@ priv fn run(mode: Mode) -> u8
     query_sleep(mut d)
     if d.cfg.terminal.is_empty() { d.cfg.terminal = find_terminal() }
     if d.standalone && d.cfg.launcher == "switchblade" {
-        let cmd = d.switchblade("--background")
+        let cmd = d.switchblade(.Background)
         d.launch(cmd)
     }
     let xm = std.sys.Env.var("XMODIFIERS") ?? ""
@@ -208,14 +208,6 @@ fn report(mut d: Desktop, problems: Vec<str>) needs { std.sys.Stdio } {
 
 // vp_launch runs commands through sh. Keep a bundle path with spaces or quotes one argument.
 fn shell_path(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
-
-fn Desktop.switchblade(d: Desktop, action: str) -> str {
-    let dir = std.path.parent(d.program) ?? "."
-    let binary = shell_path(std.path.join(dir, "switchblade"))
-    // Layer-shell keeps the fixed-size panel centered instead of stretching it to a tile.
-    // A nested desktop must never summon a panel on the host's display.
-    "env SWITCHBLADE_WAYLAND_LAYER_SHELL=1 $binary --socket \"$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY-switchblade.sock\" $action"
-}
 
 priv fn start(move look: Look, move d: Desktop, serve: bool) -> u8
     needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }

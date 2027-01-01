@@ -159,6 +159,25 @@ test "appearance actions parse" {
     assert parse_action("light") == .None
 }
 
+test "standalone Switchblade uses its Linux single-instance daemon" {
+    let d = Desktop { standalone: true, program: "/usr/lib/vampire/vampire" }
+    assert d.switchblade(.Background) == "'/usr/lib/vampire/switchblade' --background"
+    assert d.switchblade(.Toggle) == "'/usr/lib/vampire/switchblade' --toggle"
+    assert d.switchblade(.Hide) == "'/usr/lib/vampire/switchblade' --hide"
+    assert d.switchblade(.Files) == "'/usr/lib/vampire/switchblade' switchblade://command/search_files"
+}
+
+test "nested Switchblade isolates its resident panel to this display's socket" {
+    let d = Desktop { standalone: false, program: "/usr/lib/vampire/vampire" }
+    let sock = "\"$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY-switchblade.sock\""
+    let bin = "'/usr/lib/vampire/switchblade'"
+    assert d.switchblade(.Toggle) == "env SWITCHBLADE_CONTROL_SOCK=$sock $bin --resident switchblade://search"
+    assert d.switchblade(.Files) == "env SWITCHBLADE_CONTROL_SOCK=$sock $bin --resident switchblade://command/search_files"
+    assert d.switchblade(.Toggle, true) == "$bin --socket $sock show"
+    assert d.switchblade(.Hide, true) == "$bin --socket $sock hide"
+    assert d.switchblade(.Files, true) == "$bin --socket $sock switchblade://command/search_files"
+}
+
 test "launcher and file search are separate Switchblade actions" {
     for key in [SUPER, ALT] {
         let cfg = Config.default(key)

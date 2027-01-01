@@ -44,6 +44,8 @@ struct Loop {
     second_at: u64 = 0
     input_at: u64 = 0
     next: u64 = 3
+    launcher_pid: i32 = 0
+    launcher_start: LauncherStart = .Idle
 }
 
 fn Loop.run(mut l: Loop) -> u8
@@ -91,6 +93,7 @@ fn Loop.run(mut l: Loop) -> u8
         }
         if painted && l.serve {
             Wayland.focus(l.d.screens[l.d.on].slot, if l.focused && l.d.overlay == .None { l.d.focused() } else { 0 })
+            if l.launcher_start != .Idle && switchblade_focused() { l.launcher_ready() }
             if !Wayland.dragging() { l.pointer.route(l.d) }
         }
         if l.sleeping {
@@ -669,13 +672,13 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             else { l.d.launch(cmd) }
         },
         .Apps => {
-            let cmd = if l.d.cfg.launcher == "switchblade" { l.d.switchblade("--toggle") } else { l.d.cfg.launcher.clone() }
-            l.d.launch(cmd)
+            if l.d.cfg.launcher == "switchblade" { l.launcher(.Toggle) }
+            else {
+                let cmd = l.d.cfg.launcher.clone()
+                l.d.launch(cmd)
+            }
         },
-        .Files => {
-            let cmd = l.d.switchblade("switchblade://command/search_files")
-            l.d.launch(cmd)
-        },
+        .Files => l.launcher(.Files),
         .Settings => {
             let cmd = "${shell_path(l.d.program)} settings"
             l.d.launch(cmd)
@@ -711,8 +714,12 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.d.desks[desk].focus = index
         },
         .Close => {
-            l.d.close_after = Host.ticks() + SETTLE_MS
-            l.close_focused()
+            if l.serve && (switchblade_focused() || (l.launcher_start != .Idle && Host.child_running(l.launcher_pid))) {
+                l.launcher(.Hide)
+            } else {
+                l.d.close_after = Host.ticks() + SETTLE_MS
+                l.close_focused()
+            }
         },
         .Ignore | .Redraw | .Submit | .Shoot { .. } | .Choose { .. } | .Forget { .. } | .Respond { .. }
             | .Volume { .. } | .SetVolume { .. } | .Mute | .MicMute | .Brightness { .. } | .SetBrightness { .. } | .Media { .. } | .Quiet => {},
@@ -799,5 +806,5 @@ fn Desktop.outside(mut d: Desktop, command: str) -> Action {
 }
 
 fn Desktop.launch(mut d: Desktop, cmd: str) needs { Host } {
-    if !Host.launch("$cmd\0") { d.notice = "Could not start that app." }
+    if Host.launch("$cmd\0") == 0 { d.notice = "Could not start that app." }
 }

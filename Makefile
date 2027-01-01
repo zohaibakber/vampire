@@ -1,7 +1,7 @@
 PROTOCOLS := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
 GENERATED := $(foreach p,xwayland-shell xdg-shell xdg-decoration xdg-output idle-inhibit linux-dmabuf fractional-scale viewporter wlr-layer-shell ext-data-control wlr-data-control text-input-v3 input-method-v2 virtual-keyboard-v1 presentation-time,native/generated/$(p).c native/generated/$(p).h)
 
-.PHONY: build prepare check smoke
+.PHONY: build prepare check smoke smoke-switchblade
 build: prepare switchblade
 	blood build -o vampire
 
@@ -44,6 +44,10 @@ export VAMPIRE_CHECK_FRAMES := 1
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build
 	$(MAKE) --no-print-directory -j$(words $(SMOKE)) --output-sync $(SMOKE:%=smoke-%)
+
+# Xvfb needs software Vulkan (vulkan-swrast on Arch) to run the real launcher.
+smoke-switchblade: build
+	VAMPIRE_TEST_SWITCHBLADE=1 bash tests/input.sh
 
 # The bus and sound probes build standalone packages outside this checkout.
 smoke-bus smoke-sound: export BLOOD_TOOLCHAIN ?= $(shell sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' package.blood)

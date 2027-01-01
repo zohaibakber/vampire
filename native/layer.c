@@ -88,7 +88,7 @@ static void get_layer_surface(Client *c, Resource *manager, uint32_t id, Resourc
     if (!r) { free(l); wl_client_post_no_memory(c); return; }
     l->resource = r;
     l->rule.layer = l->pending.layer = layer;
-    l->owner = compositor->claim(manager, surface, output, l);
+    l->owner = compositor->claim(manager, surface, output, l, namespace);
     if (!l->owner) { wl_resource_destroy(r); free(l); return; }
     wl_resource_set_implementation(r, &surface_impl, l, surface_destroyed);
 }

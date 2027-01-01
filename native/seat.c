@@ -265,7 +265,8 @@ void seat_button(uint32_t evdev, bool down) {
         if (down) seat.buttons |= bit;
         else seat.buttons &= ~bit;
     }
-    if (!seat.pointer.surface) return;
+    // A dismissing backdrop can disappear between press and release.
+    if (!seat.pointer.surface || (!down && !seat.press_surface.surface)) return;
     uint32_t serial = next_serial(), time = now();
     if (down) {
         seat.press_serial = serial;

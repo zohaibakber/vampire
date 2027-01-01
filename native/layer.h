@@ -21,7 +21,7 @@ typedef struct {
 
 typedef struct {
     void *(*claim)(struct wl_resource *manager, struct wl_resource *surface,
-                   struct wl_resource *output, Layer *layer);
+                   struct wl_resource *output, Layer *layer, const char *namespace);
     void (*popup)(void *owner, struct wl_resource *xdg_popup);
     void (*gone)(void *owner);
 } LayerHost;

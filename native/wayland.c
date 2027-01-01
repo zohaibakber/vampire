@@ -95,8 +95,8 @@ static bool cursor_hidden;
 static struct wl_display *display;
 static SDL_Rect usable[SCREENS];
 static int focused_screen;
-static uint64_t on_demand, window_focus;
-static bool layer_keys, gpu_buffers;
+static uint64_t on_demand, window_focus, layer_focus;
+static bool gpu_buffers;
 static struct wl_list surfaces = {&surfaces, &surfaces};
 static SDL_Renderer *renderer;
 static uint64_t serial;
@@ -408,7 +408,7 @@ static bool is_window(const Surface *s) {
 }
 static bool has_role(const Surface *s) { return is_window(s) || s->cursor || s->drag_icon; }
 
-static void *claim_layer(Resource *manager, Resource *surface, Resource *output, Layer *layer) {
+static void *claim_layer(Resource *manager, Resource *surface, Resource *output, Layer *layer, const char *namespace) {
     Surface *s = wl_resource_get_user_data(surface);
     if (has_role(s)) {
         wl_resource_post_error(manager, ZWLR_LAYER_SHELL_V1_ERROR_ROLE, "surface already has a role");
@@ -419,6 +419,7 @@ static void *claim_layer(Resource *manager, Resource *surface, Resource *output,
         return NULL;
     }
     s->layer = layer;
+    rename_to(&s->app, namespace);
     int screen = output ? screen_of(output) : focused_screen;
     put(s, screen);
     if (screen < 0 || SDL_RectEmpty(&(SDL_Rect){0, 0, screen_box(screen).w, screen_box(screen).h})) layer_close(layer);
@@ -428,6 +429,7 @@ static void *claim_layer(Resource *manager, Resource *surface, Resource *output,
 static void layer_gone(void *owner) {
     Surface *s = owner;
     unmap(s);
+    rename_to(&s->app, NULL);
     s->layer = NULL;
     arrange();
 }
@@ -1067,7 +1069,7 @@ void vp_focus(int screen, uint64_t id) {
     window_focus = id;
     Surface *s, *popup;
     Surface *layer = layer_keyboard();
-    layer_keys = layer;
+    layer_focus = layer ? layer->id : 0;
     if (layer) id = layer->id;
     if (id) dismiss(id);
     s = mapped(id);
@@ -1136,7 +1138,7 @@ void vp_pointer(uint64_t id, int x, int y) {
     seat_pointer(target, lx, ly);
 }
 
-bool vp_layer_focused(void) { return layer_keys; }
+uint64_t vp_focused_layer(void) { return layer_focus; }
 
 static void pressed(Resource *surface) {
     Surface *root = surface ? root_of(wl_resource_get_user_data(surface)) : NULL;

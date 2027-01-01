@@ -58,7 +58,8 @@ extern service Host {
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn ticks() -> u64 = "SDL_GetTicks"
-    fn launch(cmd: [u8]) -> bool = "vp_launch"
+    fn launch(cmd: [u8]) -> i32 = "vp_launch"
+    fn child_running(pid: i32) -> bool = "vp_child_running"
     fn failed() -> bool = "vp_child_failed"
 
     fn environment(assignment: [u8]) -> bool = "text_environment"
@@ -238,7 +239,7 @@ extern service Wayland {
     fn prepare() = "vp_prepare"
     fn draw_layers(above: bool) = "vp_draw_layers"
     fn layer_pointer(slot: i32, x: i32, y: i32, above: bool) -> bool = "vp_layer_pointer"
-    fn layer_focused() -> bool = "vp_layer_focused"
+    fn focused_layer() -> u64 = "vp_focused_layer"
     fn exclusive(mut top: i32, mut right: i32, mut bottom: i32, mut left: i32) = "vp_exclusive"
     fn inhibited() -> bool = "vp_inhibited"
     fn draw_drag_icon() = "vp_draw_drag_icon"

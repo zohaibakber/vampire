@@ -29,9 +29,10 @@ cc -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -I"$tmp" \
 [[ -z ${INPUT_COMPILE_ONLY:-} ]] || exit 0
 
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XMODIFIERS
-unset SWITCHBLADE_WAYLAND_LAYER_SHELL
+unset SWITCHBLADE_CONTROL_SOCK SWITCHBLADE_WAYLAND_LAYER_SHELL SWITCHBLADE_HOME
 export XDG_RUNTIME_DIR=$tmp
 export HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME=$tmp/state XDG_CONFIG_DIRS=$tmp
+export XDG_CACHE_HOME=$tmp/cache
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$tmp/no-bus PULSE_SERVER=unix:$tmp/no-audio
 
 await() {
@@ -73,9 +74,9 @@ mkdir "$bundle"
 cp "$root/vampire" "$bundle/vampire"
 cat >"$bundle/switchblade" <<'SH'
 #!/bin/sh
-[ "$SWITCHBLADE_WAYLAND_LAYER_SHELL" = 1 ] || { echo 'Switchblade needs layer-shell' >&2; exit 1; }
-[ "$#" = 3 ] && [ "$1" = --socket ] && [ "$2" = "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY-switchblade.sock" ] || exit 1
-echo "$3" >>"$XDG_RUNTIME_DIR/switchblade.log"
+[ "$SWITCHBLADE_CONTROL_SOCK" = "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY-switchblade.sock" ] || exit 1
+[ "$#" = 2 ] && [ "$1" = --resident ] || exit 1
+echo "$2" >>"$XDG_RUNTIME_DIR/switchblade.log"
 SH
 chmod +x "$bundle/switchblade"
 SDL_VIDEO_DRIVER=x11 "$bundle/vampire" --serve 2>"$tmp/server.log" &
@@ -197,9 +198,9 @@ kill -0 "$right_pid" && focused right ||
     { echo 'FAIL: a click beside or below the bar buttons acted' >&2; exit 1; }
 
 tap 22 18
-await 'the bar to toggle Switchblade' has switchblade '--toggle'
+await 'the bar to summon Switchblade' has switchblade 'switchblade://search'
 "$tmp/probe" key F2
-await 'F2 to toggle Switchblade again' seen switchblade '--toggle' 2
+await 'F2 to summon Switchblade again' seen switchblade 'switchblade://search' 2
 VAMPIRE_SOCKET="$tmp/$socket.sock" "$root/vampire" ctl files
 await 'Switchblade file search' has switchblade 'switchblade://command/search_files'
 focused right || { echo 'FAIL: Vampire opened an overlay' >&2; exit 1; }
@@ -220,3 +221,31 @@ await 'the close button to close the focused window' eval '! kill -0 "$right_pid
 await 'the other window to take the space' has left 'ready 1024 614'
 await 'the icon to leave the bar on close' differs 179 12 '#12EF34'
 echo 'PASS: bar buttons hit, highlight and act only on release.'
+
+# Run with the bundled Linux client and a software Vulkan driver on Xvfb.
+[[ ${VAMPIRE_TEST_SWITCHBLADE:-0} == 1 ]] || exit 0
+cp "$root/switchblade" "$bundle/switchblade"
+export VAMPIRE_SOCKET="$tmp/$socket.sock"
+await 'focus on the remaining window' focused left
+before=$(count left 'kbd leave')
+"$tmp/probe" key F2
+"$tmp/probe" key F2
+await 'Switchblade to take focus' seen left 'kbd leave' $((before + 1))
+await 'a second summon during startup to dismiss the launcher' focused left
+for dismiss in Escape F2 outside close; do
+    "$tmp/probe" key F2
+    await "launcher focus before $dismiss" eval '! focused left'
+    case $dismiss in
+        outside) tap 50 300 ;;
+        close) "$root/vampire" ctl close ;;
+        *) "$tmp/probe" key "$dismiss" ;;
+    esac
+    await "focus back after $dismiss" focused left
+done
+expect left button 'button 272 1 100 50
+button 272 0 100 50'
+"$root/vampire" ctl files
+await 'file search focus' eval '! focused left'
+"$tmp/probe" key F2
+await 'file search dismissed' focused left
+echo 'PASS: the resident Switchblade panel opens, dismisses and returns focus.'

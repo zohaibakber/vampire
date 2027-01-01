@@ -450,7 +450,7 @@ fn key_down(mut d: Desktop, e: Event, typed: str, serve: bool) -> Action needs {
         return action
     }
     if !(action is .Ignore) { return action }
-    if d.focused() == CALC && !Wayland.layer_focused() {
+    if d.focused() == CALC && Wayland.focused_layer() == 0 {
         d.calc.key(e.key, e.mods & SHIFT != 0)
         return .Redraw
     }

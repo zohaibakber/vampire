@@ -1,0 +1,29 @@
+/// What the system's work needs from the computer. Tests answer for it, so no test touches a disk.
+namespace vampire_system
+
+pub struct Failed {
+    pub step: str
+    pub reason: str
+}
+
+impl Show for Failed {
+    fn show(x: Self, mut s: str) { s.push("${x.step}: ${x.reason}") }
+}
+
+pub service Machine {
+    /// Runs a program to its end and gives back what it printed. `input` is what it reads, and is never logged.
+    fn run(argv: [str], input: str) -> str from {} fails { Failed };
+    fn read(path: str) -> str from {} fails { Failed };
+    /// Only root can read what this writes when `secret` is set.
+    fn write(path: str, text: str, secret: bool) fails { Failed };
+    fn exists(path: str) -> bool;
+    fn list(path: str) -> Vec<str> from {} fails { Failed };
+    fn remove(path: str);
+    fn rename(from: str, to: str) fails { Failed };
+    fn copy(from: str, to: str) fails { Failed };
+    fn make_dir(path: str) fails { Failed };
+    /// Asks a systemd service to do `method`, and hands over each message on the way to the last one.
+    fn call(socket: str, method: str, parameters: str, heard: |str| -> ()) fails { Failed };
+    fn id() -> str fails { Failed };
+    fn tell(line: str);
+}

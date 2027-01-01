@@ -1,0 +1,29 @@
+/// What is on the computer's disks, as lsblk tells it.
+namespace vampire_system
+
+const ESP: str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+const XBOOTLDR: str = "bc13c2ff-59e6-4262-a352-b275fd6f7172"
+
+@derive(std.Json)
+struct Listing { blockdevices: Vec<Device> }
+
+@derive(std.Json)
+struct Device {
+    path: str
+    parttype: Option<str> = .None
+    children: Vec<Partition> = []
+}
+
+@derive(std.Json)
+struct Partition {
+    path: str
+    parttype: Option<str> = .None
+}
+
+fn partitions_on(disk: str) -> Vec<Partition> needs { Machine } fails { Failed } {
+    let text = Machine.run(["lsblk", "--json", "--output", "PATH,PARTTYPE", disk.clone()], "")?
+    let listing = std.json.decode<Listing>(text) catch { e => fail Failed { step: "lsblk", reason: "$e" } }
+    let all: Vec<Partition> = []
+    for device in listing.blockdevices { for child in device.children { all.push(child.clone()) } }
+    all
+}

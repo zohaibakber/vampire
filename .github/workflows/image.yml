@@ -84,17 +84,38 @@ jobs:
         with:
           working-directory: tools/vm
 
-      - name: Start it
+      - name: Build the virtual machine's keeper
+        working-directory: tools/vm
+        run: blood build -o "$RUNNER_TEMP/vm"
+
+      - name: Start it from the stick
         working-directory: tools/vm
         run: |
-          blood run -- "$RUNNER_TEMP/vm" ../../image/mkosi.output/vampire.raw -- \
-            "wait=report is complete" shot=desktop key=meta_l-i sleep=3 shot=settings off
+          "$RUNNER_TEMP/vm" /tmp/live report.service ../../image/mkosi.output/vampire.raw -- \
+            "wait=vm: over" shot=desktop key=meta_l-i sleep=3 shot=settings off
+          grep -q "^vm: done" /tmp/live/serial.log
+
+      - name: Install it
+        working-directory: tools/vm
+        run: |
+          truncate --size=32G /tmp/disk.img
+          "$RUNNER_TEMP/vm" /tmp/install install.service ../../image/mkosi.output/vampire.raw /tmp/disk.img -- "wait=vm: over" off
+          grep -q "^vm: done" /tmp/install/serial.log
+
+      - name: Start what was installed
+        working-directory: tools/vm
+        run: |
+          "$RUNNER_TEMP/vm" /tmp/installed report.service /tmp/disk.img -- \
+            sleep=15 shot=password type=moonlight key=ret "wait=vm: over" shot=desktop off
+          grep -q "^vm: done" /tmp/installed/serial.log
 
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: vm
-          path: ${{ runner.temp }}/vm/*.[pl][no]g
+          path: |
+            /tmp/*/serial.log
+            /tmp/*/*.png
           retention-days: 14
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

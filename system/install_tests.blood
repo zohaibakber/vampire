@@ -1,0 +1,149 @@
+namespace vampire_system
+
+/// Keeps what was done, in order, for the test to read.
+priv service Diary { fn add(line: str); fn all() -> Vec<str>; }
+
+priv layer Diary.Kept(): Diary {
+    let lines: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn add(line: str) { std.sync.Shared.with_mutex<Vec<str>, ()>(lines, |mut all: Vec<str>| { all.push(line.clone()) }) }
+    fn all() -> Vec<str> { std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(lines, |mut all: Vec<str>| -> Vec<str> { all.clone() }) }
+}
+
+/// A computer with one disk that does what it is told, except for the program named in `broken`.
+priv layer Pretend(move broken: str): Machine needs { Diary } {
+    fn run(argv: [str], input: str) -> str fails { Failed } {
+        Diary.add(std.text.join(argv.to_vec(), " "))
+        if argv[0] == broken { fail Failed { step: argv[0].clone(), reason: "no" } }
+        match argv[0] {
+            "realpath" => "/dev/sda2\n",
+            "findmnt" => "/dev/vda2\n",
+            "bootctl" if argv[1] == "--print-boot-path" => "/efi\n",
+            "lsblk" => r#"{"blockdevices":[{"path":"/dev/vda","parttype":null,"children":[{"path":"/dev/vda1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b"},{"path":"/dev/vda2","parttype":"x"}]}]}"#,
+            _ => "",
+        }
+    }
+    fn read(path: str) -> str fails { Failed } {
+        match path {
+            "/proc/cmdline" | "/etc/kernel/cmdline" => "root=UUID=a rootflags=subvol=versions/4 rw\n",
+            "/etc/os-release" => "NAME=Vampire\nPRETTY_NAME=old\n",
+            _ => "[default_session]\n",
+        }
+    }
+    fn write(path: str, text: str, secret: bool) fails { Failed } { Diary.add("write $path${if secret { " for root" } else { "" }}") }
+    fn exists(path: str) -> bool { path.ends_with("/vmlinuz") }
+    fn list(path: str) -> Vec<str> fails { Failed } {
+        if path.ends_with("/modules") { return ["7.3.6-arch1-1"] }
+        if path.ends_with("/versions") { return ["2", "3", "4", "5"] }
+        ["vampire-2.efi", "vampire-4.efi", "windows.efi"]
+    }
+    fn remove(path: str) { Diary.add("remove $path") }
+    fn rename(from: str, to: str) fails { Failed } { Diary.add("rename to $to") }
+    fn copy(from: str, to: str) fails { Failed } { Diary.add("copy to $to") }
+    fn make_dir(path: str) fails { Failed } {}
+    fn call(socket: str, method: str, parameters: str, heard: |str| -> ()) fails { Failed } {
+        Diary.add("$method $parameters")
+        heard(r#"{"continues":true,"parameters":{"phase":"copying-partition","progress":40}}"#)
+        heard(r#"{"continues":true,"parameters":{"phase":"writing-table"}}"#)
+    }
+    fn id() -> str { "00000000-0000-4000-8000-000000000001" }
+    fn tell(line: str) { Diary.add("tell $line") }
+}
+
+priv fn plan() -> Plan { Plan { disk: "/dev/vda", name: "Zara Khan", account: "zara", password: "moon light" } }
+
+priv fn place(lines: Vec<str>, start: str) -> Option<u64> {
+    for i in 0..lines.len() { if lines[i].starts_with(start) { return .Some(i) } }
+    .None
+}
+
+test "a plan says what is wrong with it" {
+    assert plan().fault() is .None
+    assert (Plan { account: "Zara", ..plan() }).fault() is .Some(_)
+    assert (Plan { account: "root", ..plan() }).fault() is .Some(_)
+    assert (Plan { host: "my laptop", ..plan() }).fault() is .Some(_)
+    assert (Plan { password: "", ..plan() }).fault() is .Some(_)
+    assert (Plan { disk: "/dev/../etc", ..plan() }).fault() is .Some(_)
+}
+
+test "a plan locks the disk unless it is told not to" {
+    let p = std.json.decode<Plan>(r#"{"disk":"/dev/vda","name":"Z","account":"z","password":"p"}"#)?
+    assert p.locked
+    assert !p.beside
+}
+
+test "installing beside another system adds partitions and erases nothing" {
+    let p = Plan { beside: true, ..plan() }
+    assert partitions(p, "/dev/sda2", "id")[0].1.contains("Type=xbootldr")
+    provide { Diary.Kept, Pretend(move "") } {
+        install(p)?
+        let done = Diary.all()
+        let .Some(at) = place(done, "io.systemd.Repart.Run") else { assert false }
+        assert done[at].contains(r#""empty":"refuse""#)
+    }
+}
+
+test "the password is in no program's arguments and its file is for root, then gone" {
+    provide { Diary.Kept, Pretend(move "") } {
+        install(plan())?
+        let done = Diary.all()
+        for line in done { assert !line.contains("moon light") }
+        assert place(done, "write $KEY for root") is .Some(_)
+        assert done[done.len() - 1] == "remove $KEY"
+    }
+}
+
+test "progress is the copy's own" {
+    provide { Diary.Kept, Pretend(move "") } {
+        install(plan())?
+        assert place(Diary.all(), r#"tell {"step":"copying","percent":40}"#) is .Some(_)
+    }
+}
+
+test "a failed install lets go of the disk" {
+    provide { Diary.Kept, Pretend(move "btrfstune") } {
+        let failed = try { install(plan())?; false } catch { Failed { step, .. } => step == "btrfstune" }
+        assert failed
+        let done = Diary.all()
+        assert place(done, "systemd-cryptsetup detach") is .Some(_)
+        assert done[done.len() - 1] == "remove $KEY"
+    }
+}
+
+test "a locked disk opens the desktop without asking twice" {
+    assert login(plan(), "base").contains("user = \"zara\"")
+    assert login(Plan { locked: false, ..plan() }, "base") == "base"
+}
+
+test "an update works in the next version, starts it with three tries and keeps three" {
+    provide { Diary.Kept, Pretend(move "") } {
+        assert update()? == 6
+        let done = Diary.all()
+        let .Some(copied) = place(done, "btrfs --quiet subvolume snapshot $TOP/versions/4 $TOP/versions/6") else { assert false }
+        let .Some(packages) = place(done, "systemd-nspawn --quiet --directory=$TOP/versions/6") else { assert false }
+        let .Some(placed) = place(done, "rename to /efi/EFI/Linux/vampire-6+3.efi") else { assert false }
+        let .Some(dropped) = place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/2") else { assert false }
+        assert copied < packages && packages < placed && placed < dropped
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/4") is .None
+        assert done[done.len() - 1] == "umount $TOP"
+    }
+}
+
+test "an update that fails takes its copy away" {
+    provide { Diary.Kept, Pretend(move "systemd-nspawn") } {
+        assert (try { let _ = update()?; false } catch { Failed { .. } => true })
+        assert place(Diary.all(), "btrfs --quiet subvolume delete --recursive $TOP/versions/6") is .Some(_)
+    }
+}
+
+test "the start-up menu names a version by its day" {
+    let text = entry_release("NAME=Vampire\nPRETTY_NAME=\"old\"\n", 4, "1 January 2027, 18:57")
+    assert text == "NAME=Vampire\nPRETTY_NAME=\"Vampire, 1 January 2027, 18:57\"\nIMAGE_ID=vampire\nIMAGE_VERSION=4\n"
+}
+
+test "varlink messages end with a zero byte" {
+    let (messages, rest) = split_messages(b"{\"continues\":true}\0{}\0{\"par")
+    assert messages == ["{\"continues\":true}", "{}"]
+    assert rest.len() == 5
+    assert more_to_come(messages[0]) && !more_to_come(messages[1])
+    assert error_in(r#"{"error":"io.systemd.Repart.DiskTooSmall"}"#) == .Some("io.systemd.Repart.DiskTooSmall")
+}

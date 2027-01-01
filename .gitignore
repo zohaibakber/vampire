@@ -17,3 +17,4 @@ __pycache__/
 /image/mkosi.tools*
 /image/.mkosi-private
 *.pkg.tar.zst
+/vampire-system

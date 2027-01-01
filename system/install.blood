@@ -1,0 +1,169 @@
+/// Puts Vampire on a disk. The stick holds version 1 as it will be on the disk, so its blocks are copied as they are.
+namespace vampire_system
+
+@derive(std.Json, Eq)
+pub struct Plan {
+    pub disk: str
+    /// Keep what is on the disk and use the space that is free.
+    pub beside: bool = false
+    /// Lock the disk with the password.
+    pub locked: bool = true
+    pub name: str
+    pub account: str
+    pub password: str
+    pub host: str = "vampire"
+    pub zone: str = "UTC"
+    pub locale: str = "en_US.UTF-8"
+    pub keymap: str = "us"
+}
+
+@derive(Copy, Eq)
+pub enum Step { Disk, Copying, Account, Start, Done }
+
+fn Step.word(s: Step) -> str { match s { .Disk => "disk", .Copying => "copying", .Account => "account", .Start => "start", .Done => "done" } }
+
+priv const TARGET: str = "/run/vampire/target"
+priv const DEFINITIONS: str = "/run/vampire/repart.d"
+priv const KEY: str = "/run/vampire/key"
+priv const MAPPED: str = "vampire-target"
+
+priv fn plain_name(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let letter = c >= 'a' && c <= 'z'
+        let other = c >= '0' && c <= '9' || c == '-'
+        if !letter && (i == 0 || !other) { return false }
+    }
+    !text.ends_with("-")
+}
+
+/// What is wrong with a plan, in words for the person who made it.
+pub fn Plan.fault(p: Plan) -> Option<str> {
+    if !p.disk.starts_with("/dev/") || p.disk.contains("..") { return .Some("Pick a disk") }
+    if !plain_name(p.account, 32) || p.account == "root" { return .Some("Use small letters, digits and hyphens for the account, starting with a letter") }
+    if !plain_name(p.host, 63) { return .Some("Use small letters, digits and hyphens for the computer's name, starting with a letter") }
+    if p.password.is_empty() { return .Some("Choose a password") }
+    if p.password.contains("\n") || p.name.contains("\n") || p.name.contains(":") { return .Some("Leave : and line breaks out of the name") }
+    .None
+}
+
+/// The partitions, for systemd-repart. `source` is the partition the stick runs from.
+fn partitions(p: Plan, source: str, root_id: str) -> Vec<(str, str)> {
+    let boot = if p.beside { "xbootldr" } else { "esp" }
+    let lock = if p.locked { "Encrypt=key-file\nKeyFile=$KEY\n" } else { "" }
+    [
+        ("10-start.conf", "[Partition]\nType=$boot\nFormat=vfat\nSizeMinBytes=1G\nSizeMaxBytes=1G\n"),
+        ("20-root.conf", "[Partition]\nType=root\nLabel=vampire\nUUID=$root_id\nCopyBlocks=$source\n${lock}SizeMinBytes=16G\n"),
+    ]
+}
+
+fn kernel_options(p: Plan, root_id: str, files_id: str) -> str {
+    let root = if p.locked { "rd.luks.name=$root_id=vampire rd.luks.options=$root_id=discard root=/dev/mapper/vampire" } else { "root=UUID=$files_id" }
+    "$root rootflags=subvol=versions/1 rw quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=error vt.global_cursor_default=0"
+}
+
+fn mounts(files_id: str) -> str {
+    let out = ""
+    for (at, part) in [("/home", "home"), ("/var", "var")] { out.push("UUID=$files_id $at btrfs subvol=$part,compress=zstd:1,noatime 0 0\n") }
+    out
+}
+
+/// The login screen's settings. With a locked disk its password was just typed, so the first login needs none.
+fn login(p: Plan, base: str) -> str {
+    if !p.locked { return base.clone() }
+    "$base\n[initial_session]\ncommand = \"/usr/bin/vampire-session\"\nuser = \"${p.account}\"\n"
+}
+
+/// The percentage in a progress message from systemd-repart, when it has one.
+fn copied(message: str) -> Option<u64> {
+    let doc = std.json.Cursor.new(std.bytes.of_str(message))
+    let told: Option<std.json.Cursor> = try doc.field("parameters")
+    let .Some(parameters) = told else { return .None }
+    let phase = parameters.opt_str("phase") ?? .None
+    if phase != .Some("copying-partition") { return .None }
+    parameters.opt_u64("progress") ?? .None
+}
+
+priv fn report(step: Step, percent: u64) needs { Machine } { Machine.tell("{\"step\":\"${step.word()}\",\"percent\":$percent}") }
+
+fn do(argv: [str]) needs { Machine } fails { Failed } { let _ = Machine.run(argv, "")? }
+
+/// Lets go of the disk. Safe to call at any point.
+priv fn let_go() needs { Machine } {
+    do(["umount", "--recursive", TARGET]) ?? ()
+    do(["systemd-cryptsetup", "detach", MAPPED]) ?? ()
+    Machine.remove(KEY)
+}
+
+pub fn install(p: Plan) needs { Machine } fails { Failed } {
+    if p.fault() is .Some(reason) { fail Failed { step: "plan", reason } }
+    defer { let_go() }
+    report(.Disk, 0)
+    let source = Machine.run(["realpath", "/run/systemd/volatile-root"], "")?.trim()
+    let root_id = Machine.id()?
+    let files_id = Machine.id()?
+    Machine.make_dir(DEFINITIONS)?
+    for (name, text) in partitions(p, source, root_id) { Machine.write("$DEFINITIONS/$name", text, false)? }
+    if p.locked { Machine.write(KEY, p.password, true)? }
+    let empty = if p.beside { "refuse" } else { "force" }
+    Machine.call(
+        "/run/systemd/io.systemd.Repart",
+        "io.systemd.Repart.Run",
+        "{\"node\":${std.json.encode(p.disk)},\"empty\":\"$empty\",\"dryRun\":false,\"definitions\":[\"$DEFINITIONS\"]}",
+        { message => if copied(message) is .Some(percent) { report(.Copying, percent) } },
+    )?
+
+    report(.Account, 0)
+    let partition = "/dev/disk/by-partuuid/$root_id"
+    do(["udevadm", "wait", "--timeout=20", partition.clone()])?
+    let files = partition.clone()
+    if p.locked {
+        do(["systemd-cryptsetup", "attach", MAPPED, partition, KEY])?
+        files = "/dev/mapper/$MAPPED"
+    }
+    // The copy gets a name of its own, or the kernel would take it for the stick.
+    do(["btrfstune", "-M", files_id.clone(), files.clone()])?
+    do(["mount", "--mkdir", "-o", "subvol=versions/1,compress=zstd:1,noatime", files.clone(), TARGET])?
+    do(["btrfs", "--quiet", "filesystem", "resize", "max", TARGET])?
+    for (at, part) in [("home", "home"), ("var", "var")] { do(["mount", "-o", "subvol=$part", files.clone(), "$TARGET/$at"])? }
+    settle(p, files_id)?
+
+    report(.Start, 0)
+    let options = kernel_options(p, root_id, files_id)
+    Machine.make_dir("$TARGET/etc/kernel")?
+    Machine.write("$TARGET/etc/kernel/cmdline", "$options\n", false)?
+    start_up(p, options)?
+    do(["sync", "--file-system", TARGET])?
+    report(.Done, 100)
+}
+
+/// The person's own settings and account.
+priv fn settle(p: Plan, files_id: str) needs { Machine } fails { Failed } {
+    Machine.write("$TARGET/etc/fstab", mounts(files_id), false)?
+    for name in ["hostname", "locale.conf", "localtime", "vconsole.conf", "machine-id"] { Machine.remove("$TARGET/etc/$name") }
+    do([
+        "systemd-firstboot", "--root=$TARGET", "--setup-machine-id", "--hostname=${p.host}", "--locale=${p.locale}",
+        "--keymap=${p.keymap}", "--timezone=${p.zone}",
+    ])?
+    do(["useradd", "--root", TARGET, "--create-home", "--groups", "wheel", "--shell", "/bin/bash", "--comment", p.name.clone(), p.account.clone()])?
+    let _ = Machine.run(["chpasswd", "--root", TARGET], "${p.account}:${p.password}\n")?
+    let settings = "$TARGET/etc/vampire/greetd.toml"
+    Machine.write(settings, login(p, Machine.read(settings)?), false)?
+}
+
+/// The start-up files. The kernel on the stick is the one that was copied, so its file can be made here.
+priv fn start_up(p: Plan, options: str) needs { Machine } fails { Failed } {
+    let boot = "$TARGET/efi"
+    for partition in partitions_on(p.disk)? {
+        if partition.parttype == .Some(ESP) { do(["mount", "-o", "umask=0077", partition.path.clone(), "$TARGET/efi"])? }
+        if p.beside && partition.parttype == .Some(XBOOTLDR) {
+            do(["mount", "-o", "umask=0077", partition.path.clone(), "$TARGET/boot"])?
+            boot = "$TARGET/boot"
+        }
+    }
+    do(["bootctl", "--root=$TARGET", "--variables=yes", "--random-seed=yes", "install"])?
+    Machine.write("$TARGET/efi/loader/loader.conf", "timeout 0\nconsole-mode keep\neditor no\n", false)?
+    build_start_file(1, options, "$WORK/start.efi")?
+    place_start_file("$WORK/start.efi", entry_path(boot, 1, false))?
+}

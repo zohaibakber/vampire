@@ -1,0 +1,52 @@
+/// The part of Vampire that runs as root: it installs the system, updates it and goes back.
+/// Settings and passwords come in on standard input, so they never show among the running programs.
+namespace vampire_system
+
+priv const USAGE: str = "usage: vampire-system install       put Vampire on a disk, with the settings read as JSON
+       vampire-system update        make the next version and start it next time
+       vampire-system versions      list the versions on this computer
+       vampire-system back NUMBER   start that version from now on
+       vampire-system start-file    remake the start-up file of this version"
+
+priv fn work(args: Vec<str>, copy: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError, std.Malformed, std.json.Bad } {
+    match args[0] {
+        "install" => install(std.json.decode<Plan>(std.sys.Stdio.read_all_bytes(65536)?.to_str()?)?)?,
+        "update" => {
+            let version = update()?
+            Machine.tell("Version $version is ready. It starts the next time you restart.")
+        },
+        "versions" => for v in versions()? {
+            Machine.tell("${v.number}  ${v.made}${if v.running { "  running" } else { "" }}")
+        },
+        "back" if args.len() == 2 => {
+            let version = std.num.parse_u64(args[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail Failed { step: "back", reason: "say which version, as a number" } }
+            go_back(version)?
+            Machine.tell("Version $version starts the next time you restart.")
+        },
+        "start-file" => if copy { leave_start_file()? } else { refresh_start_file()? },
+        _ => fail Failed { step: "vampire-system", reason: "there is no \"${args[0]}\"" },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    // An update sets this for what it runs in the copy, which has no start-up partition of its own.
+    let copy = std.sys.Env.var("VAMPIRE_COPY") is .Some(_)
+    provide { Machine.Linux } {
+        try { work(args, copy)? } catch {
+            Failed { step, reason } => {
+                std.sys.Stdio.eprintln("vampire-system: $step: $reason")
+                return 1
+            },
+            std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("vampire-system: the settings could not be read")
+                return 1
+            },
+        }
+    }
+    0
+}

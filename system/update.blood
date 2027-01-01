@@ -1,0 +1,85 @@
+/// Updates Vampire in a copy of itself. The system that is running is not touched, so nothing can break half way.
+namespace vampire_system
+
+priv const TOP: str = "/run/vampire/top"
+
+pub struct Version {
+    pub number: u64
+    pub made: str
+    pub running: bool
+}
+
+priv fn open_disk() -> u64 needs { Machine } fails { Failed } {
+    let .Some(running) = running_version(Machine.read("/proc/cmdline")?) else {
+        fail Failed { step: "versions", reason: "this system was not installed by Vampire" }
+    }
+    let files = Machine.run(["findmnt", "--noheadings", "--nofsroot", "--output", "SOURCE", "/"], "")?
+    do(["mount", "--mkdir", "-o", "subvolid=5", files.trim(), TOP])?
+    running
+}
+
+priv fn close_disk() needs { Machine } { do(["umount", TOP]) ?? () }
+
+/// The partition with the start-up files.
+priv fn boot_path() -> str needs { Machine } fails { Failed } { Machine.run(["bootctl", "--print-boot-path"], "")?.trim() }
+
+/// Runs a program in another version, as if that one were running. It sees the network and the shared /var.
+priv fn inside(version: u64, argv: [str]) needs { Machine } fails { Failed } {
+    let all: Vec<str> = [
+        "systemd-nspawn", "--quiet", "--directory=$TOP/versions/$version", "--as-pid2", "--register=no", "--keep-unit",
+        "--resolv-conf=bind-host", "--timezone=off", "--link-journal=no", "--bind=/var", "--bind=/home", "--setenv=VAMPIRE_COPY=1",
+    ]
+    for word in argv { all.push(word.clone()) }
+    do(all)?
+}
+
+priv fn entries(boot: str) -> Vec<str> needs { Machine } fails { Failed } {
+    let all: Vec<str> = []
+    for name in Machine.list("$boot/EFI/Linux")? { if entry_version(name) is .Some(_) { all.push(name.clone()) } }
+    all
+}
+
+priv fn drop_version(boot: str, version: u64) needs { Machine } fails { Failed } {
+    for name in entries(boot)? { if entry_version(name) == .Some(version) { Machine.remove("$boot/EFI/Linux/$name") } }
+    do(["btrfs", "--quiet", "subvolume", "delete", "--recursive", "$TOP/versions/$version"])?
+}
+
+/// Makes the next version, brings its packages up to date and has the computer start it next time. Gives back its number.
+pub fn update() -> u64 needs { Machine } fails { Failed } {
+    let running = open_disk()?
+    defer { close_disk() }
+    let boot = boot_path()?
+    let version = next_version(numbers(Machine.list("$TOP/versions")?))
+    let root = "$TOP/versions/$version"
+    do(["btrfs", "--quiet", "subvolume", "snapshot", "$TOP/versions/$running", root.clone()])?
+    errdefer { drop_version(boot, version) ?? () }
+
+    let options = for_version(Machine.read("/etc/kernel/cmdline")?, version)
+    Machine.write("$root/etc/kernel/cmdline", "$options\n", false)?
+    Machine.write("$root/etc/vampire/made-from", "$running\n", false)?
+    inside(version, ["pacman", "--sync", "--refresh", "--sysupgrade", "--noconfirm"])?
+    // pacman has already had it made when the kernel changed.
+    if !Machine.exists("$root$START_FILE") { inside(version, ["/usr/bin/vampire-system", "start-file"])? }
+    place_start_file("$root$START_FILE", entry_path(boot, version, true))?
+    Machine.remove("$root$START_FILE")
+    do(["bootctl", "set-default", ""])?
+    for old in surplus(numbers(Machine.list("$TOP/versions")?), running) { drop_version(boot, old)? }
+    version
+}
+
+/// Has the computer start an earlier version next time, and from then on.
+pub fn go_back(version: u64) needs { Machine } fails { Failed } {
+    for name in entries(boot_path()?)? { if entry_version(name) == .Some(version) { return do(["bootctl", "set-default", name.clone()])? } }
+    fail Failed { step: "versions", reason: "version $version is not on this computer" }
+}
+
+pub fn versions() -> Vec<Version> needs { Machine } fails { Failed } {
+    let running = open_disk()?
+    defer { close_disk() }
+    let all: Vec<Version> = []
+    for number in numbers(Machine.list("$TOP/versions")?) {
+        let made = Machine.run(["stat", "--format=%w", "$TOP/versions/$number"], "")?
+        all.push(Version { number, made: made[0..std.num.min(16, made.len())].clone(), running: number == running })
+    }
+    all
+}

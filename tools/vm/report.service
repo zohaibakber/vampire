@@ -1,0 +1,17 @@
+[Unit]
+After=graphical.target
+
+[Service]
+Type=oneshot
+StandardOutput=file:/dev/ttyS0
+StandardError=file:/dev/ttyS0
+ExecStartPre=/usr/bin/sleep 6
+ExecStart=/usr/bin/systemd-analyze
+ExecStart=/usr/bin/systemd-analyze critical-chain --no-pager
+ExecStart=/usr/bin/systemd-analyze blame --no-pager
+ExecStart=/usr/bin/systemctl --failed --no-pager --plain
+ExecStart=/usr/bin/free -m
+ExecStart=/usr/bin/df -h
+ExecStart=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic
+ExecStart=/usr/bin/echo vm: done
+ExecStopPost=/usr/bin/echo vm: over

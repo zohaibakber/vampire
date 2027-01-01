@@ -29,12 +29,14 @@ build() {
     cd "$pkgname"
     make prepare
     BLOOD_OFFLINE=1 blood build -o vampire
+    cd system
+    blood build -o ../vampire-system
 }
 
 package() {
     cd "$pkgname"
     install -Dm755 vampire "$pkgdir/usr/lib/vampire/vampire"
-    install -d "$pkgdir/usr/bin"
+    install -Dm755 vampire-system -t "$pkgdir/usr/bin"
     ln -s ../lib/vampire/vampire "$pkgdir/usr/bin/vampire"
     ln -s ../../bin/switchblade "$pkgdir/usr/lib/vampire/switchblade"
     cd packaging

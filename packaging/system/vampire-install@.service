@@ -1,0 +1,9 @@
+[Unit]
+Description=Putting Vampire on a disk
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/vampire-system install
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal

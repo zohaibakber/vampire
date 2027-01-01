@@ -1,0 +1,79 @@
+/// The computer itself.
+namespace vampire_system
+
+priv fn said(path: str, e: std.sys.IoError) -> Failed { Failed { step: path.clone(), reason: "${e.kind}" } }
+
+priv fn last_line(text: str) -> str {
+    let last = ""
+    for line in text.lines() { if !line.trim().is_empty() { last = line.trim() } }
+    last
+}
+
+pub layer Machine.Linux: Machine needs { std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Random } {
+    fn run(argv: [str], input: str) -> str fails { Failed } {
+        let program = argv[0].clone()
+        let child = std.sys.spawn_io(std.sys.argv_command(argv.to_vec()), std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
+        }) catch { e => fail said(program, e) }
+        child.write_all(std.bytes.of_str(input)) ?? ()
+        child.close_stdin()
+        let done = child.close() catch { e => fail said(program, e) }
+        if done.status is .Code { code: 0 } { return done.stdout.clone() }
+        let why = last_line(done.stderr)
+        fail Failed { step: program, reason: if why.is_empty() { "${done.status}" } else { why } }
+    }
+    fn read(path: str) -> str fails { Failed } {
+        std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { kind, .. } => fail Failed { step: path.clone(), reason: "$kind" },
+            std.Malformed { .. } => fail Failed { step: path.clone(), reason: "is not text" },
+        }
+    }
+    fn write(path: str, text: str, secret: bool) fails { Failed } {
+        try {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, if secret { 0o600 } else { 0o644 })?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        } catch { e => fail said(path, e) }
+    }
+    fn exists(path: str) -> bool { std.sys.Fs.exists(path) ?? false }
+    fn list(path: str) -> Vec<str> fails { Failed } {
+        let names: Vec<str> = []
+        let entries = std.sys.Fs.list(path) catch { e => fail said(path, e) }
+        for entry in entries { names.push(entry.name.clone()) }
+        names
+    }
+    fn remove(path: str) { std.sys.Fs.remove(path) ?? () }
+    fn rename(from: str, to: str) fails { Failed } { std.sys.Fs.rename(from, to) catch { e => fail said(to, e) } }
+    fn copy(from: str, to: str) fails { Failed } {
+        try {
+            let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})?
+            let fd = std.sys.Fs.open(to, .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.sync(fd, .Stable)?
+        } catch { e => fail said(to, e) }
+    }
+    fn make_dir(path: str) fails { Failed } { std.sys.Fs.make_dir_all(path) catch { e => fail said(path, e) } }
+    fn call(socket: str, method: str, parameters: str, heard: |str| -> ()) fails { Failed } {
+        try {
+            let line = std.sys.Unix.connect(socket)?
+            defer { std.sys.Net.close(move line) ?? () }
+            std.sys.Net.send(line, std.bytes.of_str("{\"method\":\"$method\",\"parameters\":$parameters,\"more\":true}\0"))?
+            let waiting = std.bytes.Bytes.new()
+            loop {
+                let (messages, rest) = split_messages(waiting.view_of())
+                for message in messages {
+                    if error_in(message) is .Some(reason) { fail Failed { step: method.clone(), reason } }
+                    if !more_to_come(message) { return }
+                    heard(message)
+                }
+                waiting = rest
+                if std.sys.Net.recv(line, mut waiting)? == 0 { fail Failed { step: method.clone(), reason: "stopped without an answer" } }
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => fail Failed { step: socket.clone(), reason: "$kind" },
+            Failed { step, reason } => fail Failed { step, reason },
+        }
+    }
+    fn id() -> str fails { Failed } { (std.Uuid.v4() catch { std.os.Errno { .. } => fail Failed { step: "id", reason: "no randomness" } }).text() }
+    fn tell(line: str) { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? () }
+}

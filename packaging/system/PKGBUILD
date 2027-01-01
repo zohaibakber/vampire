@@ -17,17 +17,34 @@ depends=(
     blood git less man-db nano sudo
     switchblade vampire
 )
-source=(greetd.toml live.toml greetd.conf vampire-live.service vampire.preset vampire-user.preset zram-generator.conf sudoers vampire-system.tmpfiles)
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+backup=(etc/vampire/greetd.toml)
+source=(
+    boot-complete.conf default.preset greetd.conf greetd.toml live.toml mkinitcpio.conf os-release os-release.hook start-file.hook sudoers
+    vampire-install.socket vampire-install@.service vampire-live.service vampire-system.tmpfiles vampire-user.preset
+    vampire.preset zram-generator.conf
+)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
 
 package() {
-    install -Dm644 greetd.toml live.toml -t "$pkgdir/usr/share/vampire"
-    install -Dm644 greetd.conf "$pkgdir/usr/lib/systemd/system/greetd.service.d/vampire.conf"
-    install -Dm644 vampire-live.service -t "$pkgdir/usr/lib/systemd/system"
+    local units="$pkgdir/usr/lib/systemd/system" hooks="$pkgdir/usr/share/libalpm/hooks"
+    install -Dm644 vampire-install.socket vampire-install@.service vampire-live.service -t "$units"
+    install -Dm644 greetd.conf "$units/greetd.service.d/vampire.conf"
+    install -Dm644 boot-complete.conf "$units/boot-complete.target.d/vampire.conf"
     install -Dm644 vampire.preset "$pkgdir/usr/lib/systemd/system-preset/10-vampire.preset"
     install -Dm644 vampire-user.preset "$pkgdir/usr/lib/systemd/user-preset/10-vampire.preset"
+    install -Dm644 default.preset "$pkgdir/usr/lib/systemd/system-preset/95-vampire.preset"
+    install -Dm644 default.preset "$pkgdir/usr/lib/systemd/user-preset/95-vampire.preset"
     install -Dm644 zram-generator.conf -t "$pkgdir/usr/lib/systemd"
     install -Dm644 vampire-system.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/vampire-system.conf"
+    install -Dm644 live.toml os-release -t "$pkgdir/usr/share/vampire"
+    install -Dm644 greetd.toml -t "$pkgdir/etc/vampire"
+    install -Dm644 mkinitcpio.conf "$pkgdir/etc/mkinitcpio.conf.d/vampire.conf"
+    install -Dm644 start-file.hook "$hooks/90-vampire-start-file.hook"
+    install -Dm644 os-release.hook "$hooks/90-vampire-os-release.hook"
+    install -dm755 "$pkgdir/efi" "$pkgdir/etc/pacman.d/hooks"
     install -dm750 "$pkgdir/etc/sudoers.d"
     install -Dm440 sudoers "$pkgdir/etc/sudoers.d/10-vampire"
+    # The start-up file takes the place of the ones mkinitcpio keeps in /boot.
+    ln -s /dev/null "$pkgdir/etc/pacman.d/hooks/90-mkinitcpio-install.hook"
+    ln -s /dev/null "$pkgdir/etc/pacman.d/hooks/60-mkinitcpio-remove.hook"
 }

@@ -1,29 +1,14 @@
 /// Starts a disk image in QEMU, works its keyboard, and keeps what it shows and says.
 ///
-///     blood run -- OUT DISK [DISK...] -- STEP...
+///     blood run -- OUT UNIT DISK... -- STEP...
 ///
-/// The first disk is the USB stick and is never written to. The others are ordinary disks.
+/// UNIT is a systemd service the guest runs for the test. It comes in with the virtual machine's settings, so the image
+/// has nothing of it. A disk whose name ends in .raw is a USB stick and is never written to. The others are ordinary disks.
 /// Steps: wait=TEXT until the guest's log has it, sleep=SECONDS, shot=NAME for OUT/NAME.png,
 /// key=ctrl-alt-f2 for one chord, type=TEXT, off to press the power button and wait.
 namespace vm
 
 priv const FIRMWARE: [str; 2] = ["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/edk2/x64/OVMF_CODE.4m.fd"]
-
-// What the guest does for the test alone. It comes in with the virtual machine's own settings, so the image has none of it.
-priv const REPORT: str = """
-[Unit]
-After=graphical.target
-[Service]
-Type=oneshot
-StandardOutput=file:/dev/ttyS0
-ExecStartPre=/usr/bin/sleep 6
-ExecStart=/usr/bin/systemd-analyze
-ExecStart=/usr/bin/systemd-analyze critical-chain --no-pager
-ExecStart=/usr/bin/systemctl --failed --no-pager --plain
-ExecStart=/usr/bin/free -m
-ExecStart=/usr/bin/journalctl -b -p warning --no-pager -o cat
-ExecStart=/usr/bin/echo vm: report is complete
-"""
 
 priv struct Guest { socket: std.os.Fd, log: str, out: str }
 
@@ -100,7 +85,7 @@ priv fn credential(name: str, value: str) -> str {
     "type=11,value=io.systemd.credential.binary:$name=${std.enc.base64_str(std.bytes.of_str(value), .Standard)}"
 }
 
-priv fn start(out: str, disks: Vec<str>) -> Guest needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn start(out: str, unit: str, disks: Vec<str>) -> Guest needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
     let firmware = ""
     for path in FIRMWARE { if std.sys.Fs.exists(path) ?? false { firmware = path.clone() } }
     let socket = "$out/qmp.sock"
@@ -111,16 +96,16 @@ priv fn start(out: str, disks: Vec<str>) -> Guest needs { std.sys.Host } fails {
         "-device", "virtio-vga,xres=1440,yres=900", "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci", "-device", "qemu-xhci",
         "-nic", "user,model=virtio-net-pci", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware",
         "-serial", "file:$log", "-qmp", "unix:$socket,server=on,wait=off", "-daemonize",
-        "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=ttyS0 systemd.journald.forward_to_console=0",
-        "-smbios", credential("systemd.extra-unit.vm-report.service", REPORT),
-        "-smbios", credential("systemd.unit-dropin.graphical.target", "[Unit]\nWants=vm-report.service\n"),
+        "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=ttyS0 console=tty0 systemd.journald.forward_to_console=0",
+        "-smbios", credential("systemd.extra-unit.vm.service", unit),
+        "-smbios", credential("systemd.unit-dropin.graphical.target", "[Unit]\nWants=vm.service\n"),
     ]
     for i in 0..disks.len() {
-        let only = if i == 0 { ",snapshot=on" } else { "" }
+        let stick = disks[i].ends_with(".raw")
         args.push("-drive")
-        args.push("if=none,id=disk$i,format=raw,file=${disks[i]}$only")
+        args.push("if=none,id=disk$i,format=raw,file=${disks[i]}${if stick { ",snapshot=on" } else { ",cache=unsafe" }}")
         args.push("-device")
-        args.push(if i == 0 { "usb-storage,drive=disk0,removable=on,bootindex=1" } else { "virtio-blk-pci,drive=disk$i,bootindex=${i + 1}" })
+        args.push("${if stick { "usb-storage,removable=on" } else { "virtio-blk-pci" }},drive=disk$i,bootindex=${i + 1}")
     }
     for arg in args { std.sys.arg(mut qemu, arg) }
     let _ = std.sys.Process.run(qemu)?
@@ -131,12 +116,12 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonz
     let args = std.os.args()
     let split = args.len()
     for i in 0..args.len() { if args[i] == "--" && split == args.len() { split = i } }
-    if split < 2 || split == args.len() {
-        std.sys.Stdio.eprintln("usage: vm OUT DISK [DISK...] -- STEP...")
+    if split < 3 || split == args.len() {
+        std.sys.Stdio.eprintln("usage: vm OUT UNIT DISK... -- STEP...")
         return 2
     }
     std.sys.Fs.make_dir_all(args[0])?
-    let guest = start(args[0], args.slice(1, split))?
+    let guest = start(args[0], std.sys.Fs.read_text(args[1])?, args.slice(2, split))?
     defer { guest.stop() }
     let greeting = std.bytes.Bytes.new()
     let _ = std.sys.Net.recv(guest.socket, mut greeting)?

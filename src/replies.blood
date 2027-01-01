@@ -27,9 +27,10 @@ fn Loop.replies(mut l: Loop) needs { Host, std.sys.Fs } {
 fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys, std.sys.Fs } {
     let ops = std.mem.take(mut l.d.outbox)
     ops.append_move(l.services.outgoing())
+    let refused: Vec<u32> = []
     for op in move ops {
         match move op {
-            .Watch { id, rule } => if !l.sockets.bus.watch(id, rule, l.sockets.queue) { l.refused(id) },
+            .Watch { id, rule } => if !l.sockets.bus.watch(id, rule, l.sockets.queue) { refused.push(id) },
             .Answer { accept, value } => {
                 l.sockets.bus.answer(accept, value, l.sockets.queue)
                 std.text.zeroize(mut value)
@@ -37,28 +38,29 @@ fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys, std.sy
             .Call { id, fields } => {
                 let took = l.sockets.bus.call(id, fields.view_of(), Host.ticks(), l.sockets.queue)
                 fields.zeroize()
-                if !took { l.refused(id) }
+                if !took { refused.push(id) }
             },
         }
     }
+    if !refused.is_empty() { l.services.refused(mut l.d, refused) }
 }
 
-fn bus_refused(mut d: Desktop, mut services: Services, id: u32) needs { std.sys.Fs } {
-    match id {
-        CAN_SLEEP => {
-            d.sleep = .Unknown
-            d.redraw_focused()
-        },
-        POWERED => {
-            d.notice = "The system refused that power action."
-            d.redraw_focused()
-        },
-        _ => if services.unsent(id) && services.sync(mut d) { d.redraw() },
+fn Services.refused(mut v: Services, mut d: Desktop, ids: [u32]) needs { std.sys.Fs } {
+    let news = false
+    for id in ids {
+        match id {
+            CAN_SLEEP => {
+                d.sleep = .Unknown
+                d.redraw_focused()
+            },
+            POWERED => {
+                d.notice = "The system refused that power action."
+                d.redraw_focused()
+            },
+            _ => if v.unsent(id) { news = true },
+        }
     }
-}
-
-priv fn Loop.refused(mut l: Loop, id: u32) needs { std.sys.Fs } {
-    bus_refused(mut l.d, mut l.services, id)
+    if news && v.sync(mut d) { d.redraw() }
 }
 
 // Whether the desktop goes on. The login screen is done once someone is let in.

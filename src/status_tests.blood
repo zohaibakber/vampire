@@ -238,8 +238,6 @@ test "a battery that appears later is followed, and UPower takes over from the t
             "GetCriticalAction",
             "",
         ]
-        let body = std.bytes.Bytes.new()
-        write_body(mut body, "", [])?
         assert !s.event(STATUS_ASK_UPOWER, false, "") && s.wait(1000) == 60_000
         assert !s.event(STATUS_ASK_UPOWER, true, "") && s.wait(1000) == -1
         put_file(base, "capacity", "49\n")?

@@ -187,3 +187,43 @@ test "the system bus is found where its address says" {
     assert system_bus_path("tcp:host=x;unix:path=/run/bus") == "/run/bus"
     assert BusRule.parse("type='signal',path_namespace='/org/bluez',arg0='x'") == BusRule { under: "/org/bluez", arg0: "x" }
 }
+
+test "UPower query emitted by Status is accepted by SystemBus and timer waits for reply" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let root = std.test.TempDir.with_prefix("upower")?
+        defer std.test.TempDir.close_quiet(move root)
+        let bat = std.path.join(root.path(), "class/power_supply/BAT0")
+        put_file(bat, "type", "Battery\n")?
+        put_file(bat, "capacity", "50\n")?
+
+        let (d, path) = daemon(root.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+
+        let status = Status { sysfs: root.path().clone() }
+        assert status.devices(DEVICE_SUPPLY, 1000) && status.wait(1000) == 60_000
+        let ops = std.mem.take(mut status.outbox)
+        assert ops.len() == 1
+        let .Call { id, fields } = ops[0] else { assert false }
+        assert id == STATUS_ASK_UPOWER
+        assert b.call(id, fields.view_of(), 1000, q)
+        assert status.wait(1000) == 60_000
+
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1001)
+        d.read()?
+        let sent = d.messages()?
+        assert sent.len() == 2 && sent[1].member == "GetCriticalAction"
+        assert sent[1].destination == "org.freedesktop.UPower" && sent[1].signature == ""
+
+        d.say(Message { kind: MESSAGE_RETURN, reply_to: sent[1].serial, signature: "s", body: strings("s", ["HybridSleep"]) })?
+        turn(mut b, mut q, 1002)
+        assert b.replies.len() == 1 && b.replies[0].id == STATUS_ASK_UPOWER && b.replies[0].ok
+        assert !status.event(b.replies[0].id, b.replies[0].ok, b.replies[0].text)
+        assert status.upower && status.wait(1000) == -1
+    }
+}

@@ -147,3 +147,15 @@ test "varlink messages end with a zero byte" {
     assert more_to_come(messages[0]) && !more_to_come(messages[1])
     assert error_in(r#"{"error":"io.systemd.Repart.DiskTooSmall"}"#) == .Some("io.systemd.Repart.DiskTooSmall")
 }
+
+test "the installer's window hears the disks, the progress and what went wrong" {
+    provide { Diary.Kept, Pretend(move "btrfstune") } {
+        answer("{}")
+        assert place(Diary.all(), "tell [") is .Some(_)
+        answer(r#"{"install":{"disk":"/dev/vda","name":"Z","account":"z","password":"p"}}"#)
+        assert place(Diary.all(), r#"tell {"step":"copying","percent":40}"#) is .Some(_)
+        assert place(Diary.all(), r#"tell {"failed":"btrfstune""#) is .Some(_)
+        answer("nonsense")
+        assert place(Diary.all(), r#"tell {"failed":"request""#) is .Some(_)
+    }
+}

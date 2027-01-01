@@ -20,3 +20,16 @@ test "lsblk's own answer is understood" {
     assert l.blockdevices[0].size == 256060514304
     assert l.blockdevices[0].children[0].parttype == .Some(ESP)
 }
+
+priv const GIB: u64 = 1 << 30
+
+priv fn part(start: u64, size: u64) -> Partition { Partition { path: "/dev/sda1", start: start / 512, size } }
+
+test "the free piece is the largest gap between partitions" {
+    let d = Device { path: "/dev/sda", size: 100 * GIB }
+    assert d.free() == 100 * GIB - 2 * (1 << 20)
+    d.children = [part(60 * GIB, 10 * GIB), part(1 << 20, 40 * GIB - (1 << 20))]
+    assert d.free() == 30 * GIB - (1 << 20)
+    d.children.push(part(40 * GIB, 20 * GIB))
+    assert d.free() == 30 * GIB - (1 << 20)
+}

@@ -11,7 +11,6 @@ const WHEEL: i32 = 8
 const BLURRED: i32 = 9
 const FOCUSED: i32 = 10
 const LEFT: i32 = 11
-const JOB_DONE: i32 = 12
 const SLEEPING: i32 = 13
 const WOKE: i32 = 14
 const LOCK_ASKED: i32 = 15
@@ -23,7 +22,6 @@ const TOUCH_UP: i32 = 22
 const TOUCH_MOTION: i32 = 23
 const TOUCH_CANCEL: i32 = 24
 const TOUCH_CHANGED: i32 = 25
-const DEVICE_NEWS: i32 = 31
 
 @derive(Copy, Eq)
 enum Followed { Nothing, Ours, XClient }
@@ -62,9 +60,10 @@ fn Loop.run(mut l: Loop) -> u8
     l.move_to(l.d.width() / 2, l.d.height() / 2)
     loop {
         if l.serve {
-            l.sockets.hear()
+            l.sockets.hear(Host.ticks())
             if !l.clients() { return 1 }
             l.replies()
+            if std.mem.take(mut l.sockets.verdict) is .Some(verdict) && !l.judged(move verdict) { return 0 }
         }
         let now = Host.ticks()
         if l.services.turn(mut l.d, now) { l.d.redraw() }
@@ -276,7 +275,7 @@ priv fn Loop.touched(l: Loop, slot: i32) -> u64 {
     l.d.screens.find_index({ s => s.slot == slot }) ?? l.d.screens.find_index({ s => internal(s.name) }) ?? 0
 }
 
-priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
+priv fn Loop.replies(mut l: Loop) needs { Host, Bus, std.sys.Fs } {
     let id = 0u32
     let ok = false
     let news = false
@@ -294,7 +293,21 @@ priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
             _ => if l.services.event(mut l.d, id, ok, text) { news = true },
         }
     }
+    let devices = std.mem.take(mut l.sockets.device_news)
+    if devices != 0 && l.services.live && l.services.status.devices(devices, Host.ticks()) { news = true }
     if news && l.services.sync(mut l.d) { l.d.redraw() }
+}
+
+// Whether the desktop goes on. The login screen is done once someone is let in.
+priv fn Loop.judged(mut l: Loop, move verdict: Verdict) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let accepted = l.d.login.finish(move verdict)
+    if accepted && l.d.greeter {
+        l.d.login.remember()
+        return false
+    }
+    if accepted && l.d.overlay == .Locked { l.d.show(.None) }
+    l.d.redraw()
+    true
 }
 
 priv fn Loop.each_second(mut l: Loop, now: u64)
@@ -363,7 +376,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     needs { Machine }
 {
     let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
-    if ((kind > EXPOSED && kind < JOB_DONE) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
+    if ((kind > EXPOSED && kind < SLEEPING) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
     if (kind >= KEY_DOWN && kind <= WHEEL) || touching { l.input_at = Host.ticks() }
     let typed = if (kind == KEY_DOWN || kind == KEY_UP) && event.code > 0 {
         Host.typed(event.code.to_u32(), kind == KEY_DOWN).to_str() ?? ""
@@ -444,22 +457,12 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             l.pointer.y = -1
             l.pointer.route(l.d)
         },
-        JOB_DONE => {
-            let accepted = l.d.login.finish(Jobs.id(), Jobs.status(), Jobs.output().to_str() ?? "")
-            if accepted && l.d.greeter {
-                l.d.login.remember()
-                return .Exit
-            }
-            if accepted && l.d.overlay == .Locked { l.d.show(.None) }
-            return .Redraw
-        },
         SHOT_SAVED => {
             let what = Shots.text().to_str() ?? ""
             l.services.notices.post(if Shots.ok() { "Screenshot copied and saved" } else { "The screenshot was not saved" }, what, Host.ticks())
             l.d.redraw_focused()
         },
         SOUND_NEWS => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
-        DEVICE_NEWS => if l.services.status.devices(Devices.news(), Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
         SLEEPING | WOKE | LOCK_ASKED => {
             l.lock()
             l.sleeping = kind == SLEEPING
@@ -641,7 +644,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             return true
         },
         .Submit => {
-            l.d.login.submit(l.d.greeter)
+            if l.d.login.submit(l.d.greeter) is .Some(question) { l.sockets.check(question, Host.ticks()) }
             return true
         },
         _ => {},

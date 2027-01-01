@@ -1,0 +1,11 @@
+namespace vampire
+
+// The few calls into Linux that the standard library keeps to itself.
+shareable extern service Linux {
+    fn bind_netlink(fd: i32, address: NetlinkAddress, len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+}
+
+@derive(Copy)
+@repr(C)
+struct NetlinkAddress { family: u16 = 16, pad: u16 = 0, pid: u32 = 0, groups: u32 }

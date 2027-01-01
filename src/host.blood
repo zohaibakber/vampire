@@ -273,12 +273,6 @@ extern service Wayland {
     fn touch_ime_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_ime_down"
 }
 
-extern service Devices {
-    fn start(events: EventLoop) -> bool = "vp_devices_start"
-    fn news() -> u32 = "vp_devices_news"
-    fn stop() = "vp_devices_stop"
-}
-
 extern service Bus {
     fn start(events: EventLoop) -> bool = "bus_start"
     fn stop() = "bus_stop"
@@ -287,13 +281,6 @@ extern service Bus {
     fn next(mut id: u32, mut ok: bool) -> bool = "bus_next"
     fn text() -> std.ffi.CStr = "bus_text"
     fn answer(accept: bool, value: std.ffi.CStr) = "bus_answer"
-}
-
-extern service Jobs {
-    fn start(id: u32, argv: [u8], input: [u8]) -> bool = "job_start"
-    fn id() -> u32 = "job_id"
-    fn status() -> i32 = "job_status"
-    fn output() -> std.ffi.CStr = "job_output"
 }
 
 extern service Auth {

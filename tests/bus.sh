@@ -96,7 +96,7 @@ Package {
     version: "0.1.0"
     entry: "vampire.main"
     ffi: Ffi {
-        symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bus_*", "job_*", "test_bus_*"]
+        symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bus_*", "test_bus_*"]
         linux: Link {
             c_sources: ["native/bus.c", "native/link.c", "native/test_loop.c"]
             libs: ["SDL3", "SDL3_ttf", "wayland-server", "xkbcommon", "systemd"]

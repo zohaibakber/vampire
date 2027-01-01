@@ -34,7 +34,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
 }
 
 // What the running desktop may reach. Settings and the small commands get less.
-layer Machine = { Host, Outputs, Wayland, Devices, Bus, Jobs, Shots, Sound, Notify, Portal, std.sys.Host, std.os.EpollSys, std.os.Libc }
+layer Machine = { Host, Outputs, Wayland, Linux, Bus, Shots, Sound, Notify, Portal, std.sys.Host, std.os.EpollSys, std.os.Libc }
 
 @derive(Copy, Eq)
 enum Mode { Desktop, Greeter, Preview }

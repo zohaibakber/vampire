@@ -35,19 +35,17 @@ struct Services {
     notices: Notices = Notices {}
 }
 
-fn Services.start(mut v: Services) needs { Host, Wayland, Devices, Bus, Sound, Notify, Portal, std.sys.Fs, std.sys.Env } {
+fn Services.start(mut v: Services) needs { Host, Wayland, Bus, Sound, Notify, Portal, std.sys.Fs, std.sys.Env } {
     v.live = true
     v.net.start()
     v.blue.start()
     v.status.start(Host.ticks())
     v.notices.start(Wayland.event_loop())
     let _ = Portal.start(Wayland.event_loop())
-    let _ = Devices.start(Wayland.event_loop())
 }
 
-fn Services.stop(mut v: Services) needs { Devices, Sound, Notify, Portal } {
+fn Services.stop(mut v: Services) needs { Sound, Notify, Portal } {
     if !v.live { return }
-    Devices.stop()
     v.status.stop()
     v.notices.stop()
     Portal.stop()

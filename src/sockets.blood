@@ -4,22 +4,46 @@ namespace vampire
 linear struct Sockets {
     queue: Queue
     control: Control
+    priv devices: Option<DeviceNews>
+    priv password: Option<PasswordCheck> = .None
+    device_news: u32 = 0
+    verdict: Option<Verdict> = .None
 }
 
 fn Sockets.open(dir: str) -> Sockets
-    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys, std.os.Libc } fails { std.os.Errno }
+    needs { Linux, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys, std.os.Libc } fails { std.os.Errno }
 {
     let queue = Queue.open()?
     let control = Control.open(dir, queue)
-    Sockets { queue: move queue, control: move control }
+    let devices: Option<DeviceNews> = (try DeviceNews.open(queue)).ok()
+    Sockets { queue: move queue, control: move control, devices: move devices }
 }
 
-fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.os.Libc } {
-    let Sockets { queue, control } = move s
+fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let Sockets { queue, control, devices, password, .. } = move s
+    if move password is .Some(check) { let _ = PasswordCheck.finish(move check) }
+    if move devices is .Some(open) { DeviceNews.close(move open) }
     Control.close(move control)
     Queue.close(move queue)
 }
 
-fn Sockets.hear(mut s: Sockets) needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
-    for fd in s.queue.news() { s.control.hear(fd, s.queue) }
+fn Sockets.hear(mut s: Sockets, now: u64) needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.os.EpollSys, std.os.Libc } {
+    let heard = s.queue.news()
+    for fd in heard {
+        s.control.hear(fd, s.queue)
+        if s.devices is .Some(devices) { s.device_news |= devices.hear(fd) }
+    }
+    if s.password is .Some(check) && check.over(now, heard) { s.end_check() }
+}
+
+// A newer question takes the place of an older one.
+fn Sockets.check(mut s: Sockets, move question: Question, now: u64) needs { Linux, std.sys.Process, std.os.EpollSys, std.os.Libc } {
+    let id = question.id
+    let started: Option<PasswordCheck> = (try PasswordCheck.start(mut question, now, s.queue)).ok()
+    s.verdict = if started is .None { .Some(Verdict { id, why: "Could not start the password check" }) } else { .None }
+    if move (std.mem.replace(mut s.password, move started)) is .Some(older) { let _ = PasswordCheck.finish(move older) }
+}
+
+priv fn Sockets.end_check(mut s: Sockets) needs { std.sys.Process, std.os.Libc } {
+    if move (std.mem.take(mut s.password)) is .Some(check) { s.verdict = .Some(PasswordCheck.finish(move check)) }
 }

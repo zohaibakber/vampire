@@ -39,7 +39,7 @@ check: prepare
 	blood test
 	blood lint
 
-SMOKE := input popup present layer bus greeter job sound shot notify settings settings_displays appearance xwayland dnd xdnd displays scale ime
+SMOKE := input popup present layer bus greeter sound shot notify settings settings_displays appearance xwayland dnd xdnd displays scale ime
 export VAMPIRE_CHECK_FRAMES := 1
 .PHONY: $(SMOKE:%=smoke-%)
 smoke: build

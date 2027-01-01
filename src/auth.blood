@@ -36,39 +36,34 @@ fn Login.edit(mut l: Login, key: i32, typed: str) {
     l.status = ""
 }
 
-fn Login.submit(mut l: Login, greeter: bool) needs { Jobs } {
-    if l.busy() { return }
+fn Login.submit(mut l: Login, greeter: bool) -> Option<Question> {
+    if l.busy() { return .None }
     if greeter && l.user.is_empty() {
         l.naming = true
         l.status = "Enter your user name"
-        return
+        return .None
     }
     let hint = "Press Enter again to continue without a password"
     if l.secret.is_empty() && l.status != hint {
         l.naming = false
         l.status = hint
-        return
+        return .None
     }
     l.attempts += 1
-    let secret = std.mem.take(mut l.secret)
-    let argv = "/proc/self/exe\0auth\0lock\0"
-    if greeter {
+    l.job = l.attempts
+    l.status = "Checking…"
+    let args: Vec<str> = if !greeter { ["auth", "lock"] } else {
         let exec = if l.session < l.sessions.len() { l.sessions[l.session].exec.clone() } else { "vampire-session" }
-        argv = "/proc/self/exe\0auth\0greet\0${l.user}\0$exec\0"
+        ["auth", "greet", l.user.clone(), exec]
     }
-    if Jobs.start(l.attempts, argv, secret) {
-        l.job = l.attempts
-        l.status = "Checking…"
-    } else {
-        l.status = "Could not start the password check"
-    }
+    .Some(Question { id: l.job, command: std.sys.Command { args, ..std.sys.command("/proc/self/exe") }, secret: std.mem.take(mut l.secret) })
 }
 
-fn Login.finish(mut l: Login, id: u32, status: i32, output: str) -> bool {
+fn Login.finish(mut l: Login, move verdict: Verdict) -> bool {
+    let Verdict { id, status, why } = move verdict
     if id != l.job || l.job == 0 { return false }
     l.job = 0
-    let why = output.trim()
-    l.status = if status == 0 { "" } else if !why.is_empty() { why.clone() }
+    l.status = if status == 0 { "" } else if !why.is_empty() { why }
         else if status == 1 { "That did not match. Try again." }
         else { "The password check failed. See the system log." }
     status == 0

@@ -1,7 +1,7 @@
 namespace vampire
 
-priv fn turns(mut s: Sockets, count: u64) needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
-    for _ in 0..count { s.hear() }
+priv fn turns(mut s: Sockets, count: u64) needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.os.EpollSys, std.os.Libc } {
+    for _ in 0..count { s.hear(0) }
 }
 
 priv fn asks(path: str, text: str) -> std.os.Fd needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
@@ -17,7 +17,7 @@ priv fn answer(fd: std.os.Fd) -> str needs { std.sys.Net } {
 }
 
 test "the control socket queues commands in order and answers what the displays are" {
-    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
         let dir = std.test.TempDir.with_prefix("ctl")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = Sockets.open(dir.path())?
@@ -43,7 +43,7 @@ test "the control socket queues commands in order and answers what the displays 
 }
 
 test "a line arrives in pieces, and one without an end is turned away" {
-    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
         let dir = std.test.TempDir.with_prefix("ctl")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = Sockets.open(dir.path())?
@@ -67,7 +67,7 @@ test "a line arrives in pieces, and one without an end is turned away" {
 }
 
 test "the login screen and the preview take no commands" {
-    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
         let s = Sockets.open("")?
         defer Sockets.close(move s)
         turns(mut s, 1)

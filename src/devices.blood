@@ -1,0 +1,47 @@
+namespace vampire
+
+const DEVICE_BACKLIGHT: u32 = 1
+const DEVICE_SUPPLY: u32 = 2
+const DEVICE_HOTKEY: u32 = 4
+
+priv const AF_NETLINK: i32 = 16
+priv const NETLINK_KOBJECT_UEVENT: i32 = 15
+
+// The kernel says when the backlight or a battery changes, so nothing here is read on a timer.
+linear struct DeviceNews { priv fd: std.os.Fd }
+
+fn DeviceNews.open(q: Queue) -> DeviceNews needs { Linux, std.os.Libc, std.os.EpollSys } fails { std.os.Errno } {
+    let kind = std.os.SOCK_DGRAM | std.os.SOCK_CLOEXEC | std.os.SOCK_NONBLOCK
+    let fd = std.os.from_raw(std.os.Libc.socket(AF_NETLINK, kind, NETLINK_KOBJECT_UEVENT)?)
+    errdefer std.os.close_quiet(move fd)
+    let _ = Linux.bind_netlink(fd.borrow().raw_fd(), NetlinkAddress { groups: 1 }, 12)?
+    q.listen(fd.borrow().raw_fd())
+    DeviceNews { fd: move fd }
+}
+
+fn DeviceNews.close(move n: DeviceNews) needs { std.os.Libc } {
+    let DeviceNews { fd } = move n
+    std.os.close_quiet(move fd)
+}
+
+fn DeviceNews.hear(n: DeviceNews, fd: i32) -> u32 needs { std.sys.Net } {
+    if fd != n.fd.borrow().raw_fd() { return 0 }
+    let news = 0u32
+    let message = std.bytes.Bytes.new()
+    loop {
+        message.clear()
+        let got = std.sys.Net.recv_upto(n.fd, mut message, 8192) catch {
+            // The kernel drops messages when too many wait, so look at everything again.
+            std.sys.IoError { kind, .. } => return if kind == .WouldBlock { news } else { news | DEVICE_BACKLIGHT | DEVICE_SUPPLY },
+        }
+        if got == 0 { return news }
+        news |= device_news(message.to_str() ?? "")
+    }
+}
+
+// A message is a heading and then NAME=value fields, each ended by a zero byte.
+fn device_news(message: str) -> u32 {
+    if message.contains("\0SUBSYSTEM=power_supply\0") { return DEVICE_SUPPLY }
+    if !message.contains("\0SUBSYSTEM=backlight\0") { return 0 }
+    if message.contains("\0SOURCE=hotkey\0") { DEVICE_BACKLIGHT | DEVICE_HOTKEY } else { DEVICE_BACKLIGHT }
+}

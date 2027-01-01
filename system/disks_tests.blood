@@ -1,0 +1,22 @@
+namespace vampire_system
+
+priv fn with(fstypes: [str]) -> Device {
+    let children: Vec<Partition> = []
+    for fstype in fstypes { children.push(Partition { path: "/dev/sda1", fstype: .Some(fstype.clone()) }) }
+    Device { path: "/dev/sda", children }
+}
+
+test "a disk says what is on it" {
+    assert with([]).holds() == .Nothing
+    assert with(["vfat", "", "ntfs"]).holds() == .Windows
+    assert with(["vfat", "crypto_LUKS"]).holds() == .Linux
+    assert with(["exfat"]).holds() == .Files
+}
+
+test "lsblk's own answer is understood" {
+    let text = r#"{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","size":256060514304,"model":"SK hynix","ro":false,"parttype":null,"fstype":null,
+        "children":[{"path":"/dev/nvme0n1p1","type":"part","size":1,"model":null,"ro":false,"parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"}]}]}"#
+    let l = std.json.decode<Listing>(text)?
+    assert l.blockdevices[0].size == 256060514304
+    assert l.blockdevices[0].children[0].parttype == .Some(ESP)
+}

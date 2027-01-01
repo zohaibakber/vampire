@@ -1,8 +1,9 @@
-/// What is on the computer's disks, as lsblk tells it.
+/// The disks Vampire can go on, and what is on them now.
 namespace vampire_system
 
 const ESP: str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 const XBOOTLDR: str = "bc13c2ff-59e6-4262-a352-b275fd6f7172"
+priv const LEAST: u64 = 18_000_000_000
 
 @derive(std.Json)
 struct Listing { blockdevices: Vec<Device> }
@@ -10,7 +11,11 @@ struct Listing { blockdevices: Vec<Device> }
 @derive(std.Json)
 struct Device {
     path: str
-    parttype: Option<str> = .None
+    @std.Json(rename: "type")
+    kind: str = ""
+    size: u64 = 0
+    model: Option<str> = .None
+    ro: bool = false
     children: Vec<Partition> = []
 }
 
@@ -18,12 +23,73 @@ struct Device {
 struct Partition {
     path: str
     parttype: Option<str> = .None
+    fstype: Option<str> = .None
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Holds { Nothing, Windows, Linux, Files }
+
+@derive(std.Json)
+pub struct Disk {
+    pub path: str
+    pub name: str
+    pub bytes: u64
+    pub holds: Holds
+    /// There is room for Vampire next to what is on it.
+    pub beside: bool
+}
+
+fn Device.holds(d: Device) -> Holds {
+    if d.children.is_empty() { return .Nothing }
+    let found = Holds.Files
+    for p in d.children {
+        match p.fstype ?? "" {
+            "ntfs" | "BitLocker" => return .Windows,
+            "ext4" | "btrfs" | "xfs" | "crypto_LUKS" | "LVM2_member" => found = .Linux,
+            _ => {},
+        }
+    }
+    found
+}
+
+priv fn listing(disks: [str]) -> Listing needs { Machine } fails { Failed } {
+    let argv: Vec<str> = ["lsblk", "--json", "--bytes", "--output", "PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE"]
+    for disk in disks { argv.push(disk.clone()) }
+    let text = Machine.run(argv, "")?
+    std.json.decode<Listing>(text) catch { e => fail Failed { step: "lsblk", reason: "$e" } }
 }
 
 fn partitions_on(disk: str) -> Vec<Partition> needs { Machine } fails { Failed } {
-    let text = Machine.run(["lsblk", "--json", "--output", "PATH,PARTTYPE", disk.clone()], "")?
-    let listing = std.json.decode<Listing>(text) catch { e => fail Failed { step: "lsblk", reason: "$e" } }
     let all: Vec<Partition> = []
-    for device in listing.blockdevices { for child in device.children { all.push(child.clone()) } }
+    for device in listing([disk.clone()])?.blockdevices { for child in device.children { all.push(child.clone()) } }
     all
+}
+
+/// Every disk Vampire fits on, without the stick it runs from.
+pub fn disks() -> Vec<Disk> needs { Machine } fails { Failed } {
+    let stick = Machine.run(["realpath", "/run/systemd/volatile-root"], "")?.trim()
+    let all: Vec<Disk> = []
+    for d in listing([])?.blockdevices {
+        if d.kind != "disk" || d.ro || d.size < LEAST { continue }
+        let running = false
+        for p in d.children { if p.path == stick { running = true } }
+        if running { continue }
+        let holds = d.holds()
+        let name = (d.model ?? "").trim()
+        all.push(Disk {
+            path: d.path.clone(), name: if name.is_empty() { "Disk" } else { name }, bytes: d.size, holds
+            beside: holds != .Nothing && fits_beside(d.path)
+        })
+    }
+    all
+}
+
+/// systemd-repart works the whole installation out without writing any of it, and says when there is no room.
+priv fn fits_beside(disk: str) -> bool needs { Machine } {
+    let p = Plan { disk: disk.clone(), beside: true, locked: false, name: "", account: "", password: "" }
+    try {
+        prepare(p, Machine.id()?)?
+        repart(p, true) { _ => {} }?
+        true
+    } catch { Failed { .. } => false }
 }

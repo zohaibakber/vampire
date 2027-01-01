@@ -2,7 +2,8 @@
 /// Settings and passwords come in on standard input, so they never show among the running programs.
 namespace vampire_system
 
-priv const USAGE: str = "usage: vampire-system install       put Vampire on a disk, with the settings read as JSON
+priv const USAGE: str = "usage: vampire-system disks         list the disks Vampire can go on, as JSON
+       vampire-system install       put Vampire on a disk, with the settings read as JSON
        vampire-system update        make the next version and start it next time
        vampire-system versions      list the versions on this computer
        vampire-system back NUMBER   start that version from now on
@@ -10,6 +11,7 @@ priv const USAGE: str = "usage: vampire-system install       put Vampire on a di
 
 priv fn work(args: Vec<str>, copy: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError, std.Malformed, std.json.Bad } {
     match args[0] {
+        "disks" => Machine.tell(std.json.encode(disks()?)),
         "install" => install(std.json.decode<Plan>(std.sys.Stdio.read_all_bytes(65536)?.to_str()?)?)?,
         "update" => {
             let version = update()?

@@ -1,6 +1,9 @@
 /// Puts Vampire on a disk. The stick holds version 1 as it will be on the disk, so its blocks are copied as they are.
 namespace vampire_system
 
+/// The one language that is ready on the stick.
+priv const LOCALE: str = "en_US.UTF-8"
+
 @derive(std.Json, Eq)
 pub struct Plan {
     pub disk: str
@@ -13,7 +16,7 @@ pub struct Plan {
     pub password: str
     pub host: str = "vampire"
     pub zone: str = "UTC"
-    pub locale: str = "en_US.UTF-8"
+    pub locale: str = LOCALE
     pub keymap: str = "us"
 }
 
@@ -96,23 +99,33 @@ priv fn let_go() needs { Machine } {
     Machine.remove(KEY)
 }
 
-pub fn install(p: Plan) needs { Machine } fails { Failed } {
-    if p.fault() is .Some(reason) { fail Failed { step: "plan", reason } }
-    defer { let_go() }
-    report(.Disk, 0)
+/// Writes down for systemd-repart what the disk should look like.
+fn prepare(p: Plan, root_id: str) needs { Machine } fails { Failed } {
     let source = Machine.run(["realpath", "/run/systemd/volatile-root"], "")?.trim()
-    let root_id = Machine.id()?
-    let files_id = Machine.id()?
     Machine.make_dir(DEFINITIONS)?
     for (name, text) in partitions(p, source, root_id) { Machine.write("$DEFINITIONS/$name", text, false)? }
-    if p.locked { Machine.write(KEY, p.password, true)? }
+}
+
+/// Partitions the disk and copies the system onto it, or only works it out when `dry`.
+fn repart(p: Plan, dry: bool, heard: |str| -> ()) needs { Machine } fails { Failed } {
     let empty = if p.beside { "refuse" } else { "force" }
     Machine.call(
         "/run/systemd/io.systemd.Repart",
         "io.systemd.Repart.Run",
-        "{\"node\":${std.json.encode(p.disk)},\"empty\":\"$empty\",\"dryRun\":false,\"definitions\":[\"$DEFINITIONS\"]}",
-        { message => if copied(message) is .Some(percent) { report(.Copying, percent) } },
+        "{\"node\":${std.json.encode(p.disk)},\"empty\":\"$empty\",\"dryRun\":$dry,\"definitions\":[\"$DEFINITIONS\"]}",
+        heard,
     )?
+}
+
+pub fn install(p: Plan) needs { Machine } fails { Failed } {
+    if p.fault() is .Some(reason) { fail Failed { step: "plan", reason } }
+    defer { let_go() }
+    report(.Disk, 0)
+    let root_id = Machine.id()?
+    let files_id = Machine.id()?
+    prepare(p, root_id)?
+    if p.locked { Machine.write(KEY, p.password, true)? }
+    repart(p, false) { message => if copied(message) is .Some(percent) { report(.Copying, percent) } }?
 
     report(.Account, 0)
     let partition = "/dev/disk/by-partuuid/$root_id"
@@ -146,6 +159,12 @@ priv fn settle(p: Plan, files_id: str) needs { Machine } fails { Failed } {
         "systemd-firstboot", "--root=$TARGET", "--setup-machine-id", "--hostname=${p.host}", "--locale=${p.locale}",
         "--keymap=${p.keymap}", "--timezone=${p.zone}",
     ])?
+    if p.locale != LOCALE {
+        Machine.write("$TARGET/etc/locale.gen", "$LOCALE UTF-8\n${p.locale} UTF-8\n", false)?
+        do(["chroot", TARGET, "locale-gen"])?
+    }
+    // Each computer trusts Arch's packages with a key of its own.
+    for act in ["--init", "--populate"] { do(["pacman-key", "--gpgdir", "$TARGET/etc/pacman.d/gnupg", act.clone()])? }
     do(["useradd", "--root", TARGET, "--create-home", "--groups", "wheel", "--shell", "/bin/bash", "--comment", p.name.clone(), p.account.clone()])?
     let _ = Machine.run(["chpasswd", "--root", TARGET], "${p.account}:${p.password}\n")?
     let settings = "$TARGET/etc/vampire/greetd.toml"

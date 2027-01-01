@@ -108,7 +108,11 @@ priv fn start(out: str, unit: str, disks: Vec<str>) -> Guest needs { std.sys.Hos
         args.push("${if stick { "usb-storage,removable=on" } else { "virtio-blk-pci" }},drive=disk$i,bootindex=${i + 1}")
     }
     for arg in args { std.sys.arg(mut qemu, arg) }
-    let _ = std.sys.Process.run(qemu)?
+    let started = std.sys.Process.run_status(qemu)?
+    if started.status is .Code { code: 0 } {} else {
+        std.sys.Stdio.eprintln(started.stderr)
+        fail std.sys.Nonzero { output: started }
+    }
     Guest { socket: std.sys.Unix.connect(socket)?, log, out: out.clone() }
 }
 

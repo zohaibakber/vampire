@@ -15,16 +15,11 @@ jobs:
           truncate -s 1G /tmp/a.raw
           try() { echo "== $*"; timeout 4 qemu-system-x86_64 -nodefaults -display none -m 4G "$@"; echo "exit $?"; }
           P="-drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd"
-          try -machine q35,accel=kvm -cpu max
-          try -machine q35,accel=kvm -cpu host
-          try -machine q35,accel=kvm -cpu host $P
-          try -machine q35,accel=tcg -cpu max $P
-          try -machine q35,accel=kvm:tcg -cpu host $P -device virtio-vga,xres=1440,yres=900
-          try -machine q35,accel=kvm:tcg -cpu host $P -nic user,model=virtio-net-pci
-          try -machine q35,accel=kvm:tcg -cpu host $P -device qemu-xhci -drive if=none,id=d,format=raw,file=/tmp/a.raw,snapshot=on -device usb-storage,removable=on,drive=d,bootindex=1
-          try -machine q35,accel=kvm:tcg -cpu host $P -device virtio-keyboard-pci -device virtio-tablet-pci
-          try -machine q35,accel=kvm:tcg -cpu host $P -daemonize -pidfile /tmp/p
-          try -machine q35,accel=kvm:tcg -cpu max $P -smbios "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=ttyS0 console=tty0"
-          try -machine q35,accel=kvm:tcg -cpu max $P -serial file:/tmp/s.log -qmp unix:/tmp/q.sock,server=on,wait=off
-          qemu-system-x86_64 -device help | grep -i "virtio-vga\|usb-storage\|virtio-tablet"
+          ldd /usr/lib/qemu/hw-display-virtio-vga.so | grep -i "not found"; ls /usr/lib/qemu | head -50
+          try -machine q35,accel=kvm -device virtio-vga
+          pacman -S --noconfirm qemu-hw-display-virtio-gpu >/dev/null 2>&1; pacman -Q | grep virtio
+          try -machine q35,accel=kvm -device virtio-vga
+          try -machine q35,accel=kvm -device virtio-vga,xres=1440,yres=900 -cpu max $P
+          try -machine q35,accel=kvm -device bochs-display,xres=1440,yres=900
+          try -machine q35,accel=kvm -device VGA,xres=1440,yres=900
           true

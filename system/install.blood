@@ -106,7 +106,7 @@ fn do(argv: [str]) needs { Machine } fails { Failed } { let _ = Machine.run(argv
 priv fn let_go() needs { Machine } {
     do(["umount", "--recursive", TARGET]) ?? ()
     do(["systemd-cryptsetup", "detach", MAPPED]) ?? ()
-    Machine.remove(KEY)
+    Machine.remove(KEY) catch { e => Machine.tell("Could not remove the temporary key ($e).") }
 }
 
 /// Writes down for systemd-repart what the disk should look like.
@@ -174,7 +174,7 @@ pub fn install(p: Plan) needs { Machine } fails { Failed } {
 /// The person's own settings and account.
 priv fn settle(p: Plan, files_id: str) needs { Machine } fails { Failed } {
     Machine.write("$TARGET/etc/fstab", mounts(files_id), false)?
-    for name in ["hostname", "locale.conf", "localtime", "vconsole.conf", "machine-id"] { Machine.remove("$TARGET/etc/$name") }
+    for name in ["hostname", "locale.conf", "localtime", "vconsole.conf", "machine-id"] { Machine.remove("$TARGET/etc/$name")? }
     do([
         "systemd-firstboot", "--root=$TARGET", "--setup-machine-id", "--hostname=${p.host}", "--locale=${p.locale}",
         "--keymap=${p.keymap}", "--timezone=${p.zone}",

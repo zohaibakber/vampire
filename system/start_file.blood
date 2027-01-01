@@ -42,6 +42,7 @@ fn build_start_file(version: u64, options: str, out: str) needs { Machine } fail
 /// Puts a start-up file in place whole, so that a power cut leaves the old one or the new one.
 fn place_start_file(from: str, to: str) needs { Machine } fails { Failed } {
     Machine.make_dir(std.path.parent(to) ?? "/")?
+    errdefer { Machine.remove("$to.new") catch { e => Machine.tell("Could not remove the staging file ($e).") } }
     Machine.copy(from, "$to.new")?
     Machine.rename("$to.new", to)?
 }

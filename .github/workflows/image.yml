@@ -34,8 +34,8 @@ jobs:
       - name: Build the packages
         env:
           PKGDEST: /packages
-          VAMPIRE_SOURCE: git+file://${{ github.workspace }}#commit=${{ github.sha }}
         run: |
+          export VAMPIRE_SOURCE="git+file://$PWD#commit=$GITHUB_SHA"
           chown -R builder .
           as() { sudo -u builder --preserve-env=PKGDEST,VAMPIRE_SOURCE --set-home "$@"; }
           as git config --global --add safe.directory '*'

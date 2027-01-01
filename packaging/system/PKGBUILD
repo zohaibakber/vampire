@@ -17,8 +17,8 @@ depends=(
     blood git less man-db nano sudo
     switchblade vampire
 )
-source=(greetd.toml live.toml greetd.conf vampire-live.service vampire.preset vampire-user.preset zram-generator.conf sudoers)
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+source=(greetd.toml live.toml greetd.conf vampire-live.service vampire.preset vampire-user.preset zram-generator.conf sudoers vampire-system.tmpfiles)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
 
 package() {
     install -Dm644 greetd.toml live.toml -t "$pkgdir/usr/share/vampire"
@@ -27,6 +27,7 @@ package() {
     install -Dm644 vampire.preset "$pkgdir/usr/lib/systemd/system-preset/10-vampire.preset"
     install -Dm644 vampire-user.preset "$pkgdir/usr/lib/systemd/user-preset/10-vampire.preset"
     install -Dm644 zram-generator.conf -t "$pkgdir/usr/lib/systemd"
+    install -Dm644 vampire-system.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/vampire-system.conf"
     install -dm750 "$pkgdir/etc/sudoers.d"
     install -Dm440 sudoers "$pkgdir/etc/sudoers.d/10-vampire"
 }

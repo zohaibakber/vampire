@@ -13,5 +13,14 @@ ExecStart=/usr/bin/systemctl --failed --no-pager --plain
 ExecStart=/usr/bin/free -m
 ExecStart=/usr/bin/df -h
 ExecStart=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic
+# The live account and the first installed user both have UID 1000.
+# Wait for a reply from the desktop loop before declaring the boot successful.
+ExecStart=:/usr/bin/timeout 60 /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups /usr/bin/bash -c '\
+    while true; do \
+        for socket in /run/user/1000/vampire-*.sock; do \
+            [[ -S $socket ]] && VAMPIRE_SOCKET="$socket" /usr/bin/vampire ctl displays && exit 0; \
+        done; \
+        sleep 1; \
+    done'
 ExecStart=/usr/bin/echo vm: done
 ExecStopPost=/usr/bin/echo vm: over

@@ -3,7 +3,7 @@ name: Image
 on:
   push:
     branches: [main, system]
-    paths: ['image/**', 'packaging/**', 'src/**', 'native/**', 'system/**', 'tools/vm/**', '.github/workflows/image.yml']
+    paths: ['Makefile', 'package.blood', 'package.lock', 'image/**', 'packaging/**', 'src/**', 'native/**', 'system/**', 'tools/vm/**', '.github/workflows/image.yml']
   workflow_dispatch:
 
 permissions:

@@ -8,6 +8,25 @@ The owner is learning Blood by building Vampire. Default to coaching. Leave impl
 
 Vampire owns its Wayland compositor, window management, shell and session in Blood. Keep these in scope. Do not substitute a prebuilt compositor, compositor framework or desktop shell.
 
+## Writing Blood
+
+Use the `blood` skill in [.claude/skills/blood](.claude/skills/blood/SKILL.md) for anything that touches `.blood` files. Claude Code and OpenCode find it there by themselves. It is Anomaly's own, unchanged. `package.blood` pins the compiler, so leave the skill's install steps alone.
+
+1. **Look before you write.** Ask `blood map --sig`, `blood pkg search` and `blood guide` first. A helper that `std` or a package already has is not written again. (Blood's skill, Switchblade)
+2. **Decide first, act at the edge.** Layout, state and parsing are plain functions that need nothing and have unit tests. Reading files, talking to services and calling C happen in a few small places that name what they need. (Deadbolt)
+3. **The program is thin.** `src/main.blood` reads arguments and hands over. What a command does lives in the file about that thing, where a test can call it without the program. (Thorn)
+4. **Make wrong states impossible.** An enum instead of flags that can disagree, `Option` instead of `0`, `-1` or `""`, one list of rows instead of several lists side by side. (Blood's style guide)
+5. **The name says what it costs.** `as_` borrows, `to_` copies, `into_` takes over, `sort` changes in place. The namespace is not repeated, and words are whole: `config`, not `cfg`. New code follows this, and old names change when their file does. (Blood's naming guide)
+6. **Borrow.** Parameters borrow unless they say `move`. Use `get_view` and `v[i]`, and write `.clone()` only where there really are two owners. (Blood's style guide, Switchblade)
+7. **Failures are in the signature.** Name what can go wrong in `fails` and name it again in `catch`. An error is never dropped without a reason. (Blood's style guide)
+8. **Let the type speak.** No number suffix where the type is known, `'a'` instead of `97`, and a named constant for a code from the kernel or a protocol. (Switchblade)
+9. **C calls are typed.** Shared memory layouts are `@repr(C)` structs, never offsets counted by hand, and a C call is wrapped once at most. (Switchblade, Vampire)
+10. **Replace means delete.** The old way, its tests and its docs leave in the same commit. No fallback for a format that only an older Vampire wrote. (Deadbolt)
+11. **Small files.** A source file stays under 800 lines and is about one thing. (Switchblade, Deadbolt)
+12. **Clean before you push.** `make check` passes, and a lint warning fails it. Advice from `blood lint` is worth reading but does not block. Read what `blood lint --fix` changed before you keep it. (Deadbolt, Switchblade)
+
+Taken from Blood's [style](https://github.com/anomalyco/blood/blob/v0.0.30/docs/style.md) and [naming](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/naming.md) guides and the `AGENTS.md` files of [Switchblade](https://github.com/anomalyco/switchblade), [Deadbolt](https://github.com/anomalyco/deadbolt) and [Thorn](https://github.com/anomalyco/thorn), read in January 2027.
+
 ## The interface
 
 [docs/DESIGN.md](docs/DESIGN.md) says what Vampire looks like and why. Sizes, colours and corners come from `src/style.blood`, and a control exists once and is used everywhere.

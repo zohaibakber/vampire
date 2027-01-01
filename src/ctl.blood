@@ -27,9 +27,14 @@ layer Ctl.Live: Ctl needs { std.sys.Unix, std.sys.Net, std.sys.Env } {
 priv const MAX_LINE: u64 = 1024
 priv const MAX_CALLERS: u64 = 16
 
+priv enum CallerState {
+    Reading { heard: std.bytes.Bytes }
+    Writing { reply: std.bytes.Bytes, sent: u64 }
+}
+
 linear struct Caller {
     priv fd: std.os.Fd
-    priv heard: std.bytes.Bytes
+    priv state: CallerState
 }
 
 // An empty path means that it is not open, and nobody is heard.
@@ -78,30 +83,100 @@ fn Control.hear(mut c: Control, fd: i32, q: Queue) needs { std.sys.Unix, std.sys
     }
     let .Some(i) = c.callers.view_linear().find_index({ caller => caller.fd.borrow().raw_fd() == fd }) else { return }
     let caller = c.callers.swap_remove(i) ?? return
-    if c.read(mut caller) { c.callers.push_linear(move caller) } else { Caller.close(move caller) }
+    if move (c.step(move caller, q)) is .Some(pending) { c.callers.push_linear(move pending) }
 }
 
 // Only programs of the same user are heard. The socket's mode says so too, but not to root.
 priv fn Control.accept(mut c: Control, move fd: std.os.Fd, q: Queue) needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
-    let ours = (try std.sys.Unix.peer(fd)).ok() is .Some(peer) && std.os.current_euid() == .Some(peer.uid())
-    if ours && c.callers.len_linear() < MAX_CALLERS {
+    let ours = c.callers.len_linear() < MAX_CALLERS
+        && (try std.sys.Unix.peer(fd)).ok() is .Some(peer)
+        && std.os.current_euid() == .Some(peer.uid())
+    if ours {
         q.listen(fd.borrow().raw_fd())
-        c.callers.push_linear(Caller { fd: move fd, heard: std.bytes.Bytes.new() })
+        c.callers.push_linear(Caller { fd: move fd, state: .Reading { heard: std.bytes.Bytes.new() } })
     } else { std.sys.Net.close_quiet(move fd) }
 }
 
-// Whether the caller still has something to say.
-priv fn Control.read(mut c: Control, mut caller: Caller) -> bool needs { std.sys.Net } {
-    let got = std.sys.Net.recv_upto(caller.fd, mut caller.heard, MAX_LINE) catch {
-        std.sys.IoError { kind, .. } => return kind == .WouldBlock
+priv fn Control.step(mut c: Control, move caller: Caller, q: Queue) -> Option<Caller> needs { std.sys.Net, std.os.EpollSys } {
+    let Caller { fd, state } = move caller
+    match move state {
+        .Reading { heard } => c.read(move fd, move heard, q),
+        .Writing { reply, sent } => send_reply(move fd, move reply, sent, false, q),
     }
-    let end = caller.heard.view_of().find_byte(0, caller.heard.len(), '\n')
-    if end == caller.heard.len() { return got > 0 && end < MAX_LINE }
-    let line = caller.heard.to_str_range(0, end) ?? return false
-    if line == "displays" { std.sys.Net.send(caller.fd, "ok\n${c.displays}") ?? () }
-    else if c.commands.len() < MAX_CALLERS {
-        std.sys.Net.send(caller.fd, "ok\n") ?? ()
+}
+
+// Reads until a newline, then accepts at most one command and starts sending its reply.
+priv fn Control.read(mut c: Control, move fd: std.os.Fd, move heard: std.bytes.Bytes, q: Queue) -> Option<Caller>
+    needs { std.sys.Net, std.os.EpollSys }
+{
+    let room = MAX_LINE.saturating_sub(heard.len())
+    if room == 0 {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    let got = std.sys.Net.recv_upto(fd, mut heard, room) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .WouldBlock { return .Some(Caller { fd: move fd, state: .Reading { heard: move heard } }) }
+            std.sys.Net.close_quiet(move fd)
+            return .None
+        },
+    }
+    let end = heard.view_of().find_byte(0, heard.len(), '\n')
+    if end == heard.len() {
+        if got > 0 && end < MAX_LINE { return .Some(Caller { fd: move fd, state: .Reading { heard: move heard } }) }
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    let line = heard.to_str_range(0, end) catch {
+        std.Malformed { .. } => {
+            std.sys.Net.close_quiet(move fd)
+            return .None
+        },
+    }
+    let reply = if line == "displays" {
+        reply_bytes(c.displays)
+    } else if c.commands.len() < MAX_CALLERS {
         c.commands.push(line)
+        reply_bytes("")
+    } else {
+        std.sys.Net.close_quiet(move fd)
+        return .None
     }
-    false
+    send_reply(move fd, move reply, 0, true, q)
+}
+
+priv fn reply_bytes(body: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(3 + body.len())
+    out.push_str("ok\n")
+    out.push_str(body)
+    out
+}
+
+priv fn watch_writable(q: Queue, fd: i32) -> bool needs { std.os.EpollSys } {
+    std.os.ep_ctl(q.raw(), std.os.EPOLL_CTL_MOD, fd, std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLOUT, fd.to_u64())) == 0
+}
+
+// Sends the next piece of a queued reply. Arms EPOLLOUT only when bytes remain after the first try.
+priv fn send_reply(move fd: std.os.Fd, move reply: std.bytes.Bytes, sent: u64, arm: bool, q: Queue) -> Option<Caller>
+    needs { std.sys.Net, std.os.EpollSys }
+{
+    let took = std.sys.Net.send_from(fd, reply, sent) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .WouldBlock {
+                std.sys.Net.close_quiet(move fd)
+                return .None
+            }
+            0
+        },
+    }
+    let next = sent + took
+    if next >= reply.len() {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    if arm && !watch_writable(q, fd.borrow().raw_fd()) {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    .Some(Caller { fd: move fd, state: .Writing { reply: move reply, sent: next } })
 }

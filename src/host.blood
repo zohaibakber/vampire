@@ -58,9 +58,6 @@ extern service Host {
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn ticks() -> u64 = "SDL_GetTicks"
-    fn launch(cmd: [u8]) -> i32 = "vp_launch"
-    fn child_running(pid: i32) -> bool = "vp_child_running"
-    fn failed() -> bool = "vp_child_failed"
 
     fn environment(assignment: [u8]) -> bool = "text_environment"
     fn typed(code: u32, down: bool) -> std.ffi.CStr = "text_key"
@@ -205,6 +202,8 @@ extern service Outputs {
 }
 
 extern service Wayland {
+    fn gpu_buffers() -> bool = "vp_dmabuf"
+    fn x_display() -> Option<std.ffi.CStr> = "vp_x_display"
     fn scale(factor: i32) = "vp_scale"
     fn appearance(dark: bool) = "vp_appearance"
     fn start(r: Renderer, greeter: bool) -> Option<std.ffi.CStr> = "vp_start"

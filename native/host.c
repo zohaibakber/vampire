@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <spawn.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include "events.h"
@@ -12,7 +11,6 @@
 #include "seat.h"
 #include "session.h"
 #include "xwayland.h"
-extern char **environ;
 
 static SDL_Semaphore *parked;
 static bool woken;
@@ -276,45 +274,3 @@ int vp_wait(int timeout, Event *out) {
     }
 }
 
-#define APP_LIMIT 512
-static pid_t apps[APP_LIMIT];
-static int app_count;
-
-bool vp_dmabuf(void);
-
-int vp_launch(const char *cmd, size_t len) {
-    (void)len;
-    char nested[64] = "", assignment[64], script[8192];
-    SDL_snprintf(assignment, sizeof assignment, "WAYLAND_DISPLAY=vampire-%ld", (long)getpid());
-    const char *software = vp_dmabuf() ? "" : "export QT_QUICK_BACKEND=software GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1; ";
-    if (x_display()) SDL_snprintf(nested, sizeof nested, "export DISPLAY=%s; ", x_display());
-    if (SDL_snprintf(script, sizeof script, "%s%sexec %s", nested, software, cmd) >= (int)sizeof script) return 0;
-    char *argv[] = {"env", "-u", "DISPLAY", "-u", "WAYLAND_SOCKET", "-u", "SDL_VIDEODRIVER", assignment,
-        "XDG_SESSION_TYPE=wayland", "QT_QPA_PLATFORM=wayland;xcb", "GDK_BACKEND=wayland,x11",
-        "SDL_VIDEO_DRIVER=wayland,x11",
-        "sh", "-c", script, NULL};
-    if (app_count == APP_LIMIT) return 0;
-    if (posix_spawn(&apps[app_count], "/usr/bin/env", NULL, NULL, argv, environ)) return 0;
-    return apps[app_count++];
-}
-
-bool vp_child_running(int pid) {
-    if (pid <= 0) return false;
-    for (int i = 0; i < app_count; i++) {
-        if (apps[i] != pid) continue;
-        siginfo_t info = {0};
-        return waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && !info.si_pid;
-    }
-    return false;
-}
-
-bool vp_child_failed(void) {
-    int status;
-    bool failed = false;
-    for (int i = 0; i < app_count;) {
-        if (waitpid(apps[i], &status, WNOHANG) == 0) { i++; continue; }
-        if (WIFEXITED(status) && WEXITSTATUS(status) != 0) failed = true;
-        apps[i] = apps[--app_count];
-    }
-    return failed;
-}

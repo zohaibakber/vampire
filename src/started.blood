@@ -1,0 +1,85 @@
+namespace vampire
+
+// What the desktop starts: a program of ours with its arguments, or, through `Launch.line`, a line someone wrote.
+@derive(Eq, Show)
+struct Launch { args: Vec<str>, env: Vec<str> = [] }
+
+// A written line means what the shell makes of it.
+fn Launch.line(text: str) -> Launch { Launch { args: ["/bin/sh", "-c", "exec $text"] } }
+
+priv const MAX_APPS: u64 = 512
+priv const LEFT_OUT: Vec<str> = [
+    "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SDL_VIDEODRIVER", "SDL_VIDEO_DRIVER", "XDG_SESSION_TYPE",
+    "QT_QPA_PLATFORM", "GDK_BACKEND", "QT_QUICK_BACKEND", "GSK_RENDERER", "LIBGL_ALWAYS_SOFTWARE",
+]
+
+// Apps talk to this desktop and no other, and draw without a GPU when the screen has none.
+fn app_environment(inherited: Vec<(str, str)>, wayland: str, x: str, gpu: bool) -> Vec<str> {
+    let env = ["${name}=$value" for (name, value) in inherited if !LEFT_OUT.contains(name)]
+    env.push("WAYLAND_DISPLAY=$wayland")
+    env.push("XDG_SESSION_TYPE=wayland")
+    env.push("QT_QPA_PLATFORM=wayland;xcb")
+    env.push("GDK_BACKEND=wayland,x11")
+    env.push("SDL_VIDEO_DRIVER=wayland,x11")
+    if !x.is_empty() { env.push("DISPLAY=$x") }
+    if !gpu {
+        env.push("QT_QUICK_BACKEND=software")
+        env.push("GSK_RENDERER=cairo")
+        env.push("LIBGL_ALWAYS_SOFTWARE=1")
+    }
+    env
+}
+
+// The programs started here and still running. They are left running when the desktop ends.
+linear struct Started { priv running: Vec<std.sys.IoChild> }
+
+fn Started.new() -> Started { Started { running: Vec.new_linear() } }
+
+fn Started.close(move a: Started) needs { std.sys.Process } {
+    let Started { running } = move a
+    Vec.drain_with(move running) { move child =>
+        // Only Windows refuses.
+        match move (std.sys.IoChild.detach(move child)) {
+            .Ok(_) => {},
+            .Err(refused) => {
+                let std.sys.IoDetachError { child: kept, .. } = move refused
+                std.sys.IoChild.abort(move kept)
+            },
+        }
+    }
+}
+
+// The program's process id, or none when it could not start.
+fn Started.start(mut a: Started, launch: Launch, env: Vec<str>) -> Option<u32> needs { std.sys.Process } {
+    if a.running.len_linear() >= MAX_APPS || launch.args.is_empty() { return .None }
+    let all = env.clone()
+    all.append_cloned(launch.env)
+    let program = std.sys.Command { args: launch.args.slice(1, launch.args.len()), env: .Some(all), ..std.sys.command(launch.args[0]) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, ..std.sys.SpawnOptions.piped() }
+    let child = (try std.sys.spawn_io(program, options)).ok() ?? return .None
+    let pid = child.pid()
+    a.running.push_linear(move child)
+    .Some(pid)
+}
+
+fn Started.running(mut a: Started, pid: u32) -> bool {
+    let .Some(i) = a.running.view_linear().find_index({ child => child.pid() == pid }) else { return false }
+    (try a.running[i].try_wait()).ok() is .Some(.None)
+}
+
+// Forgets the programs that ended, and says whether one of them reported an error.
+fn Started.ended_badly(mut a: Started) -> bool needs { std.sys.Process } {
+    let bad = false
+    let i = 0u64
+    while i < a.running.len_linear() {
+        let exit = (try a.running[i].try_wait()).ok() ?? .Some(.Unknown)
+        if exit is .None {
+            i += 1
+            continue
+        }
+        if exit is .Some(.Code(code)) && code != 0 { bad = true }
+        let child = a.running.swap_remove(i) ?? break
+        let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+    }
+    bad
+}

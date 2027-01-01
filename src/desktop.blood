@@ -83,6 +83,10 @@ struct Desktop {
     greeter: bool = false
     standalone: bool = false
     program: str = "vampire"
+    // This desktop's Wayland socket, by name and folder.
+    display: str = ""
+    runtime: str = ""
+    starting: Vec<Launch> = []
 }
 
 fn Desktop.active(d: Desktop) -> u64 { d.screens[d.on].desk }

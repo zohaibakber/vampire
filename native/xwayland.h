@@ -8,7 +8,7 @@ void x_density(void);
 void x_appearance(bool dark);
 void x_start(struct wl_display *display);
 void x_stop(void);
-const char *x_display(void);
+const char *vp_x_display(void);
 void x_commit(uint64_t id, uint64_t serial);
 void x_forget(uint64_t id);
 void x_configure(uint32_t xid, int x, int y, int w, int h);

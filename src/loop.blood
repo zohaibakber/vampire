@@ -43,7 +43,8 @@ linear struct Loop {
     second_at: u64 = 0
     input_at: u64 = 0
     next: u64 = 3
-    launcher_pid: i32 = 0
+    launcher_pid: Option<u32> = .None
+    started: Started = Started.new()
     launcher_start: LauncherStart = .Idle
 }
 
@@ -116,6 +117,7 @@ fn Loop.run(mut l: Loop) -> u8
             l.input(kind, event)
         }
         if !l.perform(action) { return 0 }
+        for launch in std.mem.take(mut l.d.starting) { let _ = l.start(launch) }
     }
 }
 
@@ -311,7 +313,7 @@ priv fn Loop.judged(mut l: Loop, move verdict: Verdict) -> bool needs { std.sys.
 }
 
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, Bus, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Bus, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if Outputs.changed() { l.plug() }
     let local = local_now()
@@ -326,7 +328,7 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if !l.serve || l.d.greeter { return }
     Wayland.touch_present(Host.has_touch())
     if config_stamp(config_paths()) != l.look.stamp { l.reload() }
-    if Host.failed() {
+    if l.started.ended_badly() {
         l.services.notices.post("An app exited with an error", "Its output is in the log.", now)
         l.d.redraw_focused()
     }
@@ -667,25 +669,22 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             else { l.d.notice = "${act_label(act)} is simulated in this window. Nothing was sent to the system." }
         },
         .Run { slot } => {
-            let cmd = l.d.cfg.commands[slot].clone()
-            l.d.launch(cmd)
+            l.d.launch(Launch.line(l.d.cfg.commands[slot]))
         },
         .Terminal => {
             let cmd = terminal_line(l.d.cfg)
             if cmd.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
-            else { l.d.launch(cmd) }
+            else { l.d.launch(Launch.line(cmd)) }
         },
         .Apps => {
             if l.d.cfg.launcher == "switchblade" { l.launcher(.Toggle) }
             else {
-                let cmd = l.d.cfg.launcher.clone()
-                l.d.launch(cmd)
+                l.d.launch(Launch.line(l.d.cfg.launcher))
             }
         },
         .Files => l.launcher(.Files),
         .Settings => {
-            let cmd = "${shell_path(l.d.program)} settings"
-            l.d.launch(cmd)
+            l.d.launch(Launch { args: [l.d.program.clone(), "settings"] })
         },
         .Reload => {
             l.reload()
@@ -718,7 +717,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.d.desks[desk].focus = index
         },
         .Close => {
-            if l.serve && (switchblade_focused() || (l.launcher_start != .Idle && Host.child_running(l.launcher_pid))) {
+            if l.serve && (switchblade_focused() || (l.launcher_start != .Idle && l.launcher_running())) {
                 l.launcher(.Hide)
             } else {
                 l.d.close_after = Host.ticks() + SETTLE_MS
@@ -809,6 +808,13 @@ fn Desktop.outside(mut d: Desktop, command: str) -> Action {
     d.cfg.action(command) ?? .Ignore
 }
 
-fn Desktop.launch(mut d: Desktop, cmd: str) needs { Host } {
-    if Host.launch("$cmd\0") == 0 { d.notice = "Could not start that app." }
+fn Desktop.launch(mut d: Desktop, move launch: Launch) { d.starting.push(move launch) }
+
+// Starts what the desktop asked for. The process id, or none when it could not start.
+fn Loop.start(mut l: Loop, launch: Launch) -> Option<u32> needs { Wayland, std.sys.Process, std.sys.Env } {
+    let x = if Wayland.x_display() is .Some(name) { name.to_str() ?? "" } else { "" }
+    let env = app_environment(std.sys.Env.vars(), l.d.display, x, Wayland.gpu_buffers())
+    let pid = l.started.start(launch, env)
+    if pid is .None { l.d.notice = "Could not start that app." }
+    pid
 }

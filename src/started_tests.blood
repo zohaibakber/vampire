@@ -1,0 +1,37 @@
+namespace vampire
+
+test "apps talk to this desktop only, and draw without a GPU when there is none" {
+    let inherited: Vec<(str, str)> = [("PATH", "/usr/bin"), ("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-1"), ("WAYLAND_SOCKET", "3"), ("LANG", "C")]
+    let env = app_environment(inherited, "vampire-7", ":1", false)
+    assert env.contains("PATH=/usr/bin") && env.contains("LANG=C")
+    assert env.contains("WAYLAND_DISPLAY=vampire-7") && env.contains("DISPLAY=:1") && env.contains("LIBGL_ALWAYS_SOFTWARE=1")
+    assert !env.contains("WAYLAND_DISPLAY=wayland-1") && !env.contains("DISPLAY=:0") && !env.contains("WAYLAND_SOCKET=3")
+    let plain = app_environment(inherited, "vampire-7", "", true)
+    assert !plain.contains("LIBGL_ALWAYS_SOFTWARE=1") && plain.find_index({ e => e.starts_with("DISPLAY=") }) is .None
+}
+
+// A real program ends in its own time, so this looks for two seconds at most.
+priv fn noticed(mut started: Started) -> bool needs { std.sys.Host } {
+    for _ in 0..200 {
+        if started.ended_badly() { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "a started app is followed until it ends, and an error is noticed once" {
+    provide { std.sys.Host } {
+        let started = Started.new()
+        defer Started.close(move started)
+        let slow = started.start(Launch.line("sleep 5"), ["PATH=/usr/bin:/bin"]) ?? 0
+        let bad = started.start(Launch { args: ["/bin/sh", "-c", "exit 3"] }, []) ?? 0
+        assert slow != 0 && bad != 0 && started.running(slow)
+        assert noticed(mut started) && !started.ended_badly() && started.running(slow) && !started.running(bad)
+        assert started.start(Launch { args: ["/no/such/program"] }, []) is .None
+        assert started.start(Launch { args: [] }, []) is .None
+    }
+}
+
+test "a line someone wrote means what the shell makes of it" {
+    assert Launch.line("foot -e 'htop'").args == ["/bin/sh", "-c", "exec foot -e 'htop'"]
+}

@@ -177,8 +177,9 @@ priv fn run(mode: Mode) -> u8
         query_sleep(mut d)
         return start(move look, move d, true, move sockets)
     }
-    let name = socket.to_str() ?? "?"
-    std.sys.Stdio.eprintln("WAYLAND_DISPLAY=$name")
+    d.display = socket.to_str() ?? "?"
+    d.runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    std.sys.Stdio.eprintln("WAYLAND_DISPLAY=${d.display}")
     if sockets.control.path.is_empty() { d.notice = "Commands from outside the desktop are off: the control socket failed." }
     else { let _ = Host.environment("VAMPIRE_SOCKET=${sockets.control.path}\0") }
     d.login.user = std.sys.Env.var("USER") ?? ""
@@ -186,15 +187,14 @@ priv fn run(mode: Mode) -> u8
     query_sleep(mut d)
     if d.cfg.terminal.is_empty() { d.cfg.terminal = find_terminal() }
     if d.standalone && d.cfg.launcher == "switchblade" {
-        let cmd = d.switchblade(.Background)
-        d.launch(cmd)
+        d.launch(d.switchblade(.Background))
     }
     let xm = std.sys.Env.var("XMODIFIERS") ?? ""
     if should_autostart_fcitx5(d.standalone, d.cfg.autostart, xm) && !find_program(["fcitx5"]).is_empty() {
         if xm.is_empty() { let _ = Host.environment("XMODIFIERS=@im=fcitx\0") }
-        d.launch("fcitx5 -d")
+        d.launch(Launch { args: ["fcitx5", "-d"] })
     }
-    for line in d.cfg.autostart.clone() { d.launch(line) }
+    for line in d.cfg.autostart.clone() { d.launch(Launch.line(line)) }
     start(move look, move d, true, move sockets)
 }
 
@@ -206,13 +206,12 @@ fn report(mut d: Desktop, problems: Vec<str>) needs { std.sys.Stdio } {
     }
 }
 
-// vp_launch runs commands through sh. Keep a bundle path with spaces or quotes one argument.
-fn shell_path(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
 
 priv fn start(move look: Look, move d: Desktop, serve: bool, move sockets: Sockets) -> u8 needs { Machine } {
     let l = Loop { look, d, serve, sockets: move sockets }
     let code = l.run()
-    let Loop { sockets: open, .. } = move l
+    let Loop { sockets: open, started, .. } = move l
+    Started.close(move started)
     Sockets.close(move open)
     code
 }

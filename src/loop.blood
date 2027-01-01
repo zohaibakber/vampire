@@ -45,6 +45,7 @@ linear struct Loop {
     next: u64 = 3
     launcher_pid: Option<u32> = .None
     started: Started = Started.new()
+    foot_section: str = ""
     launcher_start: LauncherStart = .Idle
 }
 
@@ -672,9 +673,12 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.d.launch(Launch.line(l.d.cfg.commands[slot]))
         },
         .Terminal => {
-            let cmd = terminal_line(l.d.cfg)
-            if cmd.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
-            else { l.d.launch(Launch.line(cmd)) }
+            if l.d.cfg.terminal.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
+            else if !wears_our_colours(l.d.cfg) { l.d.launch(Launch.line(l.d.cfg.terminal)) }
+            else {
+                if l.foot_section.is_empty() { l.foot_section = foot_section(l.d.cfg.terminal) }
+                l.d.launch(foot_launch(l.d.cfg.terminal, l.foot_section, l.d.cfg.theme))
+            }
         },
         .Apps => {
             if l.d.cfg.launcher == "switchblade" { l.launcher(.Toggle) }

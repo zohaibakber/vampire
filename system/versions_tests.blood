@@ -1,0 +1,31 @@
+namespace vampire_system
+
+test "a start-up file says its version with and without tries" {
+    assert entry_version("vampire-12.efi") == .Some(12)
+    assert entry_version("vampire-3+2-1.efi") == .Some(3)
+    assert entry_version("arch-linux.efi") is .None
+    assert entry_version("vampire-new.efi") is .None
+}
+
+test "the next version follows the highest one" {
+    assert next_version(numbers(["1", "10", "9", "lost+found"])) == 11
+    assert next_version([]) == 1
+}
+
+test "the oldest versions go and the running one stays" {
+    assert surplus([1, 2, 3, 4, 5], 5) == [1, 2]
+    assert surplus([1, 2, 3, 4], 1) == [2]
+    assert surplus([1, 2, 3], 3).is_empty()
+}
+
+test "the running version comes from the kernel's options" {
+    let options = "initrd=x rootflags=subvol=versions/7,ro quiet\n"
+    assert running_version(options) == .Some(7)
+    assert running_version("rootflags=noatime quiet") is .None
+    assert running_version("quiet") is .None
+}
+
+test "another version changes one option only" {
+    let options = "root=UUID=a rootflags=subvol=versions/7 rw quiet"
+    assert for_version(options, 8) == "root=UUID=a rootflags=subvol=versions/8 rw quiet"
+}

@@ -1,0 +1,21 @@
+/// Varlink, as systemd's services speak it: JSON messages with a zero byte after each.
+namespace vampire_system
+
+/// The whole messages at the front of `bytes`, and what came after them.
+fn split_messages(bytes: [u8]) -> (Vec<str>, std.bytes.Bytes) {
+    let messages: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != 0 { continue }
+        messages.push(std.text.from_utf8_lossy(bytes[start..i]))
+        start = i + 1
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes[start..bytes.len()])
+    (messages, rest)
+}
+
+fn more_to_come(message: str) -> bool { std.json.Cursor.new(std.bytes.of_str(message)).bool_or("continues", false) ?? false }
+
+/// Why a call failed, when it did.
+fn error_in(message: str) -> Option<str> { std.json.Cursor.new(std.bytes.of_str(message)).opt_str("error") ?? .Some("the answer was not JSON") }

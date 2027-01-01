@@ -1,0 +1,7 @@
+/// Puts Vampire on a disk, updates it in a copy of itself, and goes back to an earlier copy.
+Package {
+    name: "vampire_system"
+    version: "0.1.0"
+    entry: "vampire_system.main"
+    toolchain: "0.0.30"
+}

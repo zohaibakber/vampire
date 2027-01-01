@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = etc/os-release
+Target = usr/share/vampire/os-release
+
+[Action]
+Description = Naming the system...
+When = PostTransaction
+Exec = /usr/bin/ln -sf ../usr/share/vampire/os-release /etc/os-release

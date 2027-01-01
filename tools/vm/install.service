@@ -1,0 +1,14 @@
+[Unit]
+After=graphical.target
+
+[Service]
+Type=oneshot
+StandardOutput=file:/dev/ttyS0
+StandardError=file:/dev/ttyS0
+StandardInputText={"disk":"/dev/vda","name":"Zara Khan","account":"zara","password":"moonlight","zone":"Asia/Karachi"}
+StandardInput=data
+ExecStart=/usr/bin/vampire-system install
+ExecStart=/usr/bin/lsblk --output NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME /dev/vda
+ExecStart=/usr/bin/echo vm: done
+ExecStopPost=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic
+ExecStopPost=/usr/bin/echo vm: over

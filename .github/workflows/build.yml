@@ -25,7 +25,8 @@ jobs:
         run: |
           pacman -Syu --needed --noconfirm clang git wayland wayland-protocols \
             sdl3 sdl3_ttf libxkbcommon libxcb libinput systemd-libs pam fontconfig \
-            libpulse libdrm mesa libglvnd libjpeg-turbo libwebp ttf-dejavu cairo librsvg curl harfbuzz libpng vulkan-icd-loader
+            libpulse libdrm mesa libglvnd libjpeg-turbo libwebp ttf-dejavu cairo librsvg curl harfbuzz libpng vulkan-icd-loader \
+            dbus python-dbus python-gobject xorg-server-xvfb xorg-xwininfo libxtst vulkan-swrast
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -54,14 +55,23 @@ jobs:
           make -j"$(nproc)" build
           ./switchblade ext validate packaging/switchblade.toml
           ./switchblade commands | grep -Fq 'switchblade://command/search_files'
-          tar -czf vampire-linux-x86_64.tar.gz vampire switchblade packaging/LICENSE.* packaging/switchblade.toml
+          tar -czf vampire-linux-x86_64.tar.gz vampire switchblade packaging/switchblade/LICENSE* packaging/switchblade.toml
 
       - name: Check, test and lint
         env:
           BLOOD_OFFLINE: '1'
         run: |
           setpriv --bounding-set=-all make check
+          (cd system && blood check && blood test && blood lint)
+          (cd tools/vm && blood check && blood lint)
           git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code HEAD -- package.lock
+
+      - name: Exercise private services and the bundled Switchblade under Xvfb
+        env:
+          BLOOD_OFFLINE: '1'
+        run: |
+          make smoke-bus
+          VAMPIRE_TEST_SWITCHBLADE=1 make smoke-input
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

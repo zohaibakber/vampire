@@ -1,0 +1,20 @@
+pkgname=switchblade
+pkgver=0.1.38
+pkgrel=1
+pkgdesc='Launcher and file search'
+arch=(x86_64)
+url='https://github.com/anomalyco/switchblade'
+license=(MIT)
+depends=(cairo curl fontconfig freetype2 glib2 glibc harfbuzz hicolor-icon-theme libgcc libjpeg-turbo libpng
+         librsvg libwebp libxkbcommon vulkan-icd-loader wayland wl-clipboard xdg-utils)
+optdepends=('vulkan-driver: drawing on the graphics chip')
+options=(!strip !debug)
+source=("$pkgname-$pkgver::$url/releases/download/v$pkgver/switchblade-$pkgver-linux-x64" LICENSE LICENSE.bwasm)
+sha256sums=('909533af195bcbc6bedc7d6bb500ee0a855cccc3751eed235b82f142d5742d31'
+            'SKIP'
+            'SKIP')
+
+package() {
+    install -Dm755 "$pkgname-$pkgver" "$pkgdir/usr/bin/switchblade"
+    install -Dm644 LICENSE LICENSE.bwasm -t "$pkgdir/usr/share/licenses/$pkgname"
+}

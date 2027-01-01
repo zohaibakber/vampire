@@ -192,6 +192,17 @@ fn Network.step_event(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec
     changed
 }
 
+priv fn Network.measure(mut x: Network, m: Measurement) -> Option<bool> {
+    if m.interface != NM_AP_IFACE || m.name != "Strength" || m.value < 0 || m.value > 100 { return .None }
+    for ap in mut x.aps {
+        if ap.path != m.path { continue }
+        let changed = ap.strength != m.value.to_i32()
+        ap.strength = m.value.to_i32()
+        return .Some(changed)
+    }
+    .None
+}
+
 priv fn Network.apply(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
     if id >= NET_SETTINGS_BASE && id < NET_SETTINGS_END {
         return x.on_settings_reply(id, ok, text, mut ops)
@@ -203,6 +214,10 @@ priv fn Network.apply(mut x: Network, id: u32, ok: bool, text: str, mut ops: Vec
             changed
         },
         NET_SIG_PROPS | NET_SIG_ADDED | NET_SIG_REMOVED | NET_DELETE_BROKEN => {
+            // An outstanding snapshot could overwrite the new value, so queue a fresh one in that case.
+            if id == NET_SIG_PROPS && ok && !x.read.busy && measurement(text) is .Some(m) && x.measure(m) is .Some(changed) {
+                return changed
+            }
             x.request_read(mut ops)
             false
         },

@@ -377,15 +377,12 @@ priv fn SystemBus.take(mut b: SystemBus, m: Message, q: Queue) needs { std.sys.N
             if owner_change(m) is .Some((name, next)) && b.owners.contains_str(name) {
                 b.owners.insert(name, if next.is_empty() { .None } else { .Some(next) })
             }
-            let text = ""
-            let encoded = false
-            for i in 0..b.watches.len() {
-                if !b.watches[i].rule.matches(m, b.owners) { continue }
-                if !encoded {
-                    text = (try m.json()).ok() ?? ""
-                    encoded = true
-                }
-                b.replies.push(BusReply { id: b.watches[i].id, ok: true, text: text.clone() })
+            // The first match owns the encoding. Only a second consumer needs a copy.
+            let first = b.replies.len()
+            for watch in b.watches {
+                if !watch.rule.matches(m, b.owners) { continue }
+                let text = if b.replies.len() == first { (try m.json()).ok() ?? "" } else { b.replies[first].text.clone() }
+                b.replies.push(BusReply { id: watch.id, ok: true, text })
             }
         },
         MESSAGE_CALL if m.path == AGENT_PATH && m.interface == AGENT => b.agent(m, q),

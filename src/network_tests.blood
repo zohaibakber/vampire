@@ -184,3 +184,20 @@ test "a saved network with a new password replaces its old profile only once con
     assert done.contains("Settings/2|org.freedesktop.NetworkManager.Settings.Connection|Delete|")
     assert !done.contains("Settings/99|org.freedesktop.NetworkManager.Settings.Connection|Delete|")
 }
+
+test "a single strength change updates Wi-Fi without fetching all objects" {
+    let ops: Vec<BusOp> = []
+    let net = net_loaded(mut ops)
+    let path = "$NM_PATH/AccessPoint/2"
+    let signal = bus_message(path, "PropertiesChanged", r#""org.freedesktop.NetworkManager.AccessPoint",{"Strength":51},[]"#)
+    let changed = net.step_event(NET_SIG_PROPS, true, signal, mut ops)
+    assert bus_count(ops, "GetManagedObjects") == 0
+    assert changed && net.aps[1].strength == 51
+    assert net.wifi[0].strength == 70
+    assert !net.step_event(NET_SIG_PROPS, true, signal, mut ops) && ops.is_empty()
+
+    let invalidated = bus_message(path, "PropertiesChanged", r#""org.freedesktop.NetworkManager.AccessPoint",{"Strength":20},["Flags"]"#)
+    assert !net.step_event(NET_SIG_PROPS, true, invalidated, mut ops)
+    assert net.aps[1].strength == 51 && bus_count(ops, "GetManagedObjects") == 1
+    assert !net.step_event(NET_SIG_PROPS, true, signal, mut ops) && net.read.again
+}

@@ -127,6 +127,24 @@ fn Bluetooth.step_event(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops:
     changed
 }
 
+priv fn Bluetooth.measure(mut x: Bluetooth, m: Measurement) -> Option<bool> {
+    for device in mut x.devices {
+        if device.path != m.path { continue }
+        if m.interface == BT_DEVICE_IFACE && m.name == "RSSI" && m.value >= -32768 && m.value <= 32767 {
+            let changed = device.rssi != m.value
+            device.rssi = m.value
+            return .Some(changed)
+        }
+        if m.interface == BT_BATTERY_IFACE && m.name == "Percentage" && m.value >= 0 && m.value <= 100 {
+            let changed = device.battery != m.value.to_i32()
+            device.battery = m.value.to_i32()
+            return .Some(changed)
+        }
+        return .None
+    }
+    .None
+}
+
 priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
     match id {
         0 => x.on_agent(text),
@@ -136,6 +154,10 @@ priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops:
             changed
         },
         BT_SIG_PROPS | BT_SIG_ADDED | BT_SIG_REMOVED => {
+            // An outstanding snapshot could overwrite the new value, so queue a fresh one in that case.
+            if id == BT_SIG_PROPS && ok && !x.read.busy && measurement(text) is .Some(m) && x.measure(m) is .Some(changed) {
+                return changed
+            }
             x.request_read(mut ops)
             false
         },

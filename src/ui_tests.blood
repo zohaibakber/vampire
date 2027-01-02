@@ -17,9 +17,9 @@ fn Ui.feed(mut u: Ui, kind: i32, e: Event) needs { Toolkit, std.sys.Fs, std.sys.
 
 fn Ui.press(mut u: Ui, key: i32, mods: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(3, Event { key, mods }) }
 
-fn Ui.push(mut u: Ui, x: i32, y: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(5, Event { x, y, code: 272 }) }
+fn Ui.push(mut u: Ui, x: i32, y: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(5, Event { x, y, code: BUTTON_MAIN }) }
 
-fn Ui.release(mut u: Ui, x: i32, y: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(6, Event { x, y, code: 272 }) }
+fn Ui.release(mut u: Ui, x: i32, y: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(6, Event { x, y, code: BUTTON_MAIN }) }
 
 fn Ui.type_key(mut u: Ui, mut text: str, key: i32, mods: i32, typed: str) -> bool needs { Host } {
     u.key = key

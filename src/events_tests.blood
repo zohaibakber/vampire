@@ -1,0 +1,40 @@
+namespace vampire
+
+test "a finger keeps its number until it lifts, and the next one takes the first that is free" {
+    let e = Events {}
+    let down = SdlFinger { kind: 0x700, device: 7, finger: 3, x: 0.5, y: 1.5, window: 2 }
+    assert e.finger(down) == (TOUCH_DOWN, Event { code: 0, x: 500_000, y: 1_000_000, from: .Window { id: 2 } })
+    assert e.finger(down).0 == 0
+    assert e.finger(SdlFinger { finger: 4, ..down }).1.code == 1
+    assert e.finger(SdlFinger { kind: 0x702, finger: 4, ..down }) == (TOUCH_MOTION, Event { code: 1, x: 500_000, y: 1_000_000, from: .Window { id: 2 } })
+    assert e.finger(SdlFinger { kind: 0x701, ..down }).0 == TOUCH_UP
+    assert e.finger(SdlFinger { kind: 0x702, ..down }).0 == 0
+    assert e.finger(SdlFinger { finger: 5, ..down }).1.code == 0
+    for i in 10..24u64 { assert e.finger(SdlFinger { finger: i, ..down }).0 == TOUCH_DOWN }
+    assert e.finger(SdlFinger { finger: 24, ..down }).0 == 0
+    assert e.finger(SdlFinger { kind: 0x703 }).0 == TOUCH_CANCEL
+    assert e.finger(down).1.code == 0
+}
+
+test "keys keep their number, whatever the layout or the window system calls them" {
+    let e = Events {}
+    let a = SdlKey { key: 'a', raw: 30, mods: 0x1 | 0x80 | 0x400, down: true }
+    assert e.key(a, false) == (KEY_DOWN, Event { key: 'a', code: 30, mods: SHIFT | CTRL | SUPER })
+    assert e.key(SdlKey { raw: 38, ..a }, true).1.code == 30
+    assert e.key(SdlKey { mods: 0x200, down: false, ..a }, false) == (KEY_UP, Event { key: 'a', code: 30 })
+    assert e.key(SdlKey { raw: 115, key: 0, ..a }, false).1.key == 0x40000080
+    assert e.key(SdlKey { again: true, ..a }, false).0 == 0
+    e.repeats = true
+    assert e.key(SdlKey { again: true, ..a }, false).0 == KEY_DOWN
+}
+
+test "a pointer event says where it counts from" {
+    let p = SdlPointer { kind: 0x400, window: 4, x: 10.9, y: -3.0, at: 2_500_000 }
+    assert pointer_event(p) == (MOTION, Event { x: 10, y: -3, from: .Window { id: 4 }, ms: 2 })
+    assert pointer_event(SdlPointer { source: SESSION_INPUT, window: 1, ..p }).1.from == .Desktop
+    assert pointer_event(SdlPointer { source: SESSION_INPUT, window: 0, ..p }).1.from == .Pointer
+    let press = SdlPointer { kind: 0x401, button: 3, down: true, ..p }
+    assert pointer_event(press).0 == BUTTON_DOWN && pointer_event(press).1.code == BUTTON_MENU
+    assert pointer_event(SdlPointer { down: false, button: 1, ..press }) == (BUTTON_UP, Event { x: 10, y: -3, from: .Window { id: 4 }, code: BUTTON_MAIN, ms: 2 })
+    assert pointer_event(SdlPointer { button: 4, ..press }).0 == 0
+}

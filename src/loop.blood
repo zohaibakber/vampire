@@ -1,26 +1,5 @@
 namespace vampire
 
-const QUIT: i32 = 1
-const EXPOSED: i32 = 2
-const KEY_DOWN: i32 = 3
-const KEY_UP: i32 = 4
-const BUTTON_DOWN: i32 = 5
-const BUTTON_UP: i32 = 6
-const MOTION: i32 = 7
-const WHEEL: i32 = 8
-const BLURRED: i32 = 9
-const FOCUSED: i32 = 10
-const LEFT: i32 = 11
-const SLEEPING: i32 = 13
-const WOKE: i32 = 14
-const LOCK_ASKED: i32 = 15
-const DISPLAYS: i32 = 16
-const TOUCH_DOWN: i32 = 21
-const TOUCH_UP: i32 = 22
-const TOUCH_MOTION: i32 = 23
-const TOUCH_CANCEL: i32 = 24
-const TOUCH_CHANGED: i32 = 25
-
 @derive(Copy, Eq)
 enum Followed { Nothing, Ours, XClient }
 
@@ -44,6 +23,7 @@ linear struct Loop {
     launcher_pid: Option<u32> = .None
     started: Started = Started.new()
     priv typing: Typing = Typing {}
+    priv events: Events = Events {}
     launcher_start: LauncherStart = .Idle
 }
 
@@ -74,7 +54,7 @@ fn Loop.run(mut l: Loop) -> u8 needs { Machine } {
 priv fn Loop.turns(mut l: Loop, wanted: std.sync.Channel<Errand>, finished: std.sync.Channel<Finished>, bell: i32) -> u8 needs { Machine } {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
-    if l.serve { Wayland.touch_present(Host.has_touch()) }
+    if l.serve { Wayland.touch_present(has_touch(l.d.standalone)) }
     if l.serve && !l.d.greeter { l.services.start() }
     l.services.appearance(l.d.cfg)
     l.plug()
@@ -130,18 +110,26 @@ priv fn Loop.turns(mut l: Loop, wanted: std.sync.Channel<Errand>, finished: std.
                 l.d.redraw()
             }
         }
-        let event = Event {}
         let action = if l.sockets.control.next() is .Some(command) { l.d.outside(command) } else {
             let ready = Host.ticks()
             let until = std.num.min(l.second_at.saturating_sub(ready), 1000u64).to_i32()
             let wait = if soon is .Some(ms) { ms.to_i32() } else { l.services.wait(ready, until) }
-            let kind = Host.wait(wait, mut event)
+            let (kind, event) = l.wait(wait)
             if kind == QUIT { return 0 }
             l.input(kind, event)
         }
         if !l.perform(action) { return 0 }
         for launch in std.mem.take(mut l.d.starting) { let _ = l.start(launch) }
     }
+}
+
+priv fn Loop.wait(mut l: Loop, ms: i32) -> (i32, Event) needs { Host, Outputs, Wayland } {
+    Outputs.tick()
+    let raw = SdlEvent {}
+    let any = Host.desktop_event(mut raw, ms)
+    Wayland.clock(if any { raw.at } else { Host.ticks_ns() })
+    Outputs.tick()
+    if any { l.events.read(mut raw) } else { (0, Event {}) }
 }
 
 priv fn Loop.finished(mut l: Loop, move done: Finished) needs { Host, Wayland } {
@@ -234,14 +222,17 @@ priv fn Loop.move_to(mut l: Loop, x: i32, y: i32) needs { Outputs } {
 }
 
 priv fn Loop.locate(mut l: Loop, mut event: Event) needs { Outputs } {
-    if event.on == MOVED {
-        l.move_to(l.at_x + event.x, l.at_y + event.y)
-    } else if event.on == ON_DESKTOP {
-        l.move_to(event.x, event.y)
-    } else if l.d.screens.find_index({ s => s.slot == event.on }) is .Some(i) {
-        l.at_x = l.d.screens[i].x + event.x
-        l.at_y = l.d.screens[i].y + event.y
-        Outputs.cursor(event.on, event.x, event.y)
+    match event.from {
+        .Pointer => l.move_to(l.at_x + event.x, l.at_y + event.y),
+        .Desktop => l.move_to(event.x, event.y),
+        .Window { id } => {
+            let slot = Outputs.slot_of(id)
+            if l.d.screens.find_index({ s => s.slot == slot }) is .Some(i) {
+                l.at_x = l.d.screens[i].x + event.x
+                l.at_y = l.d.screens[i].y + event.y
+                Outputs.cursor(slot, event.x, event.y)
+            }
+        },
     }
     let screen = if l.pointer.grab is .Some(t) { t.screen }
         else if l.pointer.sliding || l.d.overlay == .Shoot { l.d.on }
@@ -327,7 +318,8 @@ priv fn Loop.drag_under_pointer(mut l: Loop) needs { Wayland } {
     l.drag_to(at, x - l.d.screens[at].x, y - l.d.screens[at].y)
 }
 
-priv fn Loop.touched(l: Loop, slot: i32) -> u64 {
+priv fn Loop.touched(l: Loop, from: Origin) -> u64 needs { Outputs } {
+    let slot = if from is .Window { id } { Outputs.slot_of(id) } else { -1 }
     l.d.screens.find_index({ s => s.slot == slot }) ?? l.d.screens.find_index({ s => internal(s.name) }) ?? 0
 }
 
@@ -347,7 +339,7 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
         l.d.screens[i].dirty = true
     }
     if !l.serve || l.d.greeter { return }
-    Wayland.touch_present(Host.has_touch())
+    Wayland.touch_present(has_touch(l.d.standalone))
     if config_stamp(config_paths()) != l.look.stamp { l.reload() }
     if l.started.ended_badly() {
         l.services.notices.post("An app exited with an error", "Its output is in the log.", now)
@@ -454,7 +446,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
         BUTTON_DOWN | BUTTON_UP | MOTION => {
             let e = event
             l.locate(mut e)
-            if kind == BUTTON_DOWN && e.code == 272 && l.pointer.screen == l.d.on && l.d.settling(e.x, e.y, Host.ticks()) {
+            if kind == BUTTON_DOWN && e.code == BUTTON_MAIN && l.pointer.screen == l.d.on && l.d.settling(e.x, e.y, Host.ticks()) {
                 return .Ignore
             }
             if kind == BUTTON_DOWN && l.d.overlay == .None && l.pointer.grab is .None && l.pointer.screen == l.d.on
@@ -466,7 +458,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
         },
         WHEEL if l.serve => Wayland.axis(event.x, event.y),
         TOUCH_DOWN | TOUCH_UP | TOUCH_MOTION | TOUCH_CANCEL => {
-            let at = l.touched(event.on)
+            let at = l.touched(event.from)
             let px = touch_coord(event.x, l.d.screens[at].w)
             let py = touch_coord(event.y, l.d.screens[at].h)
             match kind {
@@ -486,7 +478,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
                 _ => { l.d.cancel_press(); l.d.redraw_focused(); l.touch.cancel(l.serve) },
             }
         },
-        TOUCH_CHANGED if l.serve => Wayland.touch_present(Host.has_touch()),
+        TOUCH_CHANGED if l.serve => Wayland.touch_present(has_touch(l.d.standalone)),
         BLURRED | FOCUSED if l.serve => {
             l.focused = kind == FOCUSED
             if !l.focused {
@@ -562,7 +554,7 @@ priv fn Loop.drag_input(mut l: Loop, kind: i32, event: Event) -> Action
             }
         },
         TOUCH_MOTION if is_touch && event.code == touch_id => {
-            let at = l.touched(event.on)
+            let at = l.touched(event.from)
             let px = touch_coord(event.x, l.d.screens[at].w)
             let py = touch_coord(event.y, l.d.screens[at].h)
             l.touch.move_to(event.code, at, px, py)
@@ -607,7 +599,7 @@ priv fn Loop.x_drag_input(mut l: Loop, kind: i32, event: Event) -> Action needs 
             }
         },
         TOUCH_MOTION | TOUCH_UP => {
-            let at = l.touched(event.on)
+            let at = l.touched(event.from)
             let px = touch_coord(event.x, l.d.screens[at].w)
             let py = touch_coord(event.y, l.d.screens[at].h)
             let dragged = Wayland.drag_is_touch() && event.code == Wayland.drag_touch_id()

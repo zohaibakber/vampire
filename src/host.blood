@@ -15,28 +15,20 @@ struct ImeSpot {
     popup_w: i32 = 0, popup_h: i32 = 0, screen_w: i32 = 0, screen_h: i32 = 0
 }
 
-@repr(C) @derive(Copy)
-struct Event {
-    key: i32 = 0, code: i32 = 0, x: i32 = 0, y: i32 = 0
-    mods: i32 = 0
-    on: i32 = 0
-    ms: u32 = 0
-}
-
-const ON_DESKTOP: i32 = -1
-const MOVED: i32 = -2
-
 extern service Host {
     fn display_scale(win: Window) -> f32 = "SDL_GetWindowDisplayScale"
     fn init(flags: u32) -> bool = "SDL_Init"
     fn quit() = "SDL_Quit"
     fn error() -> std.ffi.CStr = "SDL_GetError"
     fn window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> Option<Window> = "SDL_CreateWindow"
-    fn app_window(title: [u8], w: i32, h: i32) -> Option<Window> = "vp_app_window"
-    fn hint(name: std.ffi.CStr, value: [u8]) -> bool = "vp_hint"
-    fn repeats(on: bool) = "vp_repeats"
-    fn text_input(win: Window, on: bool, x: i32, y: i32, w: i32, h: i32, cursor: i32) = "vp_text_input"
-    fn text_event() -> std.ffi.CStr = "vp_text"
+    fn app_window(@ptr title: [u8], w: i32, h: i32, flags: u64) -> Option<Window> = "SDL_CreateWindow"
+    fn hint(name: std.ffi.CStr, @ptr value: [u8]) -> bool = "SDL_SetHint"
+    fn driver() -> std.ffi.CStr = "SDL_GetCurrentVideoDriver"
+    fn density(win: Window) -> f32 = "SDL_GetWindowPixelDensity"
+    fn typing(win: Window) -> bool = "SDL_TextInputActive"
+    fn start_typing(win: Window) -> bool = "SDL_StartTextInput"
+    fn stop_typing(win: Window) -> bool = "SDL_StopTextInput"
+    fn typing_at(win: Window, at: Rect, cursor: i32) -> bool = "SDL_SetTextInputArea"
     fn copy(@ptr text: [u8]) -> bool = "SDL_SetClipboardText"
     fn paste() -> Option<std.ffi.CStr> = "SDL_GetClipboardText"
     fn free_text(text: std.ffi.CStr) = "SDL_free"
@@ -47,9 +39,25 @@ extern service Host {
     fn destroy_renderer(r: Renderer) = "SDL_DestroyRenderer"
     fn size(r: Renderer, mut w: i32, mut h: i32) -> bool = "SDL_GetRenderOutputSize"
     fn present(r: Renderer) -> bool = "SDL_RenderPresent"
-    fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
-    fn has_touch() -> bool = "vp_has_touch"
-    fn usual_text(size: i32) = "vp_usual_text"
+    fn next_event(mut event: SdlEvent, ms: i32) -> bool = "SDL_WaitEventTimeout"
+    fn desktop_event(mut event: SdlEvent, ms: i32) -> bool = "vp_next"
+    fn peek(mut events: SdlEvent, count: i32, how: i32, first: u32, last: u32) -> i32 = "SDL_PeepEvents"
+    fn as_key(mut to: SdlKey, from: SdlEvent, bytes: u64) -> u64 = "memcpy"
+    fn as_text(mut to: SdlText, from: SdlEvent, bytes: u64) -> u64 = "memcpy"
+    fn as_pointer(mut to: SdlPointer, from: SdlEvent, bytes: u64) -> u64 = "memcpy"
+    fn as_wheel(mut to: SdlWheel, from: SdlEvent, bytes: u64) -> u64 = "memcpy"
+    fn as_finger(mut to: SdlFinger, from: SdlEvent, bytes: u64) -> u64 = "memcpy"
+    fn copy_text(@ptr mut to: [u8], from: u64, most: u64) -> u64 = "SDL_strlcpy"
+    fn window_of(event: SdlEvent) -> Option<Window> = "SDL_GetWindowFromEvent"
+    fn renderer_of(win: Window) -> Option<Renderer> = "SDL_GetRenderer"
+    fn to_pixels(r: Renderer, mut event: SdlEvent) -> bool = "SDL_ConvertEventToRenderCoordinates"
+    fn keyboard_in() -> Option<Window> = "SDL_GetKeyboardFocus"
+    fn mouse_in() -> Option<Window> = "SDL_GetMouseFocus"
+    fn touch_devices(mut count: i32) -> Option<std.ffi.Ptr<u64>> = "SDL_GetTouchDevices"
+    fn copy_devices(@ptr mut to: [u64], from: std.ffi.Ptr<u64>, bytes: u64) -> u64 = "memcpy"
+    fn free_devices(devices: std.ffi.Ptr<u64>) = "SDL_free"
+    fn touch_kind(device: u64) -> i32 = "SDL_GetTouchDeviceType"
+    fn session_touch() -> bool = "vp_session_has_touch"
 
     fn standalone() -> bool = "vp_standalone"
     // The system fills in eleven numbers and a little room after them.
@@ -57,7 +65,7 @@ extern service Host {
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn ticks() -> u64 = "SDL_GetTicks"
-
+    fn ticks_ns() -> u64 = "SDL_GetTicksNS"
 
     fn read_pixels(r: Renderer, part: Option<std.ffi.Ptr<Rect>>) -> Option<Surface> = "SDL_RenderReadPixels"
     fn surface_head(mut to: SurfaceHead, from: Surface, bytes: u64) -> u64 = "memcpy"
@@ -184,6 +192,8 @@ extern service Outputs {
     fn start(win: Window, r: Renderer) -> bool = "out_start"
     fn stop() = "out_stop"
     fn scan() = "out_scan"
+    fn tick() = "out_tick"
+    fn slot_of(window: u32) -> i32 = "out_window_slot"
     fn changed() -> bool = "out_changed"
     fn lid_closed() -> bool = "out_lid_closed"
     fn name(slot: i32) -> std.ffi.CStr = "out_name"
@@ -220,6 +230,7 @@ extern service Wayland {
     fn fd() -> i32 = "vp_fd"
     fn event_loop() -> EventLoop = "vp_event_loop"
     fn repeat(rate: i32, delay: i32) = "seat_repeat"
+    fn clock(ns: u64) = "seat_clock"
     fn dispatch() -> i32 = "vp_dispatch"
     fn change(mut opened: bool) -> u64 = "vp_change"
     fn activation() -> u64 = "vp_activation"

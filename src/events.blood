@@ -1,0 +1,238 @@
+namespace vampire
+
+// What the person does, as SDL hands it over.
+
+const QUIT: i32 = 1
+const EXPOSED: i32 = 2
+const KEY_DOWN: i32 = 3
+const KEY_UP: i32 = 4
+const BUTTON_DOWN: i32 = 5
+const BUTTON_UP: i32 = 6
+const MOTION: i32 = 7
+const WHEEL: i32 = 8
+const BLURRED: i32 = 9
+const FOCUSED: i32 = 10
+const LEFT: i32 = 11
+const SLEEPING: i32 = 13
+const WOKE: i32 = 14
+const LOCK_ASKED: i32 = 15
+const DISPLAYS: i32 = 16
+const TOUCH_DOWN: i32 = 21
+const TOUCH_UP: i32 = 22
+const TOUCH_MOTION: i32 = 23
+const TOUCH_CANCEL: i32 = 24
+const TOUCH_CHANGED: i32 = 25
+const TEXT_INPUT: i32 = 26
+const TEXT_EDIT: i32 = 27
+
+const BUTTON_MAIN: i32 = 272
+const BUTTON_MENU: i32 = 273
+const BUTTON_MIDDLE: i32 = 274
+
+// Where a position counts from: the corner of a window, when the desktop runs inside another, the corner of the
+// desktop, or the pointer as it was.
+@derive(Copy, Eq, Show)
+enum Origin { Window { id: u32 }, Desktop, Pointer }
+
+@derive(Copy, Eq, Show)
+struct Event {
+    key: i32 = 0, code: i32 = 0, x: i32 = 0, y: i32 = 0
+    mods: i32 = 0
+    from: Origin = .Desktop
+    // Text from an input method comes right after this key.
+    spelled: bool = false
+    ms: u64 = 0
+}
+
+// SDL's own events. All start alike and lie in the same 128 bytes, and the kind says how to read the rest.
+@repr(C) @derive(Copy)
+struct SdlEvent { kind: u32 = 0, spare: u32 = 0, at: u64 = 0, window: u32 = 0, code: i32 = 0, rest: [u64; 13] = [0; 13] }
+
+@repr(C) @derive(Copy)
+struct SdlKey {
+    kind: u32 = 0, spare: u32 = 0, at: u64 = 0, window: u32 = 0, source: u32 = 0
+    scan: u32 = 0, key: u32 = 0, mods: u16 = 0, raw: u16 = 0, down: bool = false, again: bool = false
+}
+
+@repr(C) @derive(Copy)
+struct SdlText { kind: u32 = 0, spare: u32 = 0, at: u64 = 0, window: u32 = 0, text: u64 = 0, start: i32 = 0, length: i32 = 0 }
+
+@repr(C) @derive(Copy)
+struct SdlPointer {
+    kind: u32 = 0, spare: u32 = 0, at: u64 = 0, window: u32 = 0, source: u32 = 0
+    button: u8 = 0, down: bool = false, clicks: u8 = 0, x: f32 = 0.0, y: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+struct SdlWheel {
+    kind: u32 = 0, spare: u32 = 0, at: u64 = 0, window: u32 = 0, source: u32 = 0
+    exact: [f32; 2] = [0.0; 2], direction: u32 = 0, mouse: [f32; 2] = [0.0; 2], x: i32 = 0, y: i32 = 0
+}
+
+@repr(C) @derive(Copy)
+struct SdlFinger {
+    kind: u32 = 0, spare: u32 = 0, at: u64 = 0, device: u64 = 0, finger: u64 = 0
+    x: f32 = 0.0, y: f32 = 0.0, moved: [f32; 2] = [0.0; 2], pressure: f32 = 0.0, window: u32 = 0
+}
+
+// Events that our own session thread makes from libinput carry this as their source.
+const SESSION_INPUT: u32 = 0x76616D70
+priv const PEEK: i32 = 1
+
+@derive(Copy, Eq)
+priv struct Finger { device: u64, id: u64 }
+
+struct Events {
+    // Whether a key held down counts again and again.
+    repeats: bool = false
+    text: str = ""
+    priv dense: bool = false
+    priv fingers: [Option<Finger>; 16] = [.None; 16]
+}
+
+priv const SDL_QUIT: u32 = 0x100
+priv const SDL_THEME: u32 = 0x108
+priv const SDL_EXPOSED: u32 = 0x204
+priv const SDL_RESIZED: u32 = 0x206
+priv const SDL_PIXELS: u32 = 0x207
+priv const SDL_MOUSE_LEFT: u32 = 0x20D
+priv const SDL_FOCUSED: u32 = 0x20E
+priv const SDL_BLURRED: u32 = 0x20F
+priv const SDL_CLOSED: u32 = 0x210
+priv const SDL_SCALED: u32 = 0x214
+priv const SDL_KEY_DOWN: u32 = 0x300
+priv const SDL_KEY_UP: u32 = 0x301
+priv const SDL_EDITING: u32 = 0x302
+priv const SDL_TEXT: u32 = 0x303
+priv const SDL_MOTION: u32 = 0x400
+priv const SDL_BUTTON_DOWN: u32 = 0x401
+priv const SDL_BUTTON_UP: u32 = 0x402
+priv const SDL_WHEEL: u32 = 0x403
+priv const SDL_FINGER_DOWN: u32 = 0x700
+priv const SDL_FINGER_UP: u32 = 0x701
+priv const SDL_FINGER_MOTION: u32 = 0x702
+priv const SDL_FINGER_CANCELED: u32 = 0x703
+priv const SDL_OURS: u32 = 0x8000
+
+// The event as one of our kinds, or zero where it means nothing to us.
+fn Events.read(mut e: Events, mut raw: SdlEvent) -> (i32, Event) needs { Host } {
+    match raw.kind {
+        SDL_OURS => (raw.code, Event {}),
+        SDL_QUIT | SDL_CLOSED => (QUIT, Event {}),
+        SDL_EXPOSED => (EXPOSED, Event {}),
+        SDL_PIXELS | SDL_SCALED => {
+            let was = e.dense
+            e.dense = Host.window_of(raw) is .Some(window) && Host.density(window) != 1.0
+            (if was || e.dense { DISPLAYS } else { 0 }, Event {})
+        },
+        SDL_RESIZED | SDL_THEME => (DISPLAYS, Event {}),
+        SDL_FOCUSED => (FOCUSED, Event {}),
+        SDL_BLURRED => (if Host.keyboard_in() is .Some(_) { 0 } else { BLURRED }, Event {}),
+        SDL_MOUSE_LEFT => (if Host.mouse_in() is .Some(_) { 0 } else { LEFT }, Event {}),
+        SDL_KEY_DOWN | SDL_KEY_UP => {
+            let key = SdlKey {}
+            let _ = Host.as_key(mut key, raw, std.mem.size_of<SdlKey>())
+            let (kind, event) = e.key(key, (Host.driver().to_str() ?? "") == "x11")
+            event.spelled = key.down && text_follows()
+            (kind, event)
+        },
+        SDL_TEXT | SDL_EDITING => {
+            let text = SdlText {}
+            let _ = Host.as_text(mut text, raw, std.mem.size_of<SdlText>())
+            e.text = spelling(text.text)
+            (if raw.kind == SDL_TEXT { TEXT_INPUT } else { TEXT_EDIT }, Event { x: text.start, y: text.length })
+        },
+        SDL_MOTION | SDL_BUTTON_DOWN | SDL_BUTTON_UP => {
+            if e.dense && Host.window_of(raw) is .Some(window) && Host.renderer_of(window) is .Some(r) { let _ = Host.to_pixels(r, mut raw) }
+            let pointer = SdlPointer {}
+            let _ = Host.as_pointer(mut pointer, raw, std.mem.size_of<SdlPointer>())
+            pointer_event(pointer)
+        },
+        SDL_WHEEL => {
+            let wheel = SdlWheel {}
+            let _ = Host.as_wheel(mut wheel, raw, std.mem.size_of<SdlWheel>())
+            (WHEEL, Event { x: wheel.x, y: -wheel.y })
+        },
+        SDL_FINGER_DOWN | SDL_FINGER_UP | SDL_FINGER_MOTION | SDL_FINGER_CANCELED => {
+            let finger = SdlFinger {}
+            let _ = Host.as_finger(mut finger, raw, std.mem.size_of<SdlFinger>())
+            e.finger(finger)
+        },
+        _ => (0, Event {}),
+    }
+}
+
+priv fn text_follows() -> bool needs { Host } {
+    let next = SdlEvent {}
+    Host.peek(mut next, 1, PEEK, 0, 0xFFFF) > 0 && next.kind == SDL_TEXT
+}
+
+priv fn spelling(at: u64) -> str needs { Host } {
+    if at == 0 { return "" }
+    let out: [u8; 4096] = [0; 4096]
+    let size = std.num.min(Host.copy_text(mut out, at, 4096), 4095)
+    std.text.from_utf8_lossy(out[..size])
+}
+
+// A key as the keyboard sends it. X11 counts its codes from eight.
+fn Events.key(e: Events, k: SdlKey, x11: bool) -> (i32, Event) {
+    if k.again && !e.repeats { return (0, Event {}) }
+    let code = k.raw.to_i32() - if x11 { 8 } else { 0 }
+    let mods = 0i32
+    for (held, mod) in [(0x003u16, SHIFT), (0x0C0u16, CTRL), (0x100u16, ALT), (0xC00u16, SUPER)] { if k.mods & held != 0 { mods |= mod } }
+    (if k.down { KEY_DOWN } else { KEY_UP }, Event { key: media_key(code) ?? k.key.to_i32(), code, mods })
+}
+
+// Layouts differ in what they call these keys, and the keys' own numbers don't.
+priv fn media_key(code: i32) -> Option<i32> {
+    match code {
+        99 => .Some(KEY_PRINT),
+        113 => .Some(0x4000007F),
+        114 => .Some(0x40000081),
+        115 => .Some(0x40000080),
+        163 => .Some(0x4000010B),
+        164 => .Some(0x4000010F),
+        165 => .Some(0x4000010C),
+        224 => .Some(0x1008FF03),
+        225 => .Some(0x1008FF02),
+        248 => .Some(0x1008FFB2),
+        _ => .None,
+    }
+}
+
+fn pointer_event(p: SdlPointer) -> (i32, Event) {
+    let from = if p.source != SESSION_INPUT { Origin.Window { id: p.window } } else if p.window != 0 { Origin.Desktop } else { Origin.Pointer }
+    let event = Event { x: p.x.to_i32(), y: p.y.to_i32(), from, ms: p.at / 1_000_000 }
+    if p.kind == SDL_MOTION { return (MOTION, event) }
+    event.code = match p.button { 1 => BUTTON_MAIN, 2 => BUTTON_MIDDLE, 3 => BUTTON_MENU, _ => return (0, event) }
+    (if p.down { BUTTON_DOWN } else { BUTTON_UP }, event)
+}
+
+// Fingers get a number of their own while they touch, and say where they are in millionths of the screen.
+fn Events.finger(mut e: Events, f: SdlFinger) -> (i32, Event) {
+    if f.kind == SDL_FINGER_CANCELED {
+        e.fingers = [.None; 16]
+        return (TOUCH_CANCEL, Event { code: -1 })
+    }
+    let finger = Finger { device: f.device, id: f.finger }
+    let held = e.fingers[..].find_index({ it => it == .Some(finger) })
+    let down = f.kind == SDL_FINGER_DOWN
+    if down && held is .Some(_) { return (0, Event {}) }
+    let .Some(slot) = (if down { e.fingers[..].find_index({ it => it is .None }) } else { held }) else { return (0, Event {}) }
+    e.fingers[slot] = if f.kind == SDL_FINGER_UP { .None } else { .Some(finger) }
+    let from = if f.device == SESSION_INPUT.to_u64() { Origin.Desktop } else { Origin.Window { id: f.window } }
+    let event = Event { code: slot.to_i32(), x: millionths(f.x), y: millionths(f.y), from }
+    (if down { TOUCH_DOWN } else if f.kind == SDL_FINGER_UP { TOUCH_UP } else { TOUCH_MOTION }, event)
+}
+
+priv fn millionths(part: f32) -> i32 { (std.num.clamp(part, 0.0, 1.0) * 1_000_000.0).round().to_i32() }
+
+fn has_touch(standalone: bool) -> bool needs { Host } {
+    if standalone { return Host.session_touch() }
+    let count = 0i32
+    let .Some(devices) = Host.touch_devices(mut count) else { return false }
+    defer Host.free_devices(devices)
+    let all = Vec.filled(count.to_u64(), 0u64)
+    let _ = Host.copy_devices(mut all, devices, count.to_u64() * std.mem.size_of<u64>())
+    all.find_index({ id => Host.touch_kind(id) == 0 }) is .Some(_)
+}

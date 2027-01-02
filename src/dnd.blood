@@ -116,7 +116,7 @@ fn Touch.down(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i32
     if d.overlay == .Shoot && screen != d.on { return .Ignore }
     if d.overlay == .Shoot {
         t.slots[idx].role = .Shell
-        return d.framed(BUTTON_DOWN, Event { code: 272, x, y })
+        return d.framed(BUTTON_DOWN, Event { code: BUTTON_MAIN, x, y })
     }
     if screen != d.on {
         d.on = screen
@@ -173,7 +173,7 @@ fn Touch.motion(mut t: Touch, mut d: Desktop, screen: u64, id: i32, x: i32, y: i
     let idx = id.to_u64()
     t.move_to(id, screen, x, y)
     if d.overlay == .Shoot && t.slots[idx].role == .Shell {
-        return d.framed(MOTION, Event { code: 272, x, y })
+        return d.framed(MOTION, Event { code: BUTTON_MAIN, x, y })
     }
     if t.slots[idx].armed { d.point(d.shell_hit(x, y)) }
     match t.slots[idx].role {
@@ -193,7 +193,7 @@ fn Touch.up(mut t: Touch, mut d: Desktop, id: i32, x: i32, y: i32, serve: bool) 
     let armed = t.slots[idx].armed
     t.slots[idx] = TouchSlot {}
     if d.overlay == .Shoot && role == .Shell {
-        return d.framed(BUTTON_UP, Event { code: 272, x, y })
+        return d.framed(BUTTON_UP, Event { code: BUTTON_MAIN, x, y })
     }
     if armed { return d.commit_press(d.shell_hit(x, y)) }
     if role == .Client && serve { Wayland.touch_up(id) }

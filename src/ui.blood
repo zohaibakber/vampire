@@ -1,19 +1,19 @@
 namespace vampire
 
-
 @derive(Copy, Eq, Show)
 enum Press { None, Click, Double, Menu }
 
 struct Menu { id: u64, at: Rect, names: Vec<str>, choice: u64, first: u64, rows: u64, armed: Option<u64> = .None }
 
+priv const RESIZABLE: u64 = 0x20
+priv const DENSE: u64 = 0x2000
 priv const MENU_ROW: i32 = 30
 priv const MENU_ROWS: u64 = 20
-priv const TEXT_INPUT: i32 = 26
-priv const TEXT_EDIT: i32 = 27
 const LINE: i32 = 32
 
 struct Ui {
     win: Window
+    priv events: Events
     s: Look
     paths: Vec<str>
     w: i32 = 0
@@ -45,7 +45,7 @@ struct Ui {
     priv order: Vec<u64> = []
     priv again: bool = true
     priv clip: Rect
-    priv pressed_at: Option<u32> = .None
+    priv pressed_at: Option<u64> = .None
     priv pressed_x: i32 = 0
     priv pressed_y: i32 = 0
     priv later: Option<(i32, Event)> = .None
@@ -76,8 +76,7 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Toolkit, s
     let cfg = loaded.config.clone()
     keyboard_environment(cfg)
     if !Host.init(0x20) || !Host.fonts() { return .None }
-    Host.repeats(true)
-    let .Some(win) = Host.app_window("$title\0", w, h) else { return .None }
+    let .Some(win) = Host.app_window("$title\0", w, h, RESIZABLE | DENSE) else { return .None }
     if !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").starts_with("vampire-") {
         let _ = Host.minimum(win, 480, 320)
     }
@@ -90,7 +89,7 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Toolkit, s
     let canvas = Canvas { size: cfg.font_size, r, font, t: cfg.theme }
     canvas.styles(cfg.font)
     let s = Look { normal, canvas, stamp: config_stamp(paths), family: cfg.font.clone(), size: cfg.font_size, wallpaper: cfg.wallpaper.clone() }
-    .Some(Ui { win, s, paths, clip: Rect { x: 0, y: 0, w, h } })
+    .Some(Ui { win, s, events: Events { repeats: true }, paths, clip: Rect { x: 0, y: 0, w, h } })
 }
 
 fn Ui.next(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
@@ -124,12 +123,13 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
         u.later = .None
     } else {
         loop {
-            u.kind = Host.wait(u.wake, mut e)
+            let (kind, next) = u.wait(u.wake)
+            u.kind = kind
+            e = next
             if u.kind != 0 || u.wake >= 0 { break }
         }
         while u.kind == MOTION {
-            let after = Event {}
-            let kind = Host.wait(0, mut after)
+            let (kind, after) = u.wait(0)
             if kind == 0 { break }
             if kind != MOTION {
                 u.later = .Some((kind, after))
@@ -145,32 +145,32 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
             let typed = if e.code > 0 { u.typing.key(e.code.to_u32(), u.kind == KEY_DOWN) } else { "" }
             if u.kind == KEY_DOWN {
                 u.key = e.key
-                if e.on == 0 && e.mods & (CTRL | ALT | SUPER) == 0 { u.typed = typed }
+                if !e.spelled && e.mods & (CTRL | ALT | SUPER) == 0 { u.typed = typed }
             }
         },
         TEXT_INPUT => {
             u.key = 0
             u.mods = 0
-            u.typed = Host.text_event().to_str() ?? ""
+            u.typed = std.mem.take(mut u.events.text)
             u.preedit = ""
         },
-        TEXT_EDIT => u.preedit = Host.text_event().to_str() ?? "",
+        TEXT_EDIT => u.preedit = std.mem.take(mut u.events.text),
         BUTTON_DOWN | BUTTON_UP | MOTION => {
             u.x = units(u.s.size, e.x)
             u.y = units(u.s.size, e.y)
-            if u.kind == BUTTON_DOWN && e.code == 272 {
+            if u.kind == BUTTON_DOWN && e.code == BUTTON_MAIN {
                 u.armed = 0
                 u.pressed = true
                 // Two presses are one double press only where they fall on the same thing.
                 let near = inset(Rect { x: u.pressed_x, y: u.pressed_y, w: 1, h: 1 }, -4).contains(u.x, u.y)
                 u.pressed_x = u.x
                 u.pressed_y = u.y
-                u.double = near && u.pressed_at is .Some(before) && e.ms.wrapping_sub(before) < 400
+                u.double = near && u.pressed_at is .Some(before) && e.ms - before < 400
                 u.pressed_at = if u.double { .None } else { .Some(e.ms) }
                 u.held = true
             }
-            if u.kind == BUTTON_DOWN && e.code == 273 { u.menu_pressed = true }
-            if u.kind == BUTTON_UP && e.code == 272 { u.held = false; u.released = true }
+            if u.kind == BUTTON_DOWN && e.code == BUTTON_MENU { u.menu_pressed = true }
+            if u.kind == BUTTON_UP && e.code == BUTTON_MAIN { u.held = false; u.released = true }
         },
         WHEEL => u.wheel = e.y,
         BLURRED => {
@@ -194,6 +194,21 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
     if u.kind != MOTION && u.kind != KEY_UP && u.kind != 0 { u.again = true }
     true
 }
+
+priv fn Ui.wait(mut u: Ui, ms: i32) -> (i32, Event) needs { Host } {
+    let raw = SdlEvent {}
+    if Host.next_event(mut raw, ms) { u.events.read(mut raw) } else { (0, Event {}) }
+}
+
+// Tells input methods where the words being written stand. SDL counts in points and the window in pixels.
+priv fn take_text(win: Window, at: Rect, caret: i32) needs { Host } {
+    let density = Host.density(win)
+    let area = Rect { x: points_of(at.x, density), y: points_of(at.y, density), w: points_of(at.w, density), h: points_of(at.h, density) }
+    let _ = Host.typing_at(win, area, points_of(caret, density))
+    if !Host.typing(win) { let _ = Host.start_typing(win) }
+}
+
+priv fn points_of(pixel: i32, density: f32) -> i32 { if density > 0.0 { (pixel.to_f32() / density).to_i32() } else { pixel } }
 
 fn Ui.restyle(mut u: Ui) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     u.paths = config_paths()
@@ -225,9 +240,9 @@ fn Ui.end(mut u: Ui) needs { Host, Ink } {
     }
     if !u.held { u.drag = 0; u.armed = 0 }
     u.picked = 0
-    if u.menu is .None && u.field_rect is .Some((b, caret)) { Host.text_input(u.win, true, b.x, b.y, b.w, b.h, caret) }
+    if u.menu is .None && u.field_rect is .Some((b, caret)) { take_text(u.win, b, caret) }
     else {
-        Host.text_input(u.win, false, 0, 0, 0, 0, 0)
+        if Host.typing(u.win) { let _ = Host.stop_typing(u.win) }
         u.preedit = ""
     }
     u.draw_menu()

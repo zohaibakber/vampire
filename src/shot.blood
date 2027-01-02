@@ -105,7 +105,7 @@ fn Desktop.framed(mut d: Desktop, kind: i32, e: Event) -> Action {
     d.framing.x = std.num.clamp(e.x, 0, d.width())
     d.framing.y = std.num.clamp(e.y, 0, d.height())
     if kind == BUTTON_DOWN {
-        if e.code != 272 { return .Show { overlay: .None } }
+        if e.code != BUTTON_MAIN { return .Show { overlay: .None } }
         d.framing.from = .Some((d.framing.x, d.framing.y))
     } else if kind == BUTTON_UP && d.framing.from is .Some(_) {
         return .Keep { area: d.framing.area() ?? d.frame_at(d.framing.x, d.framing.y) }

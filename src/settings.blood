@@ -432,7 +432,7 @@ priv fn SettingsApp.leave(mut app: SettingsApp) {
 }
 
 priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>)
-    needs { Toolkit, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { std.tasks.Tasks, Toolkit, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if app.parse_issue is .Some(_) {
         app.draw_trouble(mut u, mut c)
@@ -545,7 +545,7 @@ priv fn SettingsApp.collect(mut app: SettingsApp, u: Ui, seen: std.sync.Channel<
 }
 
 priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Channel<str>, seen: std.sync.Channel<WallpaperPreview>)
-    needs { Toolkit, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { std.tasks.Tasks, Toolkit, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     while u.next() {
         u.wake = -1

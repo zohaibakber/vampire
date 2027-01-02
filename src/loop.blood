@@ -362,7 +362,7 @@ fn take_shown() needs { Ink, Wayland } {
     while Wayland.shown(mut next) is .Some(texture) { Ink.show(texture, next) }
 }
 
-priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Ink, Outputs, Wayland, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { std.tasks.Tasks, Host, Ink, Outputs, Wayland, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let slot = l.d.screens[at].slot
     let w = l.d.screens[at].w
     let h = l.d.screens[at].h

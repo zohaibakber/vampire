@@ -74,7 +74,8 @@ priv fn profile(part: f32) -> f32 {
 }
 
 priv fn table(of: |f32| -> f32 from {}) -> Vec<f32> { [of(i.to_f32() / STEPS.to_f32()) for i in 0..=STEPS] }
-priv fn look_up(t: [f32], at: f32) -> f32 { t[(std.f32.clamp(at, 0.0, 1.0) * STEPS.to_f32()).to_u64()] }
+priv fn place(at: f32) -> u64 { (std.f32.clamp(at, 0.0, 1.0) * STEPS.to_f32()).to_u64() }
+priv fn look_up(t: [f32], at: f32) -> f32 { t[place(at)] }
 
 // Interleaved noise, so long slopes show no bands.
 priv fn grain(x: i32, y: i32) -> f32 { after_point(52.982918 * after_point(0.06711056 * x.to_f32() + 0.00583715 * y.to_f32())) - 0.5 }
@@ -90,26 +91,25 @@ priv fn bump(u: f32, v: f32, x: f32, y: f32, w: f32, h: f32) -> f32 {
 @derive(Copy)
 struct Knot { s: f32, across: f32, down: f32, light: f32 }
 
-priv fn knots(w: i32, h: i32, light: bool) -> (Vec<Knot>, i32) {
+priv fn knots(w: i32, h: i32, light: bool) -> (Vec<Knot>, u64) needs { std.tasks.Tasks } {
     let tall = h.to_f32()
     let wide = w.to_f32() / tall
-    let columns = w / GRID + 2
-    let out: Vec<Knot> = []
-    out.reserve((columns * (h / GRID + 2)).to_u64())
+    let columns = (w / GRID + 2).to_u64()
+    let out = Vec.filled(columns * (h / GRID + 2).to_u64(), Knot { s: 0.0, across: 0.0, down: 0.0, light: 0.0 })
     let step = 1.0f32 / tall
-    for row in 0..h / GRID + 2 {
-        for column in 0..columns {
-            let u = ((column * GRID).to_f32() + 0.5) / tall
-            let v = ((row * GRID).to_f32() + 0.5) / tall
+    std.tasks.par_for_chunks_mut(mut out, columns * 4) { part_at, mut part =>
+        for i in 0..part.len() {
+            let u = ((i % columns).to_i32() * GRID).to_f32() / tall + 0.5 / tall
+            let v = ((part_at * 4 + i / columns).to_i32() * GRID).to_f32() / tall + 0.5 / tall
             let x = u - wide / 2.0 - HANG_X
             let y = v - HANG_Y
             let steep = (if light { 0.0468f32 } else { 0.052 }) * std.f32.pow(std.f32.hypot(x, y), 0.85)
-            out.push(Knot {
+            part[i] = Knot {
                 s: pleat(x, y)
                 across: -(pleat(x + step, y) - pleat(x - step, y)) / (2.0 * step) * steep
                 down: -(pleat(x, y + step) - pleat(x, y - step)) / (2.0 * step) * steep
                 light: if light { bump(u / wide, v, 0.48, 0.38, 0.52, 0.72) } else { bump(u / wide, v, 0.50, 0.40, 0.44, 0.62) }
-            })
+            }
         }
     }
     (out, columns)
@@ -127,32 +127,68 @@ priv fn rgb(r: f32, g: f32, b: f32, noise: f32) -> u32 {
     0xFF000000 | channel(r, noise) << 16 | channel(g, noise) << 8 | channel(b, noise)
 }
 
-// Each place becomes the average of its neighbours in a row, or of a column when `stride` is a row long.
-priv fn soften(from: [f32], mut to: [f32], lines: u64, line: u64, count: u64, stride: u64, reach: u64) {
+// Each place becomes the average of its neighbours in its row.
+priv fn soften_rows(from: [f32], mut to: [f32], w: u64, reach: u64) needs { std.tasks.Tasks } {
     let share = 1.0f32 / (2 * reach + 1).to_f32()
-    for l in 0..lines {
-        let at = l * line
-        let sum = from[at] * reach.to_f32()
-        for i in 0..=reach { sum += from[at + std.num.min(i, count - 1) * stride] }
-        for i in 0..count {
-            to[at + i * stride] = sum * share
-            sum += from[at + std.num.min(i + reach + 1, count - 1) * stride] - from[at + i.saturating_sub(reach) * stride]
+    std.tasks.par_for_chunks_mut(mut to, w * 16) { i, mut part =>
+        for row in 0..part.len() / w {
+            let (at, line) = ((i * 16 + row) * w, row * w)
+            let sum = from[at] * reach.to_f32()
+            for k in 0..=reach { sum += from[at + std.num.min(k, w - 1)] }
+            for k in 0..w {
+                part[line + k] = sum * share
+                sum += from[at + std.num.min(k + reach + 1, w - 1)] - from[at + k.saturating_sub(reach)]
+            }
         }
     }
 }
 
-priv fn softer(from: [f32], w: u64, h: u64, reach: u64) -> Vec<f32> {
+// The same down the columns. All of them go down together, because memory is read along the rows.
+priv fn soften_columns(from: [f32], mut to: [f32], w: u64, h: u64, reach: u64) {
+    let share = 1.0f32 / (2 * reach + 1).to_f32()
+    let sums = [v * reach.to_f32() for v in from[..w]]
+    for i in 0..=reach {
+        let at = std.num.min(i, h - 1) * w
+        for x in 0..w { sums[x] += from[at + x] }
+    }
+    for row in 0..h {
+        let (here, next, last) = (row * w, std.num.min(row + reach + 1, h - 1) * w, row.saturating_sub(reach) * w)
+        for x in 0..w {
+            to[here + x] = sums[x] * share
+            sums[x] += from[next + x] - from[last + x]
+        }
+    }
+}
+
+priv fn softer(from: [f32], w: u64, h: u64, reach: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let a = from.to_vec()
     let b = from.to_vec()
     for _ in 0..2 {
-        soften(a, mut b, h, w, w, 1, reach)
-        soften(b, mut a, w, 1, h, w, reach)
+        soften_rows(a, mut b, w, reach)
+        soften_columns(b, mut a, w, h, reach)
     }
     a
 }
 
-// The picture, row by row, one number to a pixel.
-fn cape(w: i32, h: i32, light: bool) -> Vec<u32> {
+// What the light does at one place: how much falls on it, how deep and how clear of the next pleat it lies, the glint on
+// its back, how flat it is, how much of the lining shows, and how near it is to the lamp.
+@derive(Copy)
+struct Glow { lit: f32, open: f32, clear: f32, glint: f32, flat: f32, turned: f32, near: f32 }
+
+// Everything that is worked out ahead, so that each place only has to look it up.
+struct Cloth {
+    w: i32
+    grid: Vec<Knot>
+    columns: u64
+    height: Vec<f32>
+    slope: Vec<f32>
+    under: Vec<f32>
+    lining: Vec<f32>
+    face: Vec<f32>
+    shine: Vec<f32>
+}
+
+priv fn Cloth.weave(w: i32, h: i32, light: bool) -> Cloth needs { std.tasks.Tasks } {
     let (grid, columns) = knots(w, h, light)
     let height = table({ x => profile(x) })
     let slope: Vec<f32> = []
@@ -160,77 +196,124 @@ fn cape(w: i32, h: i32, light: bool) -> Vec<u32> {
         let (a, b) = (i.saturating_sub(1), std.num.min(i + 1, STEPS))
         slope.push((height[b] - height[a]) * STEPS.to_f32() / (b - a).to_f32())
     }
-    let under = table({ x => 1.0 - std.f32.exp(-x * 10.0) })
-    let lining = table({ x => std.f32.pow(std.f32.sin(x * std.f32.PI), 1.3) })
-    let face = table({ x => std.f32.pow(x, if light { 0.9f32 } else { 1.7 }) })
-    let shine = table({ x => std.f32.pow(x, if light { 30.0f32 } else { 38.0 }) })
-    let edge = table({ x => std.f32.pow(1.0 - x, 2.2) })
-    let out: Vec<u32> = []
-    let count = (w * h).to_u64()
-    out.reserve(count)
-    // The light look is finished in a second pass, because its folds throw light on each other.
-    let tone: Vec<f32> = []
-    let rest: Vec<(f32, f32)> = []
-    if light { tone.reserve(count); rest.reserve(count) }
-    for y in 0..h {
-        let row = (y / GRID * columns).to_u64()
-        let down = (y % GRID).to_f32() / GRID.to_f32()
-        for x in 0..w {
-            let at = row + (x / GRID).to_u64()
-            let right = (x % GRID).to_f32() / GRID.to_f32()
-            let n = columns.to_u64()
-            let k = mix_knots(mix_knots(grid[at], grid[at + 1], right), mix_knots(grid[at + n], grid[at + n + 1], right), down)
+    Cloth {
+        w, grid, columns, height, slope
+        under: table({ x => 1.0 - std.f32.exp(-x * 10.0) })
+        lining: table({ x => std.f32.pow(std.f32.sin(x * std.f32.PI), 1.3) })
+        face: table({ x => std.f32.pow(x, if light { 0.9f32 } else { 1.7 }) })
+        shine: table({ x => std.f32.pow(x, if light { 30.0f32 } else { 38.0 }) })
+    }
+}
+
+// Gives each place of row `y` to `put`, from left to right.
+priv fn Cloth.row(c: Cloth, y: i32, put: |i32, Glow| -> ()) {
+    let down = (y % GRID).to_f32() / GRID.to_f32()
+    let eighth = 1.0f32 / GRID.to_f32()
+    let at = (y / GRID).to_u64() * c.columns
+    let next = mix_knots(c.grid[at], c.grid[at + c.columns], down)
+    // A pleat is many places wide, so how far it stands out is looked up once for each.
+    let (pleat, stands) = (i32.MIN, 0.0f32)
+    for column in 0..(c.w + GRID - 1) / GRID {
+        let knot = next
+        at += 1
+        next = mix_knots(c.grid[at], c.grid[at + c.columns], down)
+        for right in 0..std.num.min(GRID, c.w - column * GRID) {
+            let k = mix_knots(knot, next, right.to_f32() * eighth)
             let fold = (k.s + PAST_ZERO.to_f32()).to_i32() - PAST_ZERO
             let part = k.s - fold.to_f32()
-            let stands = DEPTH[around(fold.to_i64() - DEPTH_FROM, DEPTH.len.to_i64())].to_f32() / 100.0
-            let rise = look_up(slope, part) * stands
+            if fold != pleat {
+                pleat = fold
+                stands = DEPTH[around(fold.to_i64() - DEPTH_FROM, DEPTH.len.to_i64())].to_f32() / 100.0
+            }
+            let here = place(part)
+            let rise = c.slope[here] * stands
             let nx = rise * k.across
             let ny = rise * k.down
             let flat = 1.0 / std.f32.sqrt(1.0 + nx * nx + ny * ny)
-            let lit = look_up(face, (nx * -0.7241 + ny * -0.3270 + 0.6073) * flat)
-            let glint = look_up(shine, (nx * -0.4038 + ny * -0.1824 + 0.8965) * flat)
-            let open = 0.25 + 0.75 * std.f32.min(1.0, look_up(height, part) * stands)
-            let clear = look_up(under, part)
-            let turned = if fold == LINED && part > FACE { look_up(lining, (part - FACE) / (1.0 - FACE)) } else { 0.0f32 }
-            if light {
-                tone.push(lit * (0.30 + 0.70 * open) * (0.45 + 0.55 * clear))
-                rest.push((k.light, if turned > 0.0 { -turned } else { glint }))
-                continue
-            }
-            let base = 0.018 + lit * open * (0.25 + 0.75 * clear) * (0.035 + 0.30 * k.light) + glint * 0.16 * k.light * clear + look_up(edge, flat) * 0.02
-            let red = turned * (0.35 + 0.75 * k.light)
-            out.push(rgb(base * 0.955 + red * 0.40, base * 0.985 + 0.001 + red * 0.022, base * 1.055 + 0.003 + red * 0.055, grain(x, y) * 1.6))
+            put(column * GRID + right, Glow {
+                lit: look_up(c.face, (nx * -0.7241 + ny * -0.3270 + 0.6073) * flat)
+                open: 0.25 + 0.75 * std.f32.min(1.0, c.height[here] * stands)
+                clear: c.under[here]
+                glint: look_up(c.shine, (nx * -0.4038 + ny * -0.1824 + 0.8965) * flat)
+                flat
+                turned: if fold == LINED && part > FACE { look_up(c.lining, (part - FACE) / (1.0 - FACE)) } else { 0.0f32 }
+                near: k.light
+            })
         }
     }
-    if !light { return out }
-    for t in mut tone { t = 1.0 - std.f32.pow(1.0 - std.f32.clamp(t, 0.0, 1.0), 1.55) }
-    let near = softer(tone, w.to_u64(), h.to_u64(), std.num.max(1, h / 180).to_u64())
-    let wide = softer(near, w.to_u64(), h.to_u64(), std.num.max(1, h / 34).to_u64())
-    for i in 0..tone.len() {
-        let t = 0.30 * tone[i] + 0.45 * near[i] + 0.25 * wide[i]
-        let (fall, extra) = rest[i]
-        let base = 0.615 + 0.335 * t + 0.07 * fall * t + std.f32.max(0.0, extra) * 0.035 * fall - 0.055 * (1.0 - fall)
-        let shade = std.f32.clamp((0.93 - base) / 0.45, 0.0, 1.0)
-        let r = base * (1.0 - 0.045 * shade)
-        let g = base * 0.998 * (1.0 - 0.030 * shade)
-        let b = base * 1.002
-        if extra < 0.0 {
-            let m = -extra * 0.95
-            let red = (0.45 + 0.75 * base) * m
-            r = r * (1.0 - m) + 0.60 * red
-            g = g * (1.0 - m) + 0.07 * red
-            b = b * (1.0 - m) + 0.12 * red
-        }
-        out.push(rgb(r, g, b, grain((i % w.to_u64()).to_i32(), (i / w.to_u64()).to_i32()) * 1.2))
-    }
+}
+
+// The picture, one number to a pixel. Its rows do not depend on each other, so every core of the processor takes some.
+fn cape(w: i32, h: i32, light: bool) -> Vec<u32> needs { std.tasks.Tasks } {
+    let cloth = Cloth.weave(w, h, light)
+    let out = Vec.filled((w * h).to_u64(), 0u32)
+    if light { bone(cloth, mut out) } else { black(cloth, mut out) }
     out
+}
+
+priv fn black(cloth: Cloth, mut out: [u32]) needs { std.tasks.Tasks } {
+    let edge = table({ x => std.f32.pow(1.0 - x, 2.2) })
+    std.tasks.par_for_chunks_mut(mut out, cloth.w.to_u64() * 16) { i, mut part =>
+        let first = i.to_i32() * 16
+        for row in 0..(part.len() / cloth.w.to_u64()).to_i32() {
+            cloth.row(first + row) { x, g =>
+                let base = 0.018 + g.lit * g.open * (0.25 + 0.75 * g.clear) * (0.035 + 0.30 * g.near) + g.glint * 0.16 * g.near * g.clear + look_up(edge, g.flat) * 0.02
+                let red = g.turned * (0.35 + 0.75 * g.near)
+                part[(row * cloth.w + x).to_u64()] = rgb(base * 0.955 + red * 0.40, base * 0.985 + 0.001 + red * 0.022, base * 1.055 + 0.003 + red * 0.055, grain(x, first + row) * 1.6)
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct Bone { tone: f32, near: f32, extra: f32 }
+
+// The light look is finished in a second pass, because its folds throw light on each other.
+priv fn bone(cloth: Cloth, mut out: [u32]) needs { std.tasks.Tasks } {
+    let wide = cloth.w.to_u64()
+    let tall = out.len() / wide
+    let raised = table({ x => 1.0 - std.f32.pow(1.0 - x, 1.55) })
+    let first = Vec.filled(out.len(), Bone { tone: 0.0, near: 0.0, extra: 0.0 })
+    std.tasks.par_for_chunks_mut(mut first, wide * 16) { i, mut part =>
+        for row in 0..part.len() / wide {
+            cloth.row((i * 16 + row).to_i32()) { x, g =>
+                part[row * wide + x.to_u64()] = Bone {
+                    tone: look_up(raised, g.lit * (0.30 + 0.70 * g.open) * (0.45 + 0.55 * g.clear))
+                    near: g.near
+                    extra: if g.turned > 0.0 { -g.turned } else { g.glint }
+                }
+            }
+        }
+    }
+    let soft = softer([b.tone for b in first], wide, tall, std.num.max(1u64, tall / 180))
+    let softest = softer(soft, wide, tall, std.num.max(1u64, tall / 34))
+    std.tasks.par_for_chunks_mut(mut out, wide * 16) { part_at, mut part =>
+        for at in 0..part.len() {
+            let i = part_at * 16 * wide + at
+            let t = 0.30 * first[i].tone + 0.45 * soft[i] + 0.25 * softest[i]
+            let (fall, extra) = (first[i].near, first[i].extra)
+            let base = 0.615 + 0.335 * t + 0.07 * fall * t + std.f32.max(0.0, extra) * 0.035 * fall - 0.055 * (1.0 - fall)
+            let shade = std.f32.clamp((0.93 - base) / 0.45, 0.0, 1.0)
+            let r = base * (1.0 - 0.045 * shade)
+            let g = base * 0.998 * (1.0 - 0.030 * shade)
+            let b = base * 1.002
+            if extra < 0.0 {
+                let m = -extra * 0.95
+                let red = (0.45 + 0.75 * base) * m
+                r = r * (1.0 - m) + 0.60 * red
+                g = g * (1.0 - m) + 0.07 * red
+                b = b * (1.0 - m) + 0.12 * red
+            }
+            part[at] = rgb(r, g, b, grain((i % wide).to_i32(), (i / wide).to_i32()) * 1.2)
+        }
+    }
 }
 
 const XRGB: u32 = 0x16161804
 const ARGB: u32 = 0x16362004
 
 // A sharp screen gets half the pixels and the picture is stretched over it: the cloth has no detail that small.
-fn hang_cape(r: Renderer, w: i32, h: i32, light: bool) -> Option<Texture> needs { Host } {
+fn hang_cape(r: Renderer, w: i32, h: i32, light: bool) -> Option<Texture> needs { Host, std.tasks.Tasks } {
     if w < 1 || h < 1 { return .None }
     let by = if w > 2000 { 2 } else { 1 }
     let (tw, th) = ((w + by - 1) / by, (h + by - 1) / by)

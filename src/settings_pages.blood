@@ -41,7 +41,7 @@ fn wallpaper_name(path: str) -> str {
 }
 
 // The cape, the last picture of one's own, and the door to all the others.
-priv fn SettingsApp.draw_wallpaper_row(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
+priv fn SettingsApp.draw_wallpaper_row(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { std.tasks.Tasks, Host, Ink } {
     let t = u.theme()
     let at = key("theme", "wallpaper")
     let .Some(r) = app.line(mut u, mut c, "Wallpaper", at, 1220) else { return }
@@ -73,7 +73,7 @@ priv fn wallpaper_button(mut u: Ui, id: u64, b: Rect, picture: Option<Texture>, 
     u.activated(focused, b) && !chosen
 }
 
-fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
+fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { std.tasks.Tasks, Host, Ink } {
     app.draw_preview(mut u, mut c, wants)
     app.open_tray(u, mut c)
     if app.line(mut u, mut c, "Look", key("theme", "appearance"), 990) is .Some(r) {
@@ -88,8 +88,10 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, w
     app.slider_row(mut u, mut c, "Space between tiles", key("layout", "gap"), 2120, 0, 32, 1, app.cfg.gap, app.base_cfg.gap, { v => "$v" }, { v => "$v" })
     app.toggle_row(mut u, mut c, "Reduce motion", key("panel", "reduce_motion"), 2110, app.cfg.reduce_motion)
     let own = app.cfg.app_scale != 0
+    // Left alone, other apps grow with the text.
+    let alone = Config { app_scale: app.base_cfg.app_scale, ..app.cfg.clone() }.scale() * 100 / 120
     app.slider_row(mut u, mut c, "Size of other apps", key("theme", "app_scale"), 2130, 100, 300, 5, config_int(app.cfg, "theme", "app_scale"),
-        config_int(app.base_cfg, "theme", "app_scale"), { v => if own { "$v%" } else { "Auto" } }, { v => "${v / 100}.${v / 10 % 10}${v % 10}" })
+        std.num.min(300, alone), { v => if own { "$v%" } else { "Auto" } }, { v => "${v / 100}.${v / 10 % 10}${v % 10}" })
     if app.line(mut u, mut c, "Font", key("theme", "font"), 1201) is .Some(r) {
         if choice(mut u, 1201, r, app.cfg.font) { app.open_list(.Font) }
     }
@@ -106,7 +108,7 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, w
 }
 
 // Every wallpaper as a picture of itself.
-fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
+fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { std.tasks.Tasks, Host, Ink } {
     let t = u.theme()
     let at = key("theme", "wallpaper")
     let q = std.text.lower(app.search.trim())
@@ -159,7 +161,7 @@ fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, w
     if picked is .Some(path) { app.change_text(at, path) }
 }
 
-fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
+fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { std.tasks.Tasks, Host, Ink } {
     app.draw_preview(mut u, mut c, wants)
     let base = app.base_cfg.clone()
     app.open_tray(u, mut c)
@@ -169,7 +171,7 @@ fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, want
     app.shut_tray(mut u, mut c)
 }
 
-fn SettingsApp.draw_bar(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
+fn SettingsApp.draw_bar(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { std.tasks.Tasks, Host, Ink } {
     app.draw_preview(mut u, mut c, wants)
     app.open_tray(u, mut c)
     app.toggle_row(mut u, mut c, "Show the top bar", key("panel", "show"), 2300, app.cfg.bar)

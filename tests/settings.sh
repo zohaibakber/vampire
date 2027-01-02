@@ -105,7 +105,7 @@ def look_for(name, min_w=480, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         out = subprocess.run(['xwininfo', '-root', '-tree'], capture_output=True).stdout.decode()
-        for m in re.finditer(r'(0x[0-9a-fA-F]+)\s+"(?:[^"\n]* - )?%s":[^\n]*?(\d+)x(\d+)\+' % re.escape(name), out):
+        for m in re.finditer(r'(0x[0-9a-fA-F]+)\s+"(?:[^"]* - )?%s":[^\n]*?(\d+)x(\d+)\+' % re.escape(name), out):
             wid = int(m.group(1), 16)
             w = int(m.group(2))
             if w < min_w:
@@ -200,9 +200,9 @@ def send_chord(mod_ks, key_ks):
     x.XSync(d, 0)
     time.sleep(0.2)
 
-until('the accent swatch', lambda: read_pixel(set_win, 649, 443) == 0xFF617B)
-until('violet', lambda: read_pixel(set_win, 703, 451) == 0xC4B0F2)
-click(703, 451)
+until('the accent swatch', lambda: read_pixel(set_win, 645, 451) == 0xFF617B)
+until('violet', lambda: read_pixel(set_win, 704, 451) == 0xC4B0F2)
+click(704, 451)
 saved('"violet"')
 
 until('the thumbnail', lambda: read_pixel(set_win, 736, 497) == 0xC04090)
@@ -255,7 +255,7 @@ assert first == '# Hand-written settings\n\n[theme]\naccent = "#ff617b" # my acc
 print("PASS: undo goes all the way back.")
 
 click(80, 70)
-until('the page for the look', lambda: read_pixel(set_win, 736, 497) == 0xC04090)
+until('the accent swatch again', lambda: read_pixel(set_win, 645, 451) == 0xFF617B)
 click(790, 405)
 saved('appearance = "light"')
 assert 'accent = "#ff617b"' in open(cfg_path).read(), open(cfg_path).read()
@@ -272,7 +272,7 @@ open(cfg_path, 'a').write('\n[session]\nautostart = ["true one", "true two"]\n')
 x.XSetInputFocus(d, vamp_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
 x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
 click(80, 294)
-until('both startup commands', lambda: holds(set_win, 0x98989F, 802, 308, 20, 20))
+until('both startup commands', lambda: holds(set_win, 0x98989F, 801, 306, 20, 20))
 click(811, 271)
 saved('autostart = ["true two"]')
 click(80, 136)

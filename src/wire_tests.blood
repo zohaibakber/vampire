@@ -55,6 +55,355 @@ test "a broken or oversized message is refused, and a short one waits" {
 }
 
 test "two's complement numbers read as negative" {
-    assert signed(0xFFFF, 16) == "-1" && signed(0x7FFF, 16) == "32767"
-    assert signed(0xFFFF_FFFE, 32) == "-2" && signed(0xFFFF_FFFF_FFFF_FFFF, 64) == "-1" && signed(5, 64) == "5"
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(0xFFFF)
+    b.push_u16_le(0x7FFF)
+    b.push_u16_le(0x8000)
+    b.push_u16_le(0)
+    b.push_u32_le(0xFFFF_FFFE)
+    b.push_u32_le(0x8000_0000)
+    b.push_u32_le(0xFFFF_FFFF)
+    b.push_u32_le(0)
+    b.push_u64_le(0xFFFF_FFFF_FFFF_FFFF)
+    b.push_u64_le(0x8000_0000_0000_0000)
+    b.push_u64_le(5)
+    assert body_json(b.view_of(), "nnnquihuxxx")? == "[-1,32767,-32768,0,4294967294,-2147483648,-1,0,-1,-9223372036854775808,5]"
+}
+
+test "doubles, escapes, variants, non-string dicts and byte arrays encode cleanly" {
+    let dbl = std.bytes.Bytes.new()
+    dbl.push_u64_le(std.f64.to_bits(0.0))
+    dbl.push_u64_le(std.f64.to_bits(-3.25))
+    dbl.push_u64_le(std.f64.to_bits(1.5))
+    dbl.push_u64_le(std.f64.NAN.to_bits())
+    dbl.push_u64_le(std.f64.INFINITY.to_bits())
+    dbl.push_u64_le(std.f64.NEG_INFINITY.to_bits())
+    assert body_json(dbl.view_of(), "dddddd")? == "[0.0,-3.25,1.5,null,null,null]"
+
+    let esc = "a\"b\\c\n\t\r"
+    assert round("sgs", [esc, "a{sv}", "café ☕"])? == "[\"a\\\"b\\\\c\\n\\t\\r\",\"a{sv}\",\"café ☕\"]"
+
+    let ctrl = std.bytes.Bytes.new()
+    ctrl.push_u32_le(2)
+    ctrl.push_byte(1)
+    ctrl.push_byte('x')
+    ctrl.push_byte(0)
+    assert body_json(ctrl.view_of(), "s")? == "[\"\\u0001x\"]"
+
+    assert round("va{gv}a{qv}a(uu)a{sv}ay", [
+        "v", "s", "nested",
+        "1", "as", "u", "9",
+        "2", "7", "s", "seven", "8", "ay", "3", "0", "99", "255",
+        "0",
+        "0",
+        "6", "0", "9", "10", "99", "100", "255",
+    ])? == "[\"nested\",{\"as\":9},[[7,\"seven\"],[8,[0,99,255]]],[],{},[0,9,10,99,100,255]]"
+
+    let msg = Message { kind: MESSAGE_SIGNAL, path: "/a/\"b\"\\c", member: "M\n1" }
+    assert msg.json()? == "{\"path\":\"/a/\\\"b\\\"\\\\c\",\"member\":\"M\\n1\",\"body\":[]}"
+}
+
+test "malformed wire bodies, utf-8, nesting and signatures are refused" {
+    assert (try body_json([1, 2], "y")).is_err()
+    assert (try body_json([1], "")).is_err()
+    // Missing NUL terminator on string and signature.
+    let no_nul_str = std.bytes.Bytes.new()
+    no_nul_str.push_u32_le(1)
+    no_nul_str.push_byte('a')
+    no_nul_str.push_byte('x')
+    assert (try body_json(no_nul_str.view_of(), "s")).is_err()
+
+    let no_nul_sig = std.bytes.Bytes.new()
+    no_nul_sig.push_byte(1)
+    no_nul_sig.push_byte('u')
+    no_nul_sig.push_byte('x')
+    assert (try body_json(no_nul_sig.view_of(), "g")).is_err()
+
+    // Invalid UTF-8 in string and signature.
+    let bad_utf8_str = std.bytes.Bytes.new()
+    bad_utf8_str.push_u32_le(2)
+    bad_utf8_str.push_byte(0xFF)
+    bad_utf8_str.push_byte(0xFE)
+    bad_utf8_str.push_byte(0)
+    assert (try body_json(bad_utf8_str.view_of(), "s")).is_err()
+
+    let bad_utf8_sig = std.bytes.Bytes.new()
+    bad_utf8_sig.push_byte(1)
+    bad_utf8_sig.push_byte(0xFF)
+    bad_utf8_sig.push_byte(0)
+    assert (try body_json(bad_utf8_sig.view_of(), "g")).is_err()
+
+    // Array length past end of buffer and element overrunning declared array end.
+    let over_len = std.bytes.Bytes.new()
+    over_len.push_u32_le(16)
+    over_len.push_u32_le(1)
+    assert (try body_json(over_len.view_of(), "au")).is_err()
+
+    let bad_end = std.bytes.Bytes.new()
+    bad_end.push_u32_le(3)
+    bad_end.push_u32_le(1)
+    assert (try body_json(bad_end.view_of(), "au")).is_err()
+
+    // Malformed dict, struct, and variant signatures.
+    let empty_arr = std.bytes.Bytes.new()
+    empty_arr.push_u32_le(0)
+    assert (try body_json(empty_arr.view_of(), "a{s}")).is_err()
+    assert (try body_json(empty_arr.view_of(), "a{svu}")).is_err()
+    assert (try body_json(empty_arr.view_of(), "a{(ss)v}")).is_err()
+    assert (try body_json(empty_arr.view_of(), "{sv}")).is_err()
+    assert (try body_json([], "()")).is_err()
+
+    let empty_var = std.bytes.Bytes.new()
+    empty_var.push_byte(0)
+    empty_var.push_byte(0)
+    assert (try body_json(empty_var.view_of(), "v")).is_err()
+
+    let multi_var = std.bytes.Bytes.new()
+    multi_var.push_byte(2)
+    multi_var.push_str("uu")
+    multi_var.push_byte(0)
+    multi_var.push_u32_le(1)
+    multi_var.push_u32_le(2)
+    assert (try body_json(multi_var.view_of(), "v")).is_err()
+
+    // Exceeding MAX_DEPTH (32) with nested variants.
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..34u64 {
+        deep.push_byte(1)
+        deep.push_byte('v')
+        deep.push_byte(0)
+    }
+    deep.push_byte(1)
+    deep.push_byte('y')
+    deep.push_byte(0)
+    deep.push_byte(7)
+    assert (try body_json(deep.view_of(), "v")).is_err()
+}
+
+test "unknown header fields are skipped and malformed ones refused" {
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, "u", ["77"])?
+
+    let raw = std.bytes.Bytes.new()
+    raw.push_byte('l')
+    raw.push_byte(MESSAGE_RETURN)
+    raw.push_byte(0)
+    raw.push_byte(1)
+    raw.push_u32_le(body.len().to_u32())
+    raw.push_u32_le(5)
+    let fields_at = raw.len()
+    raw.push_u32_le(0)
+    // Standard FIELD_SIGNATURE = "u"
+    raw.push_byte(8)
+    raw.push_byte(1)
+    raw.push_byte('g')
+    raw.push_byte(0)
+    raw.push_byte(1)
+    raw.push_byte('u')
+    raw.push_byte(0)
+    while raw.len() % 8 != 0 { raw.push_byte(0) }
+    // Unknown field 9 (UNIX_FDS) of type "u"
+    raw.push_byte(9)
+    raw.push_byte(1)
+    raw.push_byte('u')
+    raw.push_byte(0)
+    raw.push_u32_le(2)
+    while raw.len() % 8 != 0 { raw.push_byte(0) }
+    // Unknown field 10 of type "a{sv}"
+    raw.push_byte(10)
+    raw.push_byte(5)
+    raw.push_str("a{sv}")
+    raw.push_byte(0)
+    while raw.len() % 4 != 0 { raw.push_byte(0) }
+    raw.push_u32_le(0)
+    // Even an empty array has the alignment of its first element.
+    while raw.len() % 8 != 0 { raw.push_byte(0) }
+    raw.put_u32_le(fields_at, (raw.len() - fields_at - 4).to_u32())
+    while raw.len() % 8 != 0 { raw.push_byte(0) }
+    raw.push_bytes(body.view_of())
+
+    let too_short = raw.view_of().to_vec()
+    too_short[fields_at] -= 1
+    assert (try Message.decode(too_short[..])).is_err()
+    let decoded = Message.decode(raw.view_of())?
+    assert decoded.serial == 5 && decoded.signature == "u" && decoded.json()? == "{\"path\":\"\",\"member\":\"\",\"body\":[77]}"
+
+    // Malformed unknown field signature "(" must be refused cleanly.
+    let bad = std.bytes.Bytes.new()
+    bad.push_byte('l')
+    bad.push_byte(MESSAGE_SIGNAL)
+    bad.push_byte(0)
+    bad.push_byte(1)
+    bad.push_u32_le(0)
+    bad.push_u32_le(1)
+    bad.push_u32_le(4)
+    bad.push_byte(9)
+    bad.push_byte(1)
+    bad.push_byte('(')
+    bad.push_byte(0)
+    while bad.len() % 8 != 0 { bad.push_byte(0) }
+    assert (try Message.decode(bad.view_of())).is_err()
+}
+
+priv fn managed_objects_message() -> Message fails { std.Malformed } {
+    let tokens: Vec<str> = [
+        "10",
+        "/org/freedesktop/NetworkManager", "1",
+            "org.freedesktop.NetworkManager", "5",
+                "WirelessEnabled", "b", "true",
+                "WirelessHardwareEnabled", "b", "true",
+                "State", "u", "70",
+                "Version", "s", "1.48.0",
+                "Devices", "ao", "2", "/org/freedesktop/NetworkManager/Devices/1", "/org/freedesktop/NetworkManager/Devices/2",
+        "/org/freedesktop/NetworkManager/Devices/1", "1",
+            "org.freedesktop.NetworkManager.Device", "5",
+                "DeviceType", "u", "1",
+                "State", "u", "100",
+                "Interface", "s", "enp0s31f6",
+                "ActiveConnection", "o", "/org/freedesktop/NetworkManager/ActiveConnection/1",
+                "Ip4Address", "u", "16885952",
+        "/org/freedesktop/NetworkManager/Devices/2", "2",
+            "org.freedesktop.NetworkManager.Device", "4",
+                "DeviceType", "u", "2",
+                "State", "u", "100",
+                "Interface", "s", "wlan0",
+                "ActiveConnection", "o", "/org/freedesktop/NetworkManager/ActiveConnection/1",
+            "org.freedesktop.NetworkManager.Device.Wireless", "3",
+                "ActiveAccessPoint", "o", "/org/freedesktop/NetworkManager/AccessPoint/1",
+                "Bitrate", "u", "866700",
+                "AccessPoints", "ao", "6",
+                    "/org/freedesktop/NetworkManager/AccessPoint/1",
+                    "/org/freedesktop/NetworkManager/AccessPoint/2",
+                    "/org/freedesktop/NetworkManager/AccessPoint/3",
+                    "/org/freedesktop/NetworkManager/AccessPoint/4",
+                    "/org/freedesktop/NetworkManager/AccessPoint/5",
+                    "/org/freedesktop/NetworkManager/AccessPoint/6",
+    ]
+    for i in 1..=6u64 {
+        tokens.push("/org/freedesktop/NetworkManager/AccessPoint/$i")
+        tokens.push("1")
+        tokens.push("org.freedesktop.NetworkManager.AccessPoint")
+        tokens.push("7")
+        tokens.push("Ssid")
+        tokens.push("ay")
+        tokens.push("16")
+        for b in 0..16u64 { tokens.push("${(65 + (i * 7 + b) % 26)}") }
+        tokens.push("Strength")
+        tokens.push("y")
+        tokens.push("${40 + i * 9}")
+        tokens.push("Flags")
+        tokens.push("u")
+        tokens.push("1")
+        tokens.push("WpaFlags")
+        tokens.push("u")
+        tokens.push("0")
+        tokens.push("RsnFlags")
+        tokens.push("u")
+        tokens.push("256")
+        tokens.push("Frequency")
+        tokens.push("u")
+        tokens.push("5180")
+        tokens.push("HwAddress")
+        tokens.push("s")
+        tokens.push("AA:BB:CC:DD:EE:0$i")
+    }
+    tokens.push("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF")
+    tokens.push("2")
+    tokens.push("org.bluez.Device1")
+    tokens.push("6")
+    tokens.push("Adapter")
+    tokens.push("o")
+    tokens.push("/org/bluez/hci0")
+    tokens.push("Name")
+    tokens.push("s")
+    tokens.push("Studio \"Pro\"\\Desk")
+    tokens.push("Paired")
+    tokens.push("b")
+    tokens.push("true")
+    tokens.push("Connected")
+    tokens.push("b")
+    tokens.push("true")
+    tokens.push("UUIDs")
+    tokens.push("as")
+    tokens.push("3")
+    tokens.push("0000110b-0000-1000-8000-00805f9b34fb")
+    tokens.push("0000110e-0000-1000-8000-00805f9b34fb")
+    tokens.push("0000111e-0000-1000-8000-00805f9b34fb")
+    tokens.push("ManufacturerData")
+    tokens.push("a{qv}")
+    tokens.push("1")
+    tokens.push("76")
+    tokens.push("ay")
+    tokens.push("8")
+    tokens.push("1")
+    tokens.push("2")
+    tokens.push("3")
+    tokens.push("4")
+    tokens.push("200")
+    tokens.push("250")
+    tokens.push("254")
+    tokens.push("255")
+    tokens.push("org.bluez.Battery1")
+    tokens.push("1")
+    tokens.push("Percentage")
+    tokens.push("y")
+    tokens.push("85")
+
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, "a{oa{sa{sv}}}", tokens)?
+    Message {
+        kind: MESSAGE_RETURN
+        serial: 42
+        reply_to: 1
+        path: "/org/freedesktop"
+        member: "GetManagedObjects"
+        signature: "a{oa{sa{sv}}}"
+        body: body.view_of().to_vec()
+    }
+}
+
+@budget(max_heap_allocs: 1, max_buffer_copies: 0)
+priv fn encode_managed_body(m: Message) -> str fails { std.Malformed } {
+    body_json(m.body[..], m.signature)?
+}
+
+@budget(max_heap_allocs: 1, max_buffer_copies: 0)
+priv fn encode_managed_message(m: Message) -> str fails { std.Malformed } {
+    m.json()?
+}
+
+@budget(max_heap_allocs: 2, max_buffer_copies: 0)
+priv fn encode_byte_array_body(body: [u8]) -> str fails { std.Malformed } {
+    body_json(body, "a{sv}")?
+}
+
+test "managed objects and byte arrays serialize within a tight allocation budget" {
+    let m = managed_objects_message()?
+    let body_out = encode_managed_body(m)?
+    let msg_out = encode_managed_message(m)?
+
+    let c = std.json.Cursor.new(msg_out)
+    assert c.field("path")?.as_str()? == "/org/freedesktop"
+    assert c.field("member")?.as_str()? == "GetManagedObjects"
+    let objects = c.field("body")?.index(0)?
+    let nm = objects.field("/org/freedesktop/NetworkManager")?.field("org.freedesktop.NetworkManager")?
+    assert nm.field("WirelessEnabled")?.as_bool()? && nm.field("Version")?.as_str()? == "1.48.0"
+    let ap1 = objects.field("/org/freedesktop/NetworkManager/AccessPoint/1")?.field("org.freedesktop.NetworkManager.AccessPoint")?
+    assert ap1.field("Strength")?.as_u64()? == 49
+    assert ap1.field("Ssid")?.index(0)?.as_u64()? == 72 && ap1.field("Ssid")?.index(15)?.as_u64()? == 87
+    let bt = objects.field("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF")?
+    let dev = bt.field("org.bluez.Device1")?
+    assert dev.field("Name")?.as_str()? == "Studio \"Pro\"\\Desk"
+    let mfg = dev.field("ManufacturerData")?.index(0)?
+    assert mfg.index(0)?.as_u64()? == 76 && mfg.index(1)?.index(7)?.as_u64()? == 255
+    assert bt.field("org.bluez.Battery1")?.field("Percentage")?.as_u64()? == 85
+    assert body_out.len() == 3040 && msg_out.len() == 3104
+
+    let big_tokens: Vec<str> = ["1", "Payload", "ay", "256"]
+    for i in 0..256u64 { big_tokens.push("$i") }
+    let big = std.bytes.Bytes.new()
+    write_body(mut big, "a{sv}", big_tokens)?
+    let big_json = encode_byte_array_body(big.view_of())?
+    let bc = std.json.Cursor.new(big_json).index(0)?.field("Payload")?
+    assert bc.index(0)?.as_u64()? == 0 && bc.index(255)?.as_u64()? == 255
 }

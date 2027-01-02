@@ -30,6 +30,16 @@ fn app_environment(inherited: Vec<(str, str)>, wayland: str, x: str, gpu: bool) 
     env
 }
 
+// Launches have very few overrides. Remove duplicate inherited keys and let the last override win.
+fn merge_environment(move base: Vec<str>, overrides: Vec<str>) -> Vec<str> {
+    for entry in overrides {
+        let at = entry.find("=") ?? continue
+        base.retain({ old => !old.starts_with(entry[..at + 1]) })
+        base.push(entry.clone())
+    }
+    base
+}
+
 // The programs started here and still running. They are left running when the desktop ends.
 linear struct Started {
     priv running: Vec<std.sys.IoChild>
@@ -56,10 +66,9 @@ fn Started.close(move a: Started) needs { std.sys.Process } {
 }
 
 // The program's process id, or none when it could not start.
-fn Started.start(mut a: Started, launch: Launch, env: Vec<str>) -> Option<u32> needs { std.sys.Process } {
+fn Started.start(mut a: Started, launch: Launch, move env: Vec<str>) -> Option<u32> needs { std.sys.Process } {
     if a.running.len_linear() >= MAX_APPS || launch.args.is_empty() { return .None }
-    let all = env.clone()
-    all.append_cloned(launch.env)
+    let all = merge_environment(move env, launch.env)
     let program = std.sys.Command { args: launch.args.slice(1, launch.args.len()), env: .Some(all), ..std.sys.command(launch.args[0]) }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, ..std.sys.SpawnOptions.piped() }
     let child = (try std.sys.spawn_io(program, options)).ok() ?? return .None

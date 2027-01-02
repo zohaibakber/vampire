@@ -1,0 +1,74 @@
+namespace vampire_system
+
+priv fn with(fstypes: [str]) -> Device {
+    let children: Vec<Partition> = []
+    for fstype in fstypes { children.push(Partition { path: "/dev/sda1", fstype: .Some(fstype.clone()) }) }
+    Device { path: "/dev/sda", children }
+}
+
+test "a disk says what is on it" {
+    assert with([]).holds() == .Nothing
+    assert with(["vfat", "", "ntfs"]).holds() == .Windows
+    assert with(["vfat", "crypto_LUKS"]).holds() == .Linux
+    assert with(["exfat"]).holds() == .Files
+}
+
+test "lsblk's own answer is understood" {
+    let text = r#"{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","size":256060514304,"model":"SK hynix","ro":false,"parttype":null,"fstype":null,
+        "children":[{"path":"/dev/nvme0n1p1","type":"part","size":1,"model":null,"ro":false,"parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"}]}]}"#
+    let l = std.json.decode<Listing>(text)?
+    assert l.blockdevices[0].size == 256060514304
+    assert l.blockdevices[0].children[0].parttype == .Some(ESP)
+}
+
+test "disks requests a tree, filters the live stick and recognizes existing partitions" {
+    let json = r#"{"blockdevices":[
+        {"path":"/dev/sda","type":"disk","size":64000000000,"model":"Live USB","ro":false,"children":[
+            {"path":"/dev/sda1","type":"part","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},
+            {"path":"/dev/sda2","type":"part","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","fstype":"btrfs"}
+        ]},
+        {"path":"/dev/sdb","type":"disk","size":64000000000,"model":"Read Only","ro":true,"children":[]},
+        {"path":"/dev/sdc","type":"disk","size":10000000000,"model":"Too Small","ro":false,"children":[]},
+        {"path":"/dev/nvme0n1","type":"disk","size":256060514304,"model":"  Main NVMe  ","ro":false,"children":[
+            {"path":"/dev/nvme0n1p1","type":"part","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},
+            {"path":"/dev/nvme0n1p2","type":"part","parttype":null,"fstype":"ntfs"}
+        ]},
+        {"path":"/dev/nvme1n1","type":"disk","size":256060514304,"model":"Empty NVMe","ro":false,"children":[]}
+    ]}"#
+    provide { Diary.Kept, Pretend(move Computer { layout: json }) } {
+        let found = disks()?
+        assert found.len() == 2
+        assert found[0].path == "/dev/nvme0n1"
+        assert found[0].name == "Main NVMe"
+        assert found[0].holds == .Windows
+        assert found[0].beside
+        assert found[1].path == "/dev/nvme1n1"
+        assert found[1].holds == .Nothing
+        assert !found[1].beside
+        let log = Diary.all()
+        assert log[1] == TEST_LSBLK_TREE
+    }
+}
+
+test "disks filters a live stick resolved to the whole disk and partitions_on requests a tree" {
+    let json = r#"{"blockdevices":[
+        {"path":"/dev/sdd","type":"disk","size":64000000000,"model":"Whole Stick","ro":false,"children":[]},
+        {"path":"/dev/vda","type":"disk","size":64000000000,"model":"Target","ro":false,"children":[
+            {"path":"/dev/vda1","type":"part","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},
+            {"path":"/dev/vda2","type":"part","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","fstype":"crypto_LUKS"}
+        ]}
+    ]}"#
+    provide { Diary.Kept, Pretend(move Computer { stick: "/dev/sdd", layout: json.clone() }) } {
+        let found = disks()?
+        assert found.len() == 1
+        assert found[0].path == "/dev/vda"
+        assert found[0].holds == .Linux
+    }
+    provide { Diary.Kept, Pretend(move Computer { stick: "/dev/sdd", layout: json }) } {
+        let parts = partitions_on("/dev/vda")?
+        assert parts.len() == 2
+        assert parts[0].path == "/dev/vda1"
+        assert parts[1].path == "/dev/vda2"
+        assert Diary.all()[0] == "$TEST_LSBLK_TREE /dev/vda"
+    }
+}

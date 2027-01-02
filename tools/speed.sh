@@ -57,7 +57,7 @@ for turn in 1 2; do for i in "${!bins[@]}"; do run "${bins[i]}" "$i"; done; done
 python3 -I - "$tmp" "${bins[@]}" <<'PY'
 import statistics, sys
 tmp, *bins = sys.argv[1:]
-print(f'{"":34}{"frames":>7}{"own ms":>8}{"cpu ms":>8}{"worst":>7}{"input to shown":>16}')
+print(f'{"":34}{"frames":>7}{"own ms":>8}{"cpu ms":>8}{"worst":>7}{"last input to shown":>20}')
 for i, name in enumerate(bins):
     kind, seen = 'skip', {}
     for line in open(f'{tmp}/{i}.frames'):
@@ -69,7 +69,7 @@ for i, name in enumerate(bins):
         own, cpu, wait = zip(*seen[kind])
         wait = [w for w in wait if w >= 0]
         print(f'{name[-26:]:28}{kind:6}{len(own):7}{statistics.median(own):8.2f}{statistics.median(cpu):8.1f}'
-              f'{sorted(cpu)[int(len(cpu) * .95)]:7.1f}{statistics.median(wait) if wait else 0:13.1f} ms')
+              f'{sorted(cpu)[int(len(cpu) * .95)]:7.1f}{statistics.median(wait) if wait else float("nan"):17.1f} ms')
     facts = [line.split() for line in open(f'{tmp}/{i}.facts')]
     print(f'{name[-26:]:28}idle for 10 s: {" and ".join(v for k, v in facts if k == "idle")} ms of work.'
           f' Memory: {" and ".join(v for k, v in facts if k == "memory")} MB')

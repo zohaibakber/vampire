@@ -36,12 +36,48 @@ test "a line someone wrote means what the shell makes of it" {
     assert Launch.line("foot -e 'htop'").args == ["/bin/sh", "-c", "exec foot -e 'htop'"]
 }
 
-test "foot wears Vampire's colours in the section its version knows" {
+test "launch overrides replace conflicting inherited environment keys once" {
+    let base = app_environment([
+        ("PATH", "/usr/bin"), ("SWITCHBLADE_CONTROL_SOCK", "old"), ("SWITCHBLADE_CONTROL_SOCK_EXTRA", "keep"),
+        ("SWITCHBLADE_CONTROL_SOCK", "stale"),
+    ], "vampire-7", ":1", true)
+    let merged = merge_environment(move base, [
+        "SWITCHBLADE_CONTROL_SOCK=first", "SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock",
+        "URL=https://new?a=1&b=2", "EMPTY=",
+    ])
+    assert merged.contains("PATH=/usr/bin") && merged.contains("DISPLAY=:1")
+    assert merged.contains("SWITCHBLADE_CONTROL_SOCK_EXTRA=keep")
+    assert merged.filter({ e => e.starts_with("SWITCHBLADE_CONTROL_SOCK=") }) == ["SWITCHBLADE_CONTROL_SOCK=/run/vampire-7-switchblade.sock"]
+    assert merged.contains("URL=https://new?a=1&b=2") && merged.contains("EMPTY=")
+}
+
+test "foot wears Vampire's colours in colors-dark without probing" {
     let t = Theme {}
-    let launch = foot_launch("foot", "colors-dark", t)
+    let launch = foot_launch("foot", t)
     assert launch.args[0] == "foot" && launch.args.len() == 41
-    assert launch.args.contains("colors-dark.background=${paint_code(t.background)}") 
-    let inks = if t.light() { LIGHT_INKS } else { DARK_INKS }
-    assert launch.args.contains("colors-dark.bright7=${paint_code(inks[15])}")
-    assert foot_launch("foot", "colors", t).args.contains("colors.regular0=${paint_code(inks[0])}")
+    assert !launch.args.contains("--check-config")
+    assert launch.args.contains("colors-dark.background=${paint_code(t.background)}")
+    assert launch.args.contains("colors-dark.foreground=${paint_code(t.text)}")
+    assert launch.args.contains("colors-dark.regular0=${paint_code(DARK_INKS[0])}")
+    assert launch.args.contains("colors-dark.bright7=${paint_code(DARK_INKS[15])}")
+    let light = foot_launch("/usr/bin/foot", PALE)
+    assert light.args[0] == "/usr/bin/foot"
+    assert light.args.contains("colors-dark.background=${paint_code(PALE.background)}")
+    assert light.args.contains("colors-dark.regular0=${paint_code(LIGHT_INKS[0])}")
+}
+
+test "custom terminals and user foot configs keep their own settings" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        std.sys.Env.Test.set("XDG_CONFIG_DIRS", "")
+        assert !wears_our_colours(Config { terminal: "kitty" })
+        assert !wears_our_colours(Config { terminal: "foot-wrapper" })
+        assert wears_our_colours(Config { terminal: "foot" })
+        assert wears_our_colours(Config { terminal: "/usr/bin/foot" })
+        std.sys.Fs.make_dir_all("/cfg/vampire")?
+        std.sys.Fs.make_dir_all("/cfg/foot")?
+        std.sys.Fs.write("/cfg/vampire/vampire.toml", [])?
+        std.sys.Fs.write("/cfg/foot/foot.ini", [])?
+        assert !wears_our_colours(Config { terminal: "foot" })
+    }
 }

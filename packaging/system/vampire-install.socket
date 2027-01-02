@@ -1,0 +1,11 @@
+[Unit]
+Description=Installer
+ConditionKernelCommandLine=vampire.live
+
+[Socket]
+ListenStream=/run/vampire-install.sock
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

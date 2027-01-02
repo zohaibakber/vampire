@@ -114,8 +114,8 @@ priv fn SessionBus.tell(mut b: SessionBus, move news: NoticeNews, q: Queue) need
 }
 
 priv fn SessionBus.notify(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
-    let arrived = read_notice(mut w) catch { std.Malformed { .. } => return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Not a notification", q) }
+    let (body, at) = (m.body[..], 0u64)
+    let arrived = read_notice(body, mut at) catch { std.Malformed { .. } => return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Not a notification", q) }
     let (note, replaces, timeout) = arrived
     if replaces != 0 { note.id = replaces }
     else {
@@ -126,30 +126,30 @@ priv fn SessionBus.notify(mut b: SessionBus, m: Message, q: Queue) needs { std.s
     b.tell(.Arrived { note, timeout }, q)
 }
 
-priv fn read_notice(mut w: Wire) -> (Notice, u32, i32) fails { std.Malformed } {
-    let note = Notice { id: 0, app: clip(w.text()?, MAX_APP) }
-    let replaces = w.u32()?
-    let _icon = w.text()?
-    note.summary = clip(w.text()?, MAX_SUMMARY)
-    note.body = clip(w.text()?, MAX_BODY)
-    let actions_end = w.array("s")?
-    while w.at < actions_end {
-        let key = w.text()?
-        let label = if w.at < actions_end { w.text()? } else { "" }
+priv fn read_notice(data: [u8], mut at: u64) -> (Notice, u32, i32) fails { std.Malformed } {
+    let note = Notice { id: 0, app: clip(read_text(data, mut at)?, MAX_APP) }
+    let replaces = read_u32(data, mut at)?
+    let _icon = read_text(data, mut at)?
+    note.summary = clip(read_text(data, mut at)?, MAX_SUMMARY)
+    note.body = clip(read_text(data, mut at)?, MAX_BODY)
+    let actions_end = read_array(data, mut at, "s")?
+    while at < actions_end {
+        let key = read_text(data, mut at)?
+        let label = if at < actions_end { read_text(data, mut at)? } else { "" }
         if note.actions.len() < MAX_ACTIONS { note.actions.push(NoticeAction { key: clip(key, MAX_ACTION), label: clip(label, MAX_ACTION) }) }
     }
-    let hints_end = w.array("{sv}")?
-    while w.at < hints_end {
-        w.align(8)?
-        let key = w.text()?
-        let kind = w.signature()?
+    let hints_end = read_array(data, mut at, "{sv}")?
+    while at < hints_end {
+        read_align(data, mut at, 8)?
+        let key = read_text(data, mut at)?
+        let kind = read_signature(data, mut at)?
         if key == "urgency" && kind == "y" {
-            let level = w.u8()?
+            let level = read_u8(data, mut at)?
             if level <= 2 { note.urgency = level }
-        } else if key == "transient" && kind == "b" { note.transient = w.u32()? != 0 }
-        else { w.skip_value(kind, 0)? }
+        } else if key == "transient" && kind == "b" { note.transient = read_u32(data, mut at)? != 0 }
+        else { skip_value(data, mut at, kind, 0)? }
     }
-    let timeout = w.u32()?
+    let timeout = read_u32(data, mut at)?
     (note, replaces, if timeout >= 1 << 31 { -1 } else { timeout.to_i32() })
 }
 
@@ -162,8 +162,8 @@ fn clip(text: str, max: u64) -> str {
 }
 
 priv fn SessionBus.withdraw(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
-    let .Some(id) = (try w.u32()).ok() else { return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Needs an id", q) }
+    let (body, at) = (m.body[..], 0u64)
+    let .Some(id) = (try read_u32(body, mut at)).ok() else { return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Needs an id", q) }
     b.reply(m, "", [], q)
     b.tell(.Withdrawn { id }, q)
 }
@@ -190,31 +190,28 @@ priv fn SessionBus.probe(mut b: SessionBus, name: str, q: Queue) needs { std.sys
 }
 
 priv fn SessionBus.owner_changed(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
-    let .Some(name) = (try w.text()).ok() else { return }
+    let .Some((name, owner)) = owner_change(m) else { return }
     if !name.starts_with(PLAYER_PREFIX) { return }
-    let _before = (try w.text()).ok() ?? ""
-    let owner = (try w.text()).ok() ?? ""
     if owner.is_empty() { return b.tell(.PlayerGone { name }, q) }
     b.tell(.PlayerSeen { name: name.clone(), owner, status: "" }, q)
     b.probe(name, q)
 }
 
 priv fn SessionBus.player_changed(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
-    let status = playback_status(mut w) catch { std.Malformed { .. } => return }
+    let (body, at) = (m.body[..], 0u64)
+    let status = playback_status(body, mut at) catch { std.Malformed { .. } => return }
     if status is .Some(s) { b.tell(.PlayerStatus { owner: m.sender.clone(), status: s }, q) }
 }
 
-priv fn playback_status(mut w: Wire) -> Option<str> fails { std.Malformed } {
-    if w.text()? != PLAYER { return .None }
-    let end = w.array("{sv}")?
+priv fn playback_status(data: [u8], mut at: u64) -> Option<str> fails { std.Malformed } {
+    if read_text(data, mut at)? != PLAYER { return .None }
+    let end = read_array(data, mut at, "{sv}")?
     let found: Option<str> = .None
-    while w.at < end {
-        w.align(8)?
-        let key = w.text()?
-        let kind = w.signature()?
-        if key == "PlaybackStatus" && kind == "s" { found = .Some(w.text()?) } else { w.skip_value(kind, 0)? }
+    while at < end {
+        read_align(data, mut at, 8)?
+        let key = read_text(data, mut at)?
+        let kind = read_signature(data, mut at)?
+        if key == "PlaybackStatus" && kind == "s" { found = .Some(read_text(data, mut at)?) } else { skip_value(data, mut at, kind, 0)? }
     }
     found
 }
@@ -256,10 +253,10 @@ priv fn wanted(pattern: str) -> bool {
 }
 
 priv fn SessionBus.read_all(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
+    let (body, at) = (m.body[..], 0u64)
     let patterns: Vec<str> = []
-    let end = w.array("s") catch { std.Malformed { .. } => return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Needs namespaces", q) }
-    while w.at < end { patterns.push((try w.text()).ok() ?? break) }
+    let end = read_array(body, mut at, "s") catch { std.Malformed { .. } => return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Needs namespaces", q) }
+    while at < end { patterns.push((try read_text(body, mut at)).ok() ?? break) }
     if !patterns.is_empty() && patterns.find_index({ p => wanted(p) }) is .None { return b.reply(m, "a{sa{sv}}", ["0"], q) }
     let tokens: Vec<str> = ["1", APPEARANCE, "4"]
     for i in 0..4u64 {
@@ -271,9 +268,9 @@ priv fn SessionBus.read_all(mut b: SessionBus, m: Message, q: Queue) needs { std
 
 // The old Read wraps the value in one more variant.
 priv fn SessionBus.read_one(mut b: SessionBus, m: Message, wrapped: bool, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
-    let space = (try w.text()).ok() ?? ""
-    let key = (try w.text()).ok() ?? ""
+    let (body, at) = (m.body[..], 0u64)
+    let space = (try read_text(body, mut at)).ok() ?? ""
+    let key = (try read_text(body, mut at)).ok() ?? ""
     let .Some(i) = SETTINGS.find_index({ s => s == key }) else { return b.refuse(m, "org.freedesktop.portal.Error.NotFound", "Requested setting not found", q) }
     if space != APPEARANCE { return b.refuse(m, "org.freedesktop.portal.Error.NotFound", "Requested setting not found", q) }
     let value = setting_tokens(b.look, i, true)
@@ -292,10 +289,10 @@ priv fn SessionBus.portal_call(mut b: SessionBus, m: Message, q: Queue) needs { 
 }
 
 priv fn SessionBus.properties(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
-    let interface = (try w.text()).ok() ?? ""
+    let (body, at) = (m.body[..], 0u64)
+    let interface = (try read_text(body, mut at)).ok() ?? ""
     let ours = m.path == PORTAL_PATH && (interface == PORTAL_FRONT || interface == PORTAL_BACK)
-    let property = (try w.text()).ok() ?? ""
+    let property = (try read_text(body, mut at)).ok() ?? ""
     match m.member {
         "Get" if ours && property == "version" => b.reply(m, "v", ["u", "2"], q),
         "GetAll" if ours => b.reply(m, "a{sv}", ["1", "version", "u", "2"], q),
@@ -348,7 +345,7 @@ priv fn SessionBus.take(mut b: SessionBus, m: Message, q: Queue) needs { std.sys
             let (_, asked) = b.pending.remove(i) ?? return
             if m.kind == MESSAGE_RETURN { b.answered(asked, m, q) }
         },
-        MESSAGE_SIGNAL if m.member == "NameOwnerChanged" && m.sender == "org.freedesktop.DBus" => b.owner_changed(m, q),
+        MESSAGE_SIGNAL if m.member == "NameOwnerChanged" && m.sender == DAEMON => b.owner_changed(m, q),
         MESSAGE_SIGNAL if m.member == "PropertiesChanged" && m.path == PLAYER_PATH => b.player_changed(m, q),
         MESSAGE_CALL if m.path == NOTICES_PATH && m.interface == NOTICES => b.notices_call(m, q),
         MESSAGE_CALL if m.path == PORTAL_PATH && (m.interface == PORTAL_FRONT || m.interface == PORTAL_BACK) => b.portal_call(m, q),
@@ -361,23 +358,23 @@ priv fn SessionBus.take(mut b: SessionBus, m: Message, q: Queue) needs { std.sys
 }
 
 priv fn SessionBus.answered(mut b: SessionBus, move asked: Pending, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let w = Wire { data: m.body[..], at: 0 }
+    let (body, at) = (m.body[..], 0u64)
     match move asked {
-        .Name { name } => if ((try w.u32()).ok() ?? 0) is 1 | 4 { b.owned.push(name) },
+        .Name { name } => if ((try read_u32(body, mut at)).ok() ?? 0) is 1 | 4 { b.owned.push(name) },
         // A portal that can be started on demand must keep its name, or file choosers and screen sharing never start.
-        .Activatable => if !texts(mut w).contains(PORTAL_FRONT_NAME) { b.request(PORTAL_FRONT_NAME, q) },
-        .Players => for name in texts(mut w) { if name.starts_with(PLAYER_PREFIX) { b.probe(name, q) } },
+        .Activatable => if !texts(body, mut at).contains(PORTAL_FRONT_NAME) { b.request(PORTAL_FRONT_NAME, q) },
+        .Players => for name in texts(body, mut at) { if name.starts_with(PLAYER_PREFIX) { b.probe(name, q) } },
         .Probe { name } => {
-            let kind = (try w.signature()).ok() ?? ""
-            if kind == "s" && (try w.text()).ok() is .Some(status) { b.tell(.PlayerSeen { name, owner: m.sender.clone(), status }, q) }
+            let kind = (try read_signature(body, mut at)).ok() ?? ""
+            if kind == "s" && (try read_text(body, mut at)).ok() is .Some(status) { b.tell(.PlayerSeen { name, owner: m.sender.clone(), status }, q) }
         },
     }
 }
 
-priv fn texts(mut w: Wire) -> Vec<str> {
+priv fn texts(data: [u8], mut at: u64) -> Vec<str> {
     let out: Vec<str> = []
-    let end = (try w.array("s")).ok() ?? return out
-    while w.at < end { out.push((try w.text()).ok() ?? break) }
+    let end = (try read_array(data, mut at, "s")).ok() ?? return out
+    while at < end { out.push((try read_text(data, mut at)).ok() ?? break) }
     out
 }
 

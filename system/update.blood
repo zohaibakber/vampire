@@ -1,0 +1,128 @@
+/// Updates Vampire in a copy of itself. The system that is running is not touched, so nothing can break half way.
+namespace vampire_system
+
+priv const TOP: str = "/run/vampire/top"
+
+pub struct Version {
+    pub number: u64
+    pub made: str
+    pub running: bool
+}
+
+priv fn open_disk() -> u64 needs { Machine } fails { Failed } {
+    let .Some(running) = running_version(Machine.read("/proc/cmdline")?) else {
+        fail Failed { step: "versions", reason: "this system was not installed by Vampire" }
+    }
+    let files = Machine.run(["findmnt", "--noheadings", "--nofsroot", "--output", "SOURCE", "/"], "")?
+    do(["mount", "--mkdir", "-o", "subvolid=5", files.trim(), TOP])?
+    running
+}
+
+priv fn close_disk() needs { Machine } { do(["umount", TOP]) ?? () }
+
+/// The partition with the start-up files.
+priv fn boot_path() -> str needs { Machine } fails { Failed } { Machine.run(["bootctl", "--print-boot-path"], "")?.trim() }
+
+/// Runs a program in another version, as if that one were running. It sees the network and the shared /var.
+priv fn inside(version: u64, argv: [str]) needs { Machine } fails { Failed } {
+    let all: Vec<str> = [
+        "systemd-nspawn", "--quiet", "--directory=$TOP/versions/$version", "--as-pid2", "--register=no", "--keep-unit",
+        "--resolv-conf=bind-host", "--timezone=off", "--link-journal=no", "--bind=/var", "--bind=/home", "--setenv=VAMPIRE_COPY=1",
+    ]
+    for word in argv { all.push(word.clone()) }
+    do(all)?
+}
+
+priv fn entries(boot: str) -> Vec<str> needs { Machine } fails { Failed } {
+    let all: Vec<str> = []
+    for name in Machine.list("$boot/EFI/Linux")? { if entry_version(name) is .Some(_) { all.push(name.clone()) } }
+    all
+}
+
+priv fn delete_snapshot(version: u64) needs { Machine } fails { Failed } {
+    do(["btrfs", "--quiet", "subvolume", "delete", "--recursive", "$TOP/versions/$version"])?
+}
+
+priv fn drop_version(boot: str, version: u64) needs { Machine } fails { Failed } {
+    for name in entries(boot)? {
+        if entry_version(name) == .Some(version) { Machine.remove("$boot/EFI/Linux/$name")? }
+    }
+    delete_snapshot(version)?
+}
+
+// Never leave a start-up entry pointing at a deleted snapshot.
+priv fn rollback(version: u64, entry: Option<str>) needs { Machine } fails { Failed } {
+    if entry is .Some(path) { Machine.remove(path)? }
+    delete_snapshot(version)?
+}
+
+/// Makes `version` from a copy of `running`, updates its packages and publishes it to start next time.
+/// Anything that fails before it is published takes the unfinished copy away.
+priv fn publish_version(boot: str, running: u64, version: u64) needs { Machine } fails { Failed } {
+    let root = "$TOP/versions/$version"
+    do(["btrfs", "--quiet", "subvolume", "snapshot", "$TOP/versions/$running", root.clone()])?
+    let placed: Option<str> = .None
+    errdefer {
+        rollback(version, placed) catch { e => Machine.tell("Could not undo version $version ($e).") }
+    }
+
+    let options = for_version(Machine.read("/etc/kernel/cmdline")?, version)
+    Machine.write("$root/etc/kernel/cmdline", "$options\n", false)?
+    Machine.write("$root/etc/vampire/made-from", "$running\n", false)?
+    inside(version, ["pacman", "--sync", "--refresh", "--sysupgrade", "--noconfirm"])?
+    // pacman has already had it made when the kernel changed.
+    if !Machine.exists("$root$START_FILE") { inside(version, ["/usr/bin/vampire-system", "start-file"])? }
+
+    let entry = entry_path(boot, version, true)
+    place_start_file("$root$START_FILE", entry)?
+    placed = .Some(entry)
+    Machine.remove("$root$START_FILE")?
+    do(["bootctl", "set-default", ""])?
+}
+
+/// Takes surplus older versions off the disk after `version` is published.
+/// Cleanup failures are reported without undoing the published update.
+priv fn prune_versions(boot: str, running: u64, version: u64) needs { Machine } {
+    let names = Machine.list("$TOP/versions") catch {
+        Failed { step, reason } => {
+            Machine.tell("Version $version was published, but cleanup could not list old versions ($step: $reason).")
+            return
+        },
+    }
+    for old in surplus(numbers(names), running) {
+        if old == running || old == version { continue }
+        drop_version(boot, old) catch {
+            Failed { step, reason } => {
+                Machine.tell("Version $version was published, but cleanup could not remove old version $old ($step: $reason).")
+            },
+        }
+    }
+}
+
+/// Makes the next version, brings its packages up to date and has the computer start it next time. Gives back its number.
+pub fn update() -> u64 needs { Machine } fails { Failed } {
+    let running = open_disk()?
+    defer { close_disk() }
+    let boot = boot_path()?
+    let version = std.num.max(next_version(numbers(Machine.list("$TOP/versions")?)), running + 1)
+    publish_version(boot, running, version)?
+    prune_versions(boot, running, version)
+    version
+}
+
+/// Has the computer start an earlier version next time, and from then on.
+pub fn go_back(version: u64) needs { Machine } fails { Failed } {
+    for name in entries(boot_path()?)? { if entry_version(name) == .Some(version) { return do(["bootctl", "set-default", name.clone()])? } }
+    fail Failed { step: "versions", reason: "version $version is not on this computer" }
+}
+
+pub fn versions() -> Vec<Version> needs { Machine } fails { Failed } {
+    let running = open_disk()?
+    defer { close_disk() }
+    let all: Vec<Version> = []
+    for number in numbers(Machine.list("$TOP/versions")?) {
+        let made = Machine.run(["stat", "--format=%w", "$TOP/versions/$number"], "")?
+        all.push(Version { number, made: made[0..std.num.min(16, made.len())].clone(), running: number == running })
+    }
+    all
+}

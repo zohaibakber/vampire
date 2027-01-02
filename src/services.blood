@@ -72,8 +72,12 @@ fn Services.outgoing(mut v: Services) -> Vec<BusOp> {
     ops
 }
 
-fn Services.unsent(mut v: Services, id: u32) {
-    if id >= 100 && id < 200 { v.net.unsent(id) } else if id < STATUS_BUS_START { v.blue.unsent(id) }
+fn Services.unsent(mut v: Services, id: u32) -> bool needs { std.sys.Fs } {
+    if id >= STATUS_BUS_START && id < STATUS_BUS_END { return v.status.event(id, false, "") }
+    if id >= 100 && id < 200 { v.net.unsent(id) }
+    else if id >= 200 && id < 300 { v.blue.unsent(id) }
+    else { return false }
+    true
 }
 
 fn Services.turn(mut v: Services, mut d: Desktop, now: u64) -> bool needs { Sound, std.sys.Fs } {

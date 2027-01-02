@@ -227,8 +227,26 @@ test "a battery that appears later is followed, and UPower takes over from the t
         put_file(base, "type", "Battery\n")?
         put_file(base, "capacity", "50\n")?
         assert s.devices(DEVICE_SUPPLY, 1000) && s.battery.present && s.wait(1000) == 60_000
+        let ops = std.mem.take(mut s.outbox)
+        assert ops.len() == 1
+        let .Call { id, fields } = ops[0] else { assert false }
+        assert id == STATUS_ASK_UPOWER
+        assert bus_parts(fields.view_of()) == [
+            "org.freedesktop.UPower",
+            "/org/freedesktop/UPower",
+            "org.freedesktop.UPower",
+            "GetCriticalAction",
+            "",
+        ]
+        assert !s.event(STATUS_ASK_UPOWER, false, "") && s.wait(1000) == 60_000
+        assert !s.event(STATUS_ASK_UPOWER, true, "") && s.wait(1000) == -1
+        let lost = bus_message("/org/freedesktop/DBus", "NameOwnerChanged", r#""org.freedesktop.UPower",":1.2","""#)
+        assert !s.event(STATUS_OWNER_UPOWER, true, lost) && s.wait(1000) == 60_000
+        let back = bus_message("/org/freedesktop/DBus", "NameOwnerChanged", r#""org.freedesktop.UPower","",":1.3""#)
+        assert !s.event(STATUS_OWNER_UPOWER, true, back) && bus_count(s.outbox, "GetCriticalAction") == 1
         assert !s.event(STATUS_ASK_UPOWER, true, "") && s.wait(1000) == -1
         put_file(base, "capacity", "49\n")?
+        assert !s.event(STATUS_SIG_UPOWER, false, "") && format_battery(s.battery) == "50%" && !s.upower
         assert s.event(STATUS_SIG_UPOWER, true, "") && format_battery(s.battery) == "49%"
         assert !s.event(STATUS_SIG_UPOWER, true, "")
     }

@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/initcpio/*
+Target = usr/lib/systemd/systemd
+Target = boot/*-ucode.img
+
+[Action]
+Description = Remaking the start-up file...
+When = PostTransaction
+Exec = /usr/bin/vampire-system start-file

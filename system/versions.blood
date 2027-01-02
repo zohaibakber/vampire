@@ -1,0 +1,67 @@
+/// The system lives in numbered versions. An update makes the next one from a copy of this one.
+namespace vampire_system
+
+/// How many versions stay on the disk, the newest included.
+pub const KEPT: u64 = 3
+
+/// The version in a name like `vampire-12.efi` or `vampire-12+2-1.efi`, where the part after + counts tries.
+fn entry_version(name: str) -> Option<u64> {
+    if !name.starts_with("vampire-") || !name.ends_with(".efi") { return .None }
+    let rest = name["vampire-".len()..name.len() - ".efi".len()].clone()
+    let end = rest.find("+") ?? rest.len()
+    let number: Option<u64> = try std.num.parse_u64(rest[0..end])
+    number
+}
+
+fn numbers(names: Vec<str>) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for name in names {
+        let number: Option<u64> = try std.num.parse_u64(name)
+        if number is .Some(n) { all.push(n) }
+    }
+    all.sort()
+    all
+}
+
+fn next_version(all: Vec<u64>) -> u64 {
+    let newest: u64 = 0
+    for n in all { newest = std.num.max(newest, n) }
+    newest + 1
+}
+
+/// The versions to take off the disk: the oldest ones, but never the one that is running.
+fn surplus(all: Vec<u64>, running: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let left = all.len()
+    for n in all {
+        if left <= KEPT { return out }
+        if n == running { continue }
+        out.push(n)
+        left -= 1
+    }
+    out
+}
+
+/// The running version, from the options the kernel was started with.
+fn running_version(cmdline: str) -> Option<u64> {
+    let mark = "subvol=versions/"
+    for word in cmdline.trim().split(" ") {
+        if !word.starts_with("rootflags=") { continue }
+        let at = word.find(mark) ?? word.len()
+        if at == word.len() { continue }
+        let rest = word[at + mark.len()..word.len()].clone()
+        let end = rest.find(",") ?? rest.len()
+        let number: Option<u64> = try std.num.parse_u64(rest[0..end])
+        return number
+    }
+    .None
+}
+
+/// The same options for another version.
+fn for_version(cmdline: str, version: u64) -> str {
+    let words: Vec<str> = []
+    for word in cmdline.trim().split(" ") {
+        if word.starts_with("rootflags=") { words.push("rootflags=subvol=versions/$version") } else { words.push(word.clone()) }
+    }
+    std.text.join(words, " ")
+}

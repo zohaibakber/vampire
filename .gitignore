@@ -11,3 +11,10 @@
 /.runtime/
 __pycache__/
 /switchblade
+/image/mkosi.output/
+/image/mkosi.pkgcache/
+/image/mkosi.packages/
+/image/mkosi.tools*
+/image/.mkosi-private
+*.pkg.tar.zst
+/vampire-system

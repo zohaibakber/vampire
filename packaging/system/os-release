@@ -1,0 +1,7 @@
+NAME="Vampire"
+PRETTY_NAME="Vampire"
+ID=vampire
+ID_LIKE=arch
+BUILD_ID=rolling
+HOME_URL="https://github.com/zohaibakber/vampire"
+BUG_REPORT_URL="https://github.com/zohaibakber/vampire/issues"

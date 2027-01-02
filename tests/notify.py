@@ -192,7 +192,8 @@ def main():
 
     def unread_dot():
         data = region(*STATUS)
-        return any(data[i:i + 3] == ACCENT for i in range(0, len(data), 3))
+        # The shadow of the card below dims it a little.
+        return any(all(abs(data[i + k] - ACCENT[k]) < 8 for k in range(3)) for i in range(0, len(data), 3))
 
     pump(0.25)
     base_pop = region(*POP)

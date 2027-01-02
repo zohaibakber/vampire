@@ -13,7 +13,7 @@ priv fn welcome(mut b: SessionBus, mut d: Daemon, mut q: Queue, activatable: Vec
         for m in d.messages()? {
             match m.member {
                 "RequestName" => {
-                    names.push(Wire.first(m))
+                    names.push(named(m))
                     d.say(answering(m, "u", ["1"]))?
                 },
                 "ListActivatableNames" => {
@@ -28,9 +28,9 @@ priv fn welcome(mut b: SessionBus, mut d: Daemon, mut q: Queue, activatable: Vec
     names
 }
 
-priv fn Wire.first(m: Message) -> str {
-    let w = Wire { data: m.body[..], at: 0 }
-    (try w.text()).ok() ?? ""
+priv fn named(m: Message) -> str {
+    let at = 0u64
+    (try read_text(m.body[..], mut at)).ok() ?? ""
 }
 
 priv fn answering(m: Message, signature: str, tokens: Vec<str>) -> Message {

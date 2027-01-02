@@ -110,11 +110,16 @@ test "signals reach only the watches whose rule they fit" {
         turn(mut b, mut q, 1)
         d.read()?
         let sent = d.messages()?
-        assert sent.len() == 3 && sent[1].member == "AddMatch"
-        let owner = Message { kind: MESSAGE_SIGNAL, path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged", signature: "sss" }
+        assert sent.len() == 5
+        assert sent[0].member == "Hello"
+        assert sent[1].member == "AddMatch" && first_text(sent[1]) == .Some("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'")
+        assert sent[2].member == "GetNameOwner" && first_text(sent[2]) == .Some("org.bluez")
+        assert sent[3].member == "AddMatch" && sent[4].member == "AddMatch"
+        d.say(Message { kind: MESSAGE_ERROR, reply_to: sent[2].serial, error: "org.freedesktop.DBus.Error.NameHasNoOwner", signature: "s", body: strings("s", ["not running"]) })?
+        let owner = Message { kind: MESSAGE_SIGNAL, sender: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged", signature: "sss" }
         d.say(Message { body: strings("sss", ["org.other", "", ":1.4"]), ..owner.clone() })?
         d.say(Message { body: strings("sss", ["org.bluez", "", ":1.5"]), ..owner })?
-        d.say(Message { kind: MESSAGE_SIGNAL, path: "/org/bluez/hci0", interface: "org.freedesktop.DBus.Properties", member: "PropertiesChanged", signature: "s", body: strings("s", ["org.bluez.Adapter1"]) })?
+        d.say(Message { kind: MESSAGE_SIGNAL, sender: ":1.5", path: "/org/bluez/hci0", interface: "org.freedesktop.DBus.Properties", member: "PropertiesChanged", signature: "s", body: strings("s", ["org.bluez.Adapter1"]) })?
         turn(mut b, mut q, 2)
         assert b.replies.len() == 2 && b.replies[0].id == 2 && b.replies[1].id == 1
         assert bus_string(b.replies[0].text, 0) == .Some("org.bluez")
@@ -137,7 +142,7 @@ test "a pairing question waits for its answer, and a newer one replaces it" {
         d.read()?
         let _ = d.messages()?
         let ask = Message { kind: MESSAGE_CALL, path: "/org/vampire/agent", interface: "org.bluez.Agent1", member: "RequestPinCode", sender: ":1.2", signature: "o", body: strings("o", ["/org/bluez/hci0/dev_1"]) }
-        d.say(ask.clone())?
+        d.say(ask)?
         d.say(ask)?
         turn(mut b, mut q, 2)
         assert b.replies.len() == 2 && b.replies[0].id == 0
@@ -190,4 +195,235 @@ test "the system bus is found where its address says" {
     assert system_bus_path("unix:path=/tmp/a%20b,guid=1") == "/tmp/a b"
     assert system_bus_path("tcp:host=x;unix:path=/run/bus") == "/run/bus"
     assert BusRule.parse("type='signal',path_namespace='/org/bluez',arg0='x'") == BusRule { under: "/org/bluez", arg0: "x" }
+}
+
+test "well-known senders match only their own service across startup, restart and loss" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        assert b.watch(10, "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", q)
+        assert b.watch(11, "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'", q)
+        assert b.watch(20, "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", q)
+        assert b.watch(30, "type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", q)
+        assert b.watch(40, "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'", q)
+        assert b.watch(50, "type='signal',sender=':1.99',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", q)
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1)
+        d.read()?
+        let sent = d.messages()?
+        let lookups = [m.clone() for m in sent if m.member == "GetNameOwner"]
+        assert lookups.len() == 3
+        assert first_text(lookups[0]) == .Some("org.bluez")
+        assert first_text(lookups[1]) == .Some("org.freedesktop.NetworkManager")
+        assert first_text(lookups[2]) == .Some("org.freedesktop.UPower")
+
+        // BlueZ and NetworkManager start with distinct owners; UPower is not running yet.
+        d.say(Message { kind: MESSAGE_RETURN, reply_to: lookups[0].serial, signature: "s", body: strings("s", [":1.10"]) })?
+        d.say(Message { kind: MESSAGE_RETURN, reply_to: lookups[1].serial, signature: "s", body: strings("s", [":1.20"]) })?
+        d.say(Message { kind: MESSAGE_ERROR, reply_to: lookups[2].serial, error: "org.freedesktop.DBus.Error.NameHasNoOwner", signature: "s", body: strings("s", [""]) })?
+        let props = Message { kind: MESSAGE_SIGNAL, path: "/org/example", interface: "org.freedesktop.DBus.Properties", member: "PropertiesChanged", signature: "s", body: strings("s", ["prop"]) }
+        d.say(Message { sender: ":1.10", ..props.clone() })?
+        d.say(Message { sender: ":1.20", ..props.clone() })?
+        d.say(Message { sender: ":1.99", ..props.clone() })?
+        turn(mut b, mut q, 2)
+        assert [r.id for r in b.replies] == [10, 20, 50]
+        b.replies.clear()
+
+        // A spoofed NameOwnerChanged from a regular client is ignored by both owner tracking and the bus watch.
+        let owner_sig = Message { kind: MESSAGE_SIGNAL, path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged", signature: "sss" }
+        d.say(Message { sender: ":1.99", body: strings("sss", ["org.bluez", ":1.10", ":1.99"]), ..owner_sig.clone() })?
+        d.say(Message { sender: ":1.99", ..props.clone() })?
+        d.say(Message { sender: ":1.10", ..props.clone() })?
+        turn(mut b, mut q, 3)
+        assert [r.id for r in b.replies] == [50, 10]
+        b.replies.clear()
+
+        // UPower starts later and begins delivering only to its own watch.
+        d.say(Message { sender: "org.freedesktop.DBus", body: strings("sss", ["org.freedesktop.UPower", "", ":1.30"]), ..owner_sig.clone() })?
+        d.say(Message { sender: ":1.30", ..props.clone() })?
+        turn(mut b, mut q, 4)
+        assert [r.id for r in b.replies] == [30]
+        b.replies.clear()
+
+        // BlueZ disappears: its old unique name stops matching until a new owner claims it.
+        d.say(Message { sender: "org.freedesktop.DBus", body: strings("sss", ["org.bluez", ":1.10", ""]), ..owner_sig.clone() })?
+        d.say(Message { sender: ":1.10", ..props.clone() })?
+        turn(mut b, mut q, 5)
+        assert [r.id for r in b.replies] == [40]
+        b.replies.clear()
+
+        // BlueZ restarts under a new unique name; old owner stays ignored and NetworkManager is unaffected.
+        d.say(Message { sender: "org.freedesktop.DBus", body: strings("sss", ["org.bluez", "", ":1.11"]), ..owner_sig.clone() })?
+        d.say(Message { sender: ":1.10", ..props.clone() })?
+        d.say(Message { sender: ":1.11", ..props.clone() })?
+        turn(mut b, mut q, 6)
+        assert [r.id for r in b.replies] == [40, 10]
+        b.replies.clear()
+
+        // Two names on one shared connection both match a signal from that owner.
+        d.say(Message { sender: "org.freedesktop.DBus", body: strings("sss", ["org.bluez", ":1.11", ":1.20"]), ..owner_sig })?
+        d.say(Message { sender: ":1.20", ..props })?
+        turn(mut b, mut q, 7)
+        assert [r.id for r in b.replies] == [40, 10, 20]
+        assert b.replies[1].text == b.replies[2].text
+    }
+}
+
+test "immediate write failure completes pending calls once without timeout delay" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        errdefer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1)
+        Daemon.close(move d)
+        assert b.call(12, "org.x\0/\0org.x\0Now\0\0", 10, q)
+        assert !b.live()
+        assert b.replies == [BusReply { id: 12, ok: false, text: "The system bus went away" }]
+        turn(mut b, mut q, 10 + CALL_PATIENCE_MS + 1000)
+        assert b.replies == [BusReply { id: 12, ok: false, text: "The system bus went away" }]
+        assert !b.call(13, "org.x\0/\0org.x\0Later\0\0", 10 + CALL_PATIENCE_MS + 1000, q)
+        assert b.replies.len() == 1
+    }
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        errdefer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1)
+        assert b.call(21, "org.x\0/\0org.x\0First\0\0", 5, q)
+        Daemon.close(move d)
+        assert b.call(22, "org.x\0/\0org.x\0Second\0\0", 10, q)
+        assert !b.live()
+        assert b.replies == [
+            BusReply { id: 21, ok: false, text: "The system bus went away" },
+            BusReply { id: 22, ok: false, text: "The system bus went away" },
+        ]
+        turn(mut b, mut q, 10 + CALL_PATIENCE_MS + 1000)
+        assert b.replies.len() == 2
+    }
+}
+
+test "partial sign-in flushes when the socket becomes writable" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        d.read()?
+        d.heard.clear()
+        assert !b.link.greeted
+        b.link.unsent.push_str("\0AUTH EXTERNAL 30\r\n")
+        b.link.sent = 6
+        b.link.waits_for_room = true
+        if b.link.fd is .Some(open) { q.expect(open.borrow().raw_fd(), true) }
+        turn(mut b, mut q, 1)
+        d.read()?
+        assert (d.heard.to_str() ?? "") == "EXTERNAL 30\r\n"
+        assert b.link.unsent.is_empty() && b.link.sent == 0 && !b.link.waits_for_room
+        assert q.news().is_empty()
+        d.heard.clear()
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 2)
+        d.read()?
+        let sent = d.messages()?
+        assert b.link.greeted && sent.len() == 1 && sent[0].member == "Hello"
+    }
+}
+
+test "error replies keep the D-Bus error name when the text is empty" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("bus")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+        assert b.call(1, "org.x\0/\0org.x\0A\0\0", 0, q)
+        assert b.call(2, "org.x\0/\0org.x\0B\0\0", 0, q)
+        assert b.call(3, "org.x\0/\0org.x\0C\0\0", 0, q)
+        assert b.call(4, "org.x\0/\0org.x\0D\0\0", 0, q)
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1)
+        d.read()?
+        let sent = d.messages()?
+        assert sent.len() == 5
+        d.say(Message { kind: MESSAGE_ERROR, reply_to: sent[1].serial, error: "org.bluez.Error.AlreadyExists", signature: "s", body: strings("s", [""]) })?
+        d.say(Message { kind: MESSAGE_ERROR, reply_to: sent[2].serial, error: "org.bluez.Error.NotReady", signature: "s", body: strings("s", ["   "]) })?
+        d.say(Message { kind: MESSAGE_ERROR, reply_to: sent[3].serial, error: "org.freedesktop.DBus.Error.AccessDenied" })?
+        d.say(Message { kind: MESSAGE_ERROR, reply_to: sent[4].serial, error: "org.bluez.Error.Failed", signature: "s", body: strings("s", ["Wrong password"]) })?
+        turn(mut b, mut q, 2)
+        assert b.replies == [
+            BusReply { id: 1, ok: false, text: "org.bluez.Error.AlreadyExists" },
+            BusReply { id: 2, ok: false, text: "org.bluez.Error.NotReady" },
+            BusReply { id: 3, ok: false, text: "org.freedesktop.DBus.Error.AccessDenied" },
+            BusReply { id: 4, ok: false, text: "Wrong password" },
+        ]
+    }
+}
+
+test "UPower query emitted by Status is accepted by SystemBus and timer waits for reply" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let root = std.test.TempDir.with_prefix("upower")?
+        defer std.test.TempDir.close_quiet(move root)
+        let bat = std.path.join(root.path(), "class/power_supply/BAT0")
+        put_file(bat, "type", "Battery\n")?
+        put_file(bat, "capacity", "50\n")?
+
+        let (d, path) = daemon(root.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SystemBus.open(path, q)
+        defer SystemBus.close(move b)
+
+        let status = Status { sysfs: root.path().clone() }
+        assert status.devices(DEVICE_SUPPLY, 1000) && status.wait(1000) == 60_000
+        let ops = std.mem.take(mut status.outbox)
+        assert ops.len() == 1
+        let .Call { id, fields } = ops[0] else { assert false }
+        assert id == STATUS_ASK_UPOWER
+        assert b.call(id, fields.view_of(), 1000, q)
+        assert status.wait(1000) == 60_000
+
+        d.read()?
+        d.write("OK 1\r\n")?
+        turn(mut b, mut q, 1001)
+        d.read()?
+        let sent = d.messages()?
+        assert sent.len() == 2 && sent[1].member == "GetCriticalAction"
+        assert sent[1].destination == "org.freedesktop.UPower" && sent[1].signature == ""
+
+        d.say(Message { kind: MESSAGE_RETURN, reply_to: sent[1].serial, signature: "s", body: strings("s", ["HybridSleep"]) })?
+        turn(mut b, mut q, 1002)
+        assert b.replies.len() == 1 && b.replies[0].id == STATUS_ASK_UPOWER && b.replies[0].ok
+        assert !status.event(b.replies[0].id, b.replies[0].ok, b.replies[0].text)
+        assert status.upower && status.wait(1000) == -1
+    }
 }

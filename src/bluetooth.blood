@@ -127,6 +127,24 @@ fn Bluetooth.step_event(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops:
     changed
 }
 
+priv fn Bluetooth.measure(mut x: Bluetooth, m: Measurement) -> Option<bool> {
+    for device in mut x.devices {
+        if device.path != m.path { continue }
+        if m.interface == BT_DEVICE_IFACE && m.name == "RSSI" && m.value >= -32768 && m.value <= 32767 {
+            let changed = device.rssi != m.value
+            device.rssi = m.value
+            return .Some(changed)
+        }
+        if m.interface == BT_BATTERY_IFACE && m.name == "Percentage" && m.value >= 0 && m.value <= 100 {
+            let changed = device.battery != m.value.to_i32()
+            device.battery = m.value.to_i32()
+            return .Some(changed)
+        }
+        return .None
+    }
+    .None
+}
+
 priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
     match id {
         0 => x.on_agent(text),
@@ -136,6 +154,10 @@ priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops:
             changed
         },
         BT_SIG_PROPS | BT_SIG_ADDED | BT_SIG_REMOVED => {
+            // An outstanding snapshot could overwrite the new value, so queue a fresh one in that case.
+            if id == BT_SIG_PROPS && ok && !x.read.busy && measurement(text) is .Some(m) && x.measure(m) is .Some(changed) {
+                return changed
+            }
             x.request_read(mut ops)
             false
         },
@@ -274,6 +296,10 @@ fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
             x.flow = .None
             x.error_msg = "Could not pair device"
         },
+        BT_TRUST => {
+            x.flow = .None
+            x.error_msg = "Could not trust device"
+        },
         BT_CONNECT => {
             x.flow = .None
             x.error_msg = "Could not connect device"
@@ -287,9 +313,9 @@ fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
 priv fn Bluetooth.on_call_reply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) {
     match id {
         BT_PAIR if ok || bt_already_exists(text) => x.advance(.Trusting, mut ops),
-        BT_TRUST => x.advance(.Connecting, mut ops),
+        BT_TRUST if ok => x.advance(.Connecting, mut ops),
         _ => {
-            if id == BT_PAIR || id == BT_CONNECT { x.flow = .None }
+            if id == BT_PAIR || id == BT_TRUST || id == BT_CONNECT { x.flow = .None }
             if id == BT_PAIR { x.asked = .None }
             if !ok { x.error_msg = bus_error(text, "Bluetooth error") }
         },

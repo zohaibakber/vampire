@@ -45,7 +45,6 @@ linear struct Loop {
     next: u64 = 3
     launcher_pid: Option<u32> = .None
     started: Started = Started.new()
-    foot_section: str = ""
     launcher_start: LauncherStart = .Idle
 }
 
@@ -645,10 +644,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         .Terminal => {
             if l.d.cfg.terminal.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
             else if !wears_our_colours(l.d.cfg) { l.d.launch(Launch.line(l.d.cfg.terminal)) }
-            else {
-                if l.foot_section.is_empty() { l.foot_section = foot_section(l.d.cfg.terminal) }
-                l.d.launch(foot_launch(l.d.cfg.terminal, l.foot_section, l.d.cfg.theme))
-            }
+            else { l.d.launch(foot_launch(l.d.cfg.terminal, l.d.cfg.theme)) }
         },
         .Apps => {
             if l.d.cfg.launcher == "switchblade" { l.launcher(.Toggle) }
@@ -788,7 +784,7 @@ fn Desktop.launch(mut d: Desktop, move launch: Launch) { d.starting.push(move la
 fn Loop.start(mut l: Loop, launch: Launch) -> Option<u32> needs { Wayland, std.sys.Process, std.sys.Env } {
     let x = if Wayland.x_display() is .Some(name) { name.to_str() ?? "" } else { "" }
     let env = app_environment(std.sys.Env.vars(), l.d.display, x, Wayland.gpu_buffers())
-    let pid = l.started.start(launch, env)
+    let pid = l.started.start(launch, move env)
     if pid is .None { l.d.notice = "Could not start that app." }
     pid
 }

@@ -14,20 +14,16 @@ static const unsigned char medium[] = {
 static const unsigned char semibold[] = {
 #embed "../assets/fonts/Inter-SemiBold.otf"
 };
-static const unsigned char clock_face[] = {
-#embed "../assets/fonts/InterDisplay-Medium.otf"
-};
-static const unsigned char figures[] = {
-#embed "../assets/fonts/InterDisplay-Light.otf"
+static const unsigned char display[] = {
+#embed "../assets/fonts/InterDisplay-SemiBold.otf"
 };
 
-typedef enum { REGULAR, MEDIUM, SEMIBOLD, CLOCK, FIGURES } Weight;
+typedef enum { REGULAR, MEDIUM, SEMIBOLD, DISPLAY } Weight;
 static const struct { const unsigned char *data; size_t size; int weight; } faces[] = {
     [REGULAR] = {regular, sizeof regular, FC_WEIGHT_REGULAR},
     [MEDIUM] = {medium, sizeof medium, FC_WEIGHT_MEDIUM},
     [SEMIBOLD] = {semibold, sizeof semibold, FC_WEIGHT_DEMIBOLD},
-    [CLOCK] = {clock_face, sizeof clock_face, FC_WEIGHT_MEDIUM},
-    [FIGURES] = {figures, sizeof figures, FC_WEIGHT_LIGHT},
+    [DISPLAY] = {display, sizeof display, FC_WEIGHT_DEMIBOLD},
 };
 
 typedef struct {
@@ -127,12 +123,9 @@ TTF_Font *font_heading(const char *family, size_t len, float size) {
     return open_weight(family, len, size, true, SEMIBOLD);
 }
 
-TTF_Font *font_display(const char *family, size_t len, float size) {
-    return open_weight(family, len, size, false, CLOCK);
-}
-
-TTF_Font *font_figures(const char *family, size_t len, float size) {
-    return open_weight(family, len, size, false, FIGURES);
+// Titles and figures. Inter draws letters this large closer together.
+TTF_Font *font_display(const char *family, size_t len, float size, bool fallbacks) {
+    return open_weight(family, len, size, fallbacks, DISPLAY);
 }
 
 // The names of keys: one size, a few plain letters, so no other fonts are opened behind it.

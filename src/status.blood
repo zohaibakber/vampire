@@ -684,6 +684,11 @@ priv fn Status.inputs(s: Status) -> Vec<AudioDevice> {
     [d.clone() for d in s.sources if !d.is_monitor]
 }
 
+priv fn worn(name: str, label: str) -> bool {
+    let said = std.text.lower(label)
+    name.starts_with("bluez") || said.contains("headphone") || said.contains("headset") || said.contains("earbud")
+}
+
 fn Status.rows(s: Status) -> Vec<Row> {
     let out: Vec<Row> = []
     for d in s.sinks {
@@ -691,7 +696,7 @@ fn Status.rows(s: Status) -> Vec<Row> {
             title: d.label.clone(),
             detail: if d.name.starts_with("bluez") { "Bluetooth" } else { "" },
             on: d.name == s.default_sink,
-            icon: .Some(if d.name.starts_with("bluez") { .Bluetooth } else { .Sound }),
+            icon: .Some(if worn(d.name, d.label) { .Headphones } else { .Speaker }),
         })
     }
     for d in s.inputs() {

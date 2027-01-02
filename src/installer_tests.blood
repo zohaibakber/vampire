@@ -4,7 +4,7 @@ priv fn drive(holds: Holds, beside: bool) -> Drive {
     Drive { path: "/dev/sda", name: "Samsung", bytes: 256_000_000_000, holds, free: if beside { 96_000_000_000 } else { 0 }, beside }
 }
 
-priv fn installing(drives: Vec<Drive>) -> Installer {
+priv fn installing(move drives: Vec<Drive>) -> Installer {
     let x = Installer { cities: [City { name: "Karachi", country: "Pakistan", zone: "Asia/Karachi", north: 24.9, east: 67.0 }] }
     x.hear(.Drives(drives))
     x

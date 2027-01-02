@@ -12,6 +12,24 @@ struct ClockFace {
     time: str = ""
     short_date: str = ""
     long_date: str = ""
+    // Minutes since 1970, for what is kept over a day.
+    minute: i64 = 0
+}
+
+fn ClockFace.hour_name(face: ClockFace, hour: i64) -> str {
+    if face.full_day { return if hour < 10 { "0$hour" } else { "$hour" } }
+    "${if hour % 12 == 0 { 12i64 } else { hour % 12 }} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+// The time a while from now, or nothing when that is not known.
+fn ClockFace.later(face: ClockFace, minutes: i32) -> str {
+    let .Some(now) = face.shown else { return "" }
+    if minutes < 0 || minutes >= 24 * 60 { return "" }
+    let at = (now.time.hour.to_i64() * 60 + now.time.minute.to_i64() + minutes.to_i64()) % 1440
+    let (hour, minute) = (at / 60, at % 60)
+    let two = if minute < 10 { "0$minute" } else { "$minute" }
+    if face.full_day { return "${face.hour_name(hour)}:$two" }
+    "${if hour % 12 == 0 { 12i64 } else { hour % 12 }}:$two ${if hour < 12 { "AM" } else { "PM" }}"
 }
 
 fn ClockFace.update(mut face: ClockFace, now: std.time.DateTime, full_day: bool) -> bool {

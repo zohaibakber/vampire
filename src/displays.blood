@@ -41,6 +41,7 @@ struct Screen {
     shown: str = ""
     owner: Owner = Owner { name: "", badge: .Initials }
     name_w: i32 = 0
+    about_w: i32 = 0
     name_size: i32 = 0
     dirty: bool = true
     pace: Pace = Pace {}

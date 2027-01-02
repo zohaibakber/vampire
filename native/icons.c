@@ -37,35 +37,9 @@ static const unsigned char video[] = {
 static const unsigned char app[] = {
 #embed "../assets/icons/app.png"
 };
-static const unsigned char folder[] = {
-#embed "../assets/icons/folder.png"
-};
-static const unsigned char page[] = {
-#embed "../assets/icons/page.png"
-};
-static const unsigned char text[] = {
-#embed "../assets/icons/text.png"
-};
-static const unsigned char pdf[] = {
-#embed "../assets/icons/pdf.png"
-};
-static const unsigned char archive[] = {
-#embed "../assets/icons/archive.png"
-};
-static const unsigned char code[] = {
-#embed "../assets/icons/code.png"
-};
-static const unsigned char sound[] = {
-#embed "../assets/icons/sound.png"
-};
-static const unsigned char movie[] = {
-#embed "../assets/icons/movie.png"
-};
-static const unsigned char picture[] = {
-#embed "../assets/icons/picture.png"
-};
-static const unsigned char sheet[] = {
-#embed "../assets/icons/sheet.png"
+
+static const unsigned char mark[] = {
+#embed "../assets/icons/mark.png"
 };
 
 static const struct { const unsigned char *data; size_t size; } pictures[] = {
@@ -81,16 +55,7 @@ static const struct { const unsigned char *data; size_t size; } pictures[] = {
     {photos, sizeof photos},
     {video, sizeof video},
     {app, sizeof app},
-    {folder, sizeof folder},
-    {page, sizeof page},
-    {text, sizeof text},
-    {pdf, sizeof pdf},
-    {archive, sizeof archive},
-    {code, sizeof code},
-    {sound, sizeof sound},
-    {movie, sizeof movie},
-    {picture, sizeof picture},
-    {sheet, sizeof sheet},
+    {mark, sizeof mark},
 };
 
 // Scaled down once by averaging, which keeps small icons even.

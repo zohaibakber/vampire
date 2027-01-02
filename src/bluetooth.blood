@@ -499,7 +499,7 @@ priv fn Bluetooth.radio_row(x: Bluetooth) -> Row {
     let .Some(a) = x.primary_adapter() else { return Row { title, detail: "No adapter" } }
     if x.blocked { return Row { title, detail: "Blocked by switch", busy: x.power_busy } }
     let detail = if !a.powered { "Off" } else if a.discovering { "Scanning…" } else { "On" }
-    Row { title, detail, on: a.powered, busy: x.power_busy }
+    Row { title, detail, on: a.powered, switch: true, busy: x.power_busy }
 }
 
 priv fn Bluetooth.primary_adapter(x: Bluetooth) -> Option<BtAdapter> {

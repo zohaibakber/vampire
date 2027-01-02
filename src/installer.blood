@@ -10,6 +10,9 @@ const STAGES: [Stage; 4] = [.Place, .Disk, .You, .Check]
 
 fn Stage.name(s: Stage) -> str { match s { .Place => "Place", .Disk => "Disk", .You => "You", _ => "Check" } }
 
+// Which of the four questions this is, when it is one.
+fn Stage.place(s: Stage) -> Option<u64> { STAGES.find_index({ each => each == s }) }
+
 @derive(Copy, Eq, Show, std.Json)
 enum Holds { Nothing, Windows, Linux, Files }
 
@@ -199,7 +202,9 @@ fn Installer.back(mut x: Installer) {
 
 // The steps that are done can be opened again from the side, until the disk is written.
 fn Installer.may_open(x: Installer, stage: Stage) -> bool {
-    x.stage.to_i32() <= Stage.Check.to_i32() && stage.to_i32() < x.stage.to_i32()
+    let .Some(here) = x.stage.place() else { return false }
+    let .Some(there) = stage.place() else { return false }
+    there < here
 }
 
 fn Installer.answers(x: Installer) -> Option<str> {
@@ -276,16 +281,16 @@ fn Drive.owner(d: Drive) -> str { match d.holds { .Windows => "Windows", .Linux 
 
 // A disk as it is drawn: who has which share of it.
 @derive(Copy, Eq, Show)
-enum Part { Old, Free, Vampire }
+enum Stretch { Old, Free, Vampire }
 
 // The pieces from left to right, each with its bytes. The larger the free piece, the more of the bar it takes.
-fn Drive.before(d: Drive) -> Vec<(Part, u64)> {
+fn Drive.before(d: Drive) -> Vec<(Stretch, u64)> {
     if d.holds == .Nothing { return [(.Free, d.bytes)] }
     let used = d.bytes.saturating_sub(d.free)
     if d.free < 1_000_000_000 { [(.Old, d.bytes)] } else { [(.Old, used), (.Free, d.free)] }
 }
 
-fn Drive.after(d: Drive, way: Way) -> Vec<(Part, u64)> {
+fn Drive.after(d: Drive, way: Way) -> Vec<(Stretch, u64)> {
     match way {
         .Whole => [(.Vampire, d.bytes)],
         .Beside => [(.Old, d.bytes.saturating_sub(d.free)), (.Vampire, d.free)],

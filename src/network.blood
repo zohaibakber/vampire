@@ -698,7 +698,7 @@ priv fn Network.radio_row(x: Network) -> Row {
     if !x.service_present { return Row { title, detail: "NetworkManager unavailable" } }
     if !x.has_device(NM_DEV_WIFI) { return Row { title, detail: "No Wi-Fi adapter" } }
     if !x.wireless_hw_enabled { return Row { title, detail: "Blocked by switch" } }
-    Row { title, detail: if x.wireless_enabled { "On" } else { "Off" }, on: x.wireless_enabled, busy: x.radio_busy }
+    Row { title, detail: if x.wireless_enabled { "On" } else { "Off" }, on: x.wireless_enabled, switch: true, busy: x.radio_busy }
 }
 
 priv fn Network.saved_for(x: Network, ssid: Vec<u8>, security: WifiSecurity) -> str {

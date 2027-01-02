@@ -52,7 +52,7 @@ test "touch activates panel controls and reaches the top right of a tile" {
     assert touch_shell_down(mut d, row0.x + 10, row0.y + 10) == (.Shell, .Power { act: .Lock })
     d.gauges.volume = 40
     d.show(.Quick)
-    let bar = d.dial_track(panel(d, area), 0)
+    let bar = d.dial_track(d.parts(panel(d, area))[0].at)
     let (role, act) = touch_shell_down(mut d, bar.x + bar.w / 2, bar.y + 2)
     assert role == .Slider && act is .SetVolume { .. }
 }

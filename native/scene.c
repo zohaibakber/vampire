@@ -682,7 +682,7 @@ static SDL_Texture *stroke(SDL_Renderer *r, int side, const uint8_t *path, size_
             return s->texture;
     SDL_Surface *mask = len == 1 ? icon_surface(path[0], side) : SDL_CreateSurface(side, side, SDL_PIXELFORMAT_ARGB8888);
     if (!mask) return NULL;
-    float scale = side / 48.f, pen = SDL_max(0.6f, 2.0f * scale);
+    float scale = side / 48.f, pen = SDL_max(0.5f, 1.85f * scale);
     for (int y = 0; len > 1 && y < side; y++)
         for (int x = 0; x < side; x++)
             row_of(mask, y)[x] = white(0.5f + pen - scale * to_path((x + 0.5f) / scale, (y + 0.5f) / scale, path, len));
@@ -718,6 +718,21 @@ void scene_symbol(SDL_Renderer *r, int x, int y, int side, const uint8_t *path, 
     SDL_RectToFRect(&box, &op->image.to);
     op->color = color;
     op->key = mix(mix(key, &box, sizeof box), &op->color, sizeof op->color);
+    if (!scene.recording) { scene.renderer = r; draw(op); }
+}
+
+// A white picture tinted in one colour. It is painted again when its version is another one, and only where it lies.
+void scene_tint(SDL_Renderer *r, SDL_Texture *texture, int x, int y, int w, int h, uint64_t version, uint32_t rgb) {
+    uint32_t color = scene.recording ? faded(rgb | 0xff000000) : (rgb | 0xff000000);
+    if (w < 1 || h < 1 || !(color >> 24)) return;
+    SDL_Rect box = {x, y, w, h};
+    Op local = {.kind = SYMBOL};
+    Op *op = scene.recording ? add(SYMBOL, box) : &local;
+    if (!op) return;
+    op->image.texture = texture;
+    SDL_RectToFRect(&box, &op->image.to);
+    op->color = color;
+    op->key = mix(mix(mix(mix(SYMBOL + 1, &texture, sizeof texture), &version, sizeof version), &box, sizeof box), &color, sizeof color);
     if (!scene.recording) { scene.renderer = r; draw(op); }
 }
 

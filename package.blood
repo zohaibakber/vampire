@@ -3,9 +3,9 @@ Package {
     version: "0.1.0"
     entry: "vampire.main"
     ffi: Ffi {
-        symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bind", "pidfd_open", "setenv", "unsetenv", "isatty", "dup2", "xkb_*", "asset", "Fc*", "tj3*", "WebP*", "auth_*", "rsvg_*", "cairo_*", "g_object_unref", "memcpy", "puts", "out_*", "clipboard_*", "statvfs"]
+        symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bind", "pidfd_open", "setenv", "unsetenv", "isatty", "dup2", "xkb_*", "asset", "Fc*", "tj3*", "WebP*", "pam_*", "getpwuid", "getuid", "strdup", "explicit_bzero", "free", "calloc", "vampire_*", "rsvg_*", "cairo_*", "g_object_unref", "memcpy", "puts", "out_*", "clipboard_*", "statvfs"]
         linux: Link {
-            c_sources: ["native/host.c", "native/output.c", "native/kms.c", "native/screen.c", "native/scale.c", "native/present.c", "native/wayland.c", "native/region.c", "native/xwayland.c", "native/dmabuf.c", "native/layer.c", "native/seat.c", "native/ime.c", "native/clipboard.c", "native/decoration.c", "native/assets.c", "native/auth.c", "native/session.c"]
+            c_sources: ["native/host.c", "native/output.c", "native/kms.c", "native/screen.c", "native/scale.c", "native/present.c", "native/wayland.c", "native/region.c", "native/xwayland.c", "native/dmabuf.c", "native/layer.c", "native/seat.c", "native/ime.c", "native/clipboard.c", "native/decoration.c", "native/assets.c", "native/session.c"]
             libs: ["SDL3", "SDL3_ttf", "wayland-server", "xcb", "xcb-composite", "xcb-xfixes", "xkbcommon", "systemd", "fontconfig", "pam", "input", "udev", "gbm", "turbojpeg", "webp", "rsvg-2", "cairo", "gobject-2.0"]
         }
     }

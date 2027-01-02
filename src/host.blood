@@ -292,7 +292,3 @@ extern service Wayland {
     fn ime_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_ime_pointer"
     fn touch_ime_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_ime_down"
 }
-
-extern service Auth {
-    fn check(password: [u8]) -> i32 = "auth_check"
-}

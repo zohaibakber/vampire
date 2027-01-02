@@ -15,7 +15,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
         "--greeter" if args.len() == 1 => provide { Machine } { run(.Greeter) },
         "--preview" if args.len() == 1 => provide { Machine } { run(.Preview) },
         "settings" => provide { Toolkit, Ctl.Live, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } { settings_app(args) },
-        "auth" => provide { Auth, std.sys.Host } { authenticate(args)? },
+        "auth" => provide { Pam, std.sys.Host } { authenticate(args)? },
         "ctl" if args.len() > 1 => control(args)?,
         "check" if args.len() <= 2 => check_config(if args.len() == 2 { [args[1].clone()] } else { config_paths() }),
         "--layout" if args.len() == 1 => {

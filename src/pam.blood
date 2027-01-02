@@ -1,0 +1,100 @@
+namespace vampire
+
+// The system's own password check, as PAM does it. It asks its questions through a function of ours.
+
+@repr(transparent) @derive(Copy) struct PamSession { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct UserRecord { priv raw: u64 }
+
+@repr(C)
+struct PamTalk { answer: u64, password: u64 }
+
+@repr(C) @derive(Copy)
+struct PamMessage { style: i32, pad: i32, text: u64 }
+
+@repr(C) @derive(Copy)
+struct PamAnswer { text: u64, code: i32, pad: i32 }
+
+extern service Pam {
+    fn start(@ptr service: [u8], user: u64, talk: PamTalk, mut session: Option<PamSession>) -> i32 = "pam_start"
+    fn authenticate(s: PamSession, flags: i32) -> i32 = "pam_authenticate"
+    fn allowed(s: PamSession, flags: i32) -> i32 = "pam_acct_mgmt"
+    fn renew(s: PamSession, flags: i32) -> i32 = "pam_setcred"
+    fn end(s: PamSession, status: i32) -> i32 = "pam_end"
+    fn user(id: u32) -> Option<UserRecord> = "getpwuid"
+    // A record starts with the pointer to the name.
+    fn name(mut at: u64, of: UserRecord, bytes: u64) -> u64 = "memcpy"
+    fn uid() -> u32 = "getuid"
+    fn keep(@ptr password: [u8]) -> u64 = "strdup"
+    fn wipe(password: u64, bytes: u64) = "explicit_bzero"
+    fn free(memory: u64) = "free"
+    @c_symbol("vampire_pam_answer") fn answerer() -> std.ffi.CFn<u64>
+}
+
+// PAM frees what it is given, so the answers are C's own memory.
+priv extern service PamMemory {
+    fn answers(count: u64, size: u64) -> u64 = "calloc"
+    fn copy(text: u64) -> u64 = "strdup"
+}
+
+priv const PAM_SUCCESS: i32 = 0
+priv const PAM_BUF_ERR: i32 = 5
+priv const PAM_PERM_DENIED: i32 = 6
+priv const PAM_AUTH_ERR: i32 = 7
+priv const PAM_USER_UNKNOWN: i32 = 10
+priv const PAM_MAXTRIES: i32 = 11
+priv const PAM_NEW_AUTHTOK_REQD: i32 = 12
+priv const PAM_ACCT_EXPIRED: i32 = 13
+priv const PAM_CONV_ERR: i32 = 19
+priv const PAM_MAX_NUM_MSG: i32 = 32
+priv const PAM_REFRESH_CRED: i32 = 16
+priv const PAM_PROMPT_ECHO_OFF: i32 = 1
+
+// Every question that hides what is typed is the one for the password.
+@c_fn("vampire_pam_answer")
+fn pam_answer(count: i32, asked: std.ffi.Ptr<u64>, to: std.ffi.MutPtr<u64>, password: u64) -> i32 {
+    if count <= 0 || count > PAM_MAX_NUM_MSG { return PAM_CONV_ERR }
+    provide { std.Unsafe, PamMemory } {
+        let memory = PamMemory.answers(count.to_u64(), std.mem.size_of<PamAnswer>())
+        if memory == 0 { return PAM_BUF_ERR }
+        let answers: std.ffi.MutPtr<PamAnswer> = std.ffi.MutPtr.from_raw(memory)
+        for i in 0..count.to_u64() {
+            let message: std.ffi.Ptr<PamMessage> = std.ffi.Ptr.from_raw(asked.read_at(i))
+            if message.read().style == PAM_PROMPT_ECHO_OFF { answers.write_at(i, PamAnswer { text: PamMemory.copy(password), code: 0, pad: 0 }) }
+        }
+        to.write(memory)
+    }
+    PAM_SUCCESS
+}
+
+enum Checked { Right, Wrong, Failed }
+
+// The password must end in a zero byte.
+fn check_password(password: str) -> Checked needs { Pam, std.sys.Fs } {
+    let .Some(record) = Pam.user(Pam.uid()) else { return .Failed }
+    let name = 0u64
+    let _ = Pam.name(mut name, record, std.mem.size_of<u64>())
+    let secret = Pam.keep(password)
+    if name == 0 || secret == 0 { return .Failed }
+    defer {
+        Pam.wipe(secret, password.len())
+        Pam.free(secret)
+    }
+    let service = if std.sys.Fs.exists("/etc/pam.d/vampire") ?? false { "vampire\0" } else { "login\0" }
+    let opened: Option<PamSession> = .None
+    let started = Pam.start(service, name, PamTalk { answer: Pam.answerer().raw(), password: secret }, mut opened)
+    let .Some(session) = opened else { return .Failed }
+    if started != PAM_SUCCESS { return .Failed }
+    let status = Pam.authenticate(session, 0)
+    if status == PAM_SUCCESS {
+        status = Pam.allowed(session, 0)
+        // A password that has to be changed soon still opens the lock.
+        if status == PAM_NEW_AUTHTOK_REQD { status = PAM_SUCCESS }
+        if status == PAM_SUCCESS { let _ = Pam.renew(session, PAM_REFRESH_CRED) }
+    }
+    let _ = Pam.end(session, status)
+    match status {
+        PAM_SUCCESS => .Right,
+        PAM_AUTH_ERR | PAM_USER_UNKNOWN | PAM_MAXTRIES | PAM_ACCT_EXPIRED | PAM_PERM_DENIED => .Wrong,
+        _ => .Failed,
+    }
+}

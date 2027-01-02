@@ -124,14 +124,17 @@ fn Login.remember(l: Login) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 // The helper that the login and lock screens ask, told the password on its standard input.
-fn authenticate(args: Vec<str>) -> u8 needs { Auth, std.sys.Host } fails { std.sys.IoError } {
+fn authenticate(args: Vec<str>) -> u8 needs { Pam, std.sys.Host } fails { std.sys.IoError } {
     let given = std.sys.Stdio.read_all_bytes(4096) ?? std.bytes.Bytes.new()
     let password = "${std.text.from_utf8_lossy(given)}\0"
     given.zeroize()
     defer std.text.zeroize(mut password)
     let (status, why): (u8, str) = if args.len() == 2 && args[1] == "lock" {
-        let status = Auth.check(password)
-        (status.to_u8(), if status == 2 { "The system could not check passwords. See the system log." } else { "" })
+        match check_password(password) {
+            .Right => (0, ""),
+            .Wrong => (1, ""),
+            .Failed => (2, "The system could not check passwords. See the system log."),
+        }
     } else if args.len() == 4 && args[1] == "greet" { greet(args[2], args[3], password[..password.len() - 1]) } else { (2, "") }
     if !why.is_empty() { std.sys.Stdio.write_out("$why\n")? }
     status

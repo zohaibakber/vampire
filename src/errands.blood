@@ -1,0 +1,42 @@
+namespace vampire
+
+// What would hold up a frame, done on a thread of its own: app icons, and writing screenshots.
+
+enum Errand { Icon { name: str, side: i32 }, Save { shot: Photo, path: str } }
+
+// `why` is empty when the screenshot was saved.
+enum Finished { Icon { name: str, side: i32, picture: Option<Photo> }, Saved { path: str, png: Vec<u8>, why: str } }
+
+// What is finished so far. `bell` has rung when there is something.
+fn finished_errands(finished: std.sync.Channel<Finished>, bell: i32) -> Vec<Finished> needs { std.os.Libc } {
+    let out: Vec<Finished> = []
+    if finished.drain(mut out) > 0 {
+        let count: [u8; 8] = [0; 8]
+        let _ = std.os.Libc.read(bell, mut count) ?? 0
+    }
+    out
+}
+
+fn run_errands(icons: IconShelf, wanted: std.sync.Channel<Errand>, finished: std.sync.Channel<Finished>, bell: i32) needs { Svg, std.sys.Fs, std.os.Libc } {
+    let shelf = icons.clone()
+    while (try wanted.recv()).ok() is .Some(errand) {
+        let done: Finished = match move errand {
+            .Icon { name, side } => {
+                let picture = shelf.draw(name, side)
+                .Icon { name, side, picture }
+            },
+            .Save { shot, path } => save_shot(shot, path),
+        }
+        let _ = finished.try_send(move done)
+        let _ = std.os.Libc.write(bell, [1u8, 0, 0, 0, 0, 0, 0, 0]) ?? 0
+    }
+}
+
+priv fn save_shot(shot: Photo, move path: str) -> Finished needs { std.sys.Fs } {
+    let png = write_png(shot.pixels[..], shot.w, shot.h)
+    let why = try {
+        std.sys.Fs.write_atomic(path, png[..])?
+        ""
+    } catch { e => "$e" }
+    .Saved { path, png, why }
+}

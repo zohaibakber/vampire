@@ -245,7 +245,7 @@ priv fn Desktop.named_window(d: Desktop, c: Canvas, at: u64, b: Rect, zoomed: bo
         c.feedback(d, close, .Close, false)
     }
     let mark = Rect { x: b.x + c.px(7), w: c.px(18), ..b }
-    c.owner_icon(mark, 18, owner)
+    c.owner_icon(mark, 18, owner, d)
     let x = b.x + c.px(33)
     let room = b.x + b.w - c.px(8) - x
     let wide = std.num.min(room, d.screens[at].name_w)

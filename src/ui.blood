@@ -193,7 +193,7 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
     true
 }
 
-fn Ui.restyle(mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
+fn Ui.restyle(mut u: Ui) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     u.paths = config_paths()
     let stamp = config_stamp(u.paths)
     let normal = density_size(Host.display_scale(u.win))

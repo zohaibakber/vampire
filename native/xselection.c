@@ -115,6 +115,7 @@ static void *from_latin1(const uint8_t *data, size_t *size) {
 static void copy_arrived(void *data, size_t size) {
     if (data && copied.target == XCB_ATOM_STRING) data = from_latin1(data, &size);
     if (data) clipboard_offer("text/plain;charset=utf-8", data, size);
+    SDL_free(data);
 }
 static bool selection_prepare(Selection *s, uint32_t selection, uint32_t window) {
     s->selection = selection;

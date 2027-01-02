@@ -939,7 +939,10 @@ static void replace_selection(Resource *source) {
     announce();
 }
 
-void clipboard_offer(const char *mime, void *data, size_t size) {
+void clipboard_offer(const char *mime, const void *bytes, size_t size) {
+    void *data = SDL_malloc(size);
+    if (!data) return;
+    SDL_memcpy(data, bytes, size);
     Own *own = clip.global ? calloc(1, sizeof *own) : NULL;
     if (!own) { SDL_free(data); return; }
     SDL_SetAtomicInt(&own->holders, 1);

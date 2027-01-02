@@ -226,7 +226,7 @@ fn cape(w: i32, h: i32, light: bool) -> Vec<u32> {
     out
 }
 
-priv const XRGB: u32 = 0x16161804
+const XRGB: u32 = 0x16161804
 const ARGB: u32 = 0x16362004
 
 // A sharp screen gets half the pixels and the picture is stretched over it: the cloth has no detail that small.

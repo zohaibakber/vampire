@@ -256,7 +256,7 @@ priv fn Monitor.paint_busiest(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs 
         let it = m.busy.list[i]
         let line = Rect { x: b.x, y: b.y + c.px(30) + i.to_i32() * step, w: b.w, h: step }
         let owner = d.owner(it.name, "")
-        c.owner_icon(Rect { w: c.px(18), ..line }, 18, owner)
+        c.owner_icon(Rect { w: c.px(18), ..line }, 18, owner, d)
         let figure = "${it.part / 10}.${it.part % 10}%"
         c.firm().words_right(line, t.muted, figure)
         let bar = Rect { x: line.x + line.w - c.px(94), y: line.y + (step - c.px(3)) / 2, w: c.px(46), h: std.num.max(2, c.px(3)) }

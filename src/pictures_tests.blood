@@ -117,3 +117,18 @@ test "a picture is shrunk to fit its box in proportion, never enlarged" {
     assert fit(100000, 1, 26, 26) == (26, 1)
     assert fit(40000000, 1, 2000, 2000) == (2000, 1)
 }
+
+// A JPEG of 16 by 8 pixels in one pink.
+priv const PINK: str = "ffd8ffe000104a46494600010100000100010000ffdb0043000d090a0b0a080d0b0a0b0e0e0d0f13201513121213271c1e17202e2931302e292d2c333a4a3e333646372c2d405741464c4e525352323e5a615a50604a51524fffdb0043010e0e0e131113261515264f352d354f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4fffc00011080008001003011100021101031101ffc4001500010100000000000000000000000000000004ffc40014100100000000000000000000000000000000ffc400160101010100000000000000000000000000000406ffc40014110100000000000000000000000000000000ffda000c03010002110311003f0095534203ffd9"
+
+test "a JPEG decodes at its own size and at eighths of it" {
+    provide { Pictures } {
+        let data: Vec<u8> = []
+        let _ = data.push_hex_decoded(PINK)?
+        let .Some(f) = measure(data) else { fail std.Malformed { at: 0 } }
+        for (w, h) in [(16i32, 8i32), (12, 6), (8, 4), (6, 3), (2, 1)] {
+            let .Some(p) = f.decode(data, w, h) else { fail std.Malformed { at: 0 } }
+            assert p.w == w.to_u64() && p.h == h.to_u64() && p.pixels[0] >> 16 & 255 > 185 && p.pixels[0] >> 8 & 255 < 72
+        }
+    }
+}

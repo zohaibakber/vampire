@@ -238,7 +238,7 @@ fn SettingsApp.poll_displays(mut app: SettingsApp, mut u: Ui) needs { Host, Ctl,
     u.refresh()
 }
 
-fn SettingsApp.revert_displays(mut app: SettingsApp, mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
+fn SettingsApp.revert_displays(mut app: SettingsApp, mut u: Ui) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     if !app.revert.active { return }
     let before = app.revert.before.clone()
     let after = app.revert.after.clone()
@@ -265,7 +265,7 @@ fn SettingsApp.revert_displays(mut app: SettingsApp, mut u: Ui) needs { Host, st
     }
 }
 
-fn SettingsApp.draw_display_revert(mut app: SettingsApp, mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
+fn SettingsApp.draw_display_revert(mut app: SettingsApp, mut u: Ui) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     if !app.revert.active { return }
     let now = Host.ticks()
     if revert_expired(app.revert, now) {

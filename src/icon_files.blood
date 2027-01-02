@@ -1,0 +1,129 @@
+namespace vampire
+
+// Finds an app's own icon: the closest size in the person's icon theme, then in the themes it builds on.
+
+priv struct IconPlace { dir: str, size: i32, any_size: bool }
+priv struct IconTheme { places: Vec<IconPlace> = [], parents: Vec<str> = [] }
+
+priv const DEEPEST: u32 = 4
+
+// The value of `key` under `[section]` in a file of `key=value` lines.
+priv fn setting_in(text: str, section: str, key: str) -> Option<str> {
+    let inside = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") { inside = line == "[$section]" }
+        if !inside || !line.starts_with(key) { continue }
+        let rest = line[key.len()..].trim_start()
+        if rest.starts_with("=") { return .Some(rest[1..].trim().clone()) }
+    }
+    .None
+}
+
+fn read_theme(text: str) -> IconTheme {
+    let theme = IconTheme {}
+    let listed = Set.new<str>()
+    let place = IconPlace { dir: "", size: 0, any_size: false }
+    let fits = true
+    let top = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            if fits && place.size > 0 && listed.contains(place.dir) { theme.places.push(place.clone()) }
+            top = line == "[Icon Theme]"
+            place = IconPlace { dir: line[1..line.len() - if line.ends_with("]") { 1 } else { 0 }].clone(), size: 0, any_size: false }
+            fits = true
+            continue
+        }
+        let parts = line.splitn("=", 2)
+        if parts.len() < 2 { continue }
+        let value = parts[1].trim()
+        match parts[0].trim() {
+            "Directories" if top => for dir in value.split(",") { listed.insert(dir.trim()) },
+            "Inherits" if top => for name in value.split(",") { theme.parents.push(name.trim()) },
+            "Size" => place.size = std.num.parse_i32(value) ?? 0,
+            "Type" => place.any_size = value == "Scalable",
+            "Context" => fits = value == "Applications" || value == "Apps",
+            _ => {},
+        }
+    }
+    if fits && place.size > 0 && listed.contains(place.dir) { theme.places.push(place) }
+    theme
+}
+
+// Where icons lie, and the themes read so far. Looked through away from the screen's own thread.
+struct IconShelf { roots: Vec<str>, system: Vec<str>, theme: str, read: Map<str, IconTheme> }
+
+fn IconShelf.open() -> IconShelf needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
+    let system: Vec<str> = [dir.clone() for dir in (std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share").split(":") if !dir.is_empty()]
+    let roots: Vec<str> = ["$home/.icons", "$data/icons"]
+    for dir in system { roots.push("$dir/icons") }
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    let theme = "hicolor"
+    for toolkit in ["gtk-4.0", "gtk-3.0"] {
+        let text = std.sys.Fs.read_text("$config/$toolkit/settings.ini") ?? ""
+        if setting_in(text, "Settings", "gtk-icon-theme-name") is .Some(name) && !name.is_empty() && !name.contains("/") {
+            theme = name
+            break
+        }
+    }
+    IconShelf { roots, system, theme, read: Map.new() }
+}
+
+fn IconShelf.find(mut s: IconShelf, name: str, side: i32) -> Option<str> needs { std.sys.Fs } {
+    if name.starts_with("/") { return .Some(name.clone()) }
+    if name.contains("/") { return .None }
+    let theme = s.theme.clone()
+    let found = s.in_theme(theme, name, side, 0)
+    if found is .None && theme != "hicolor" { found = s.in_theme("hicolor", name, side, 0) }
+    if found is .Some(_) { return found }
+    for root in s.roots { if in_folder(root, name) is .Some(path) { return .Some(path) } }
+    for dir in s.system { if in_folder("$dir/pixmaps", name) is .Some(path) { return .Some(path) } }
+    .None
+}
+
+priv fn in_folder(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let whole = name.ends_with(".png") || name.ends_with(".svg")
+    let paths: Vec<str> = if whole { ["$dir/$name"] } else { ["$dir/$name.png", "$dir/$name.svg"] }
+    for path in paths {
+        if std.sys.Fs.exists(path) ?? false { return .Some(path.clone()) }
+    }
+    .None
+}
+
+// A theme can be spread over several roots, and the first index found speaks for all of it.
+priv fn IconShelf.in_theme(mut s: IconShelf, theme: str, name: str, side: i32, depth: u32) -> Option<str> needs { std.sys.Fs } {
+    if depth > DEEPEST || theme.is_empty() || theme.contains("/") { return .None }
+    if !s.read.contains_str(theme) {
+        let index = ""
+        for root in s.roots {
+            if (try std.sys.Fs.read_text("$root/$theme/index.theme")).ok() is .Some(text) {
+                index = text
+                break
+            }
+        }
+        s.read.insert(theme.clone(), read_theme(index))
+    }
+    let known = s.read.get(theme) ?? return .None
+    let best: Option<str> = .None
+    let off = std.i32.MAX
+    for place in known.places {
+        let away = if place.any_size { 0 } else { (place.size - side).abs() }
+        if away >= off { continue }
+        for root in s.roots {
+            let .Some(path) = in_folder("$root/$theme/${place.dir}", name) else { continue }
+            if away == 0 { return .Some(path.clone()) }
+            best = .Some(path)
+            off = away
+            break
+        }
+    }
+    if best is .Some(_) { return best }
+    for parent in known.parents {
+        if parent == "hicolor" { continue }
+        if s.in_theme(parent, name, side, depth + 1) is .Some(path) { return .Some(path.clone()) }
+    }
+    .None
+}

@@ -16,7 +16,6 @@ const WOKE: i32 = 14
 const LOCK_ASKED: i32 = 15
 const DISPLAYS: i32 = 16
 const SOUND_NEWS: i32 = 17
-const SHOT_SAVED: i32 = 20
 const TOUCH_DOWN: i32 = 21
 const TOUCH_UP: i32 = 22
 const TOUCH_MOTION: i32 = 23
@@ -49,9 +48,31 @@ linear struct Loop {
     launcher_start: LauncherStart = .Idle
 }
 
-fn Loop.run(mut l: Loop) -> u8
-    needs { Machine }
-{
+// Looking up icons and writing screenshots goes on beside the loop.
+fn Loop.run(mut l: Loop) -> u8 needs { Machine } {
+    let raw = try { std.os.EpollSys.eventfd(0, std.os.EFD_NONBLOCK_CLOEXEC)? } catch { e => {
+        std.sys.Stdio.eprintln("vampire: $e")
+        return 1
+    } }
+    let bell = std.os.from_raw(raw)
+    l.sockets.queue.listen(raw)
+    let wanted: std.sync.Channel<Errand> = std.sync.Channel.new(0)
+    let finished: std.sync.Channel<Finished> = std.sync.Channel.new(0)
+    let icons = IconShelf.open()
+    let code = scope {
+        let helper = fork { run_errands(icons, wanted, finished, raw) }
+        let code = l.turns(wanted, finished, raw)
+        wanted.close()
+        std.tasks.Task.join_ok(move helper)
+        code
+    }
+    std.sync.Channel.release(move wanted)
+    std.sync.Channel.release(move finished)
+    std.os.close(move bell) ?? ()
+    code
+}
+
+priv fn Loop.turns(mut l: Loop, wanted: std.sync.Channel<Errand>, finished: std.sync.Channel<Finished>, bell: i32) -> u8 needs { Machine } {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
     if l.serve { Wayland.touch_present(Host.has_touch()) }
@@ -68,6 +89,8 @@ fn Loop.run(mut l: Loop) -> u8
             if std.mem.take(mut l.sockets.verdict) is .Some(verdict) && !l.judged(move verdict) { return 0 }
             l.send_bus()
         }
+        for errand in move (std.mem.take(mut l.d.errands)) { let _ = wanted.try_send(move errand) }
+        for done in move (finished_errands(finished, bell)) { l.finished(move done) }
         let now = Host.ticks()
         if l.services.turn(mut l.d, now) { l.d.redraw() }
         if now >= l.second_at {
@@ -121,6 +144,37 @@ fn Loop.run(mut l: Loop) -> u8
         if !l.perform(action) { return 0 }
         for launch in std.mem.take(mut l.d.starting) { let _ = l.start(launch) }
     }
+}
+
+priv fn Loop.finished(mut l: Loop, move done: Finished) needs { Host, Wayland } {
+    match move done {
+        .Icon { name, side, picture } => {
+            let .Some(p) = picture else { return }
+            l.d.keep_icon(name, side, p, l.look.canvas.r)
+            l.d.redraw()
+        },
+        .Saved { path, png, why } => {
+            Wayland.offer(c"image/png", png[..])
+            if why.is_empty() { l.services.notices.post("Screenshot copied and saved", path, Host.ticks()) }
+            else { l.services.notices.post("The screenshot was copied but not saved", why, Host.ticks()) }
+            l.d.redraw_focused()
+        },
+    }
+}
+
+// The icons this frame shows.
+priv fn Loop.want_icons(mut l: Loop, at: u64) {
+    let here = at == l.d.on
+    let c = l.look.canvas
+    let wanted: Vec<(str, i32)> = []
+    wanted.push((l.d.screens[at].owner.icon.clone(), 18))
+    if here && !l.services.notices.popups.is_empty() {
+        let app = l.services.notices.popups[0].app
+        wanted.push((l.d.owner(app, app).icon, 36))
+    }
+    if here { for line in l.d.rows { if !line.from.is_empty() { wanted.push((l.d.owner(line.from, "").icon, 22)) } } }
+    if l.d.monitor_at(at) is .Some(_) { for it in l.d.monitor.busy.list { wanted.push((l.d.owner(it.name, "").icon, 18)) } }
+    for (name, size) in wanted { l.d.want_icon(name, c.px(size)) }
 }
 
 priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
@@ -280,7 +334,7 @@ priv fn Loop.touched(l: Loop, slot: i32) -> u64 {
 }
 
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { Toolkit, Outputs, Wayland, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if Outputs.changed() { l.plug() }
     let local = local_now()
@@ -306,13 +360,13 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if l.d.standalone && idle > 0 && l.d.overlay != .Locked && now - l.input_at > idle { l.lock() }
 }
 
-priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, Shots, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let slot = l.d.screens[at].slot
     let w = l.d.screens[at].w
     let h = l.d.screens[at].h
     let here = at == l.d.on
     let framing = l.d.overlay == .Shoot
-    if !framing { Shots.thaw() }
+    if !framing { l.d.thaw() }
     l.d.screens[at].dirty = false
     if l.d.fade.screen == at { l.d.step_fade(Host.ticks()) }
     if !(l.d.screens[at].usable() || l.d.overlay.secure() || l.d.greeter) { return true }
@@ -332,6 +386,7 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
         l.d.measure_bar(l.look.canvas, at)
         l.d.name_window(l.look.canvas, at, l.serve)
     }
+    l.want_icons(at)
     if here { l.d.draw_day(l.look.canvas) }
     if l.d.monitor_at(at) is .Some(r) { l.d.monitor.draw(l.look.canvas, r) }
     l.services.notices.size = l.d.cfg.font_size
@@ -430,11 +485,6 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             l.pointer.x = -1
             l.pointer.y = -1
             l.pointer.route(l.d)
-        },
-        SHOT_SAVED => {
-            let what = Shots.text().to_str() ?? ""
-            l.services.notices.post(if Shots.ok() { "Screenshot copied and saved" } else { "The screenshot was not saved" }, what, Host.ticks())
-            l.d.redraw_focused()
         },
         SOUND_NEWS => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
         SLEEPING | WOKE | LOCK_ASKED => {
@@ -726,7 +776,7 @@ priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
 }
 
 priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
-    needs { Host, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Toolkit, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let path = user_config_path()
     let (text, stamp, issue) = read_user_config(path)
@@ -747,7 +797,7 @@ priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
     }
 }
 
-priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn Loop.reload(mut l: Loop) needs { Toolkit, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let paths = config_paths()
     l.look.stamp = config_stamp(paths)
     let (loaded, failed) = load_config(paths, if l.d.standalone { SUPER } else { ALT })

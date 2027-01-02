@@ -5,8 +5,8 @@ namespace vampire
 @repr(transparent) @derive(Copy) struct Font { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Engine { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct EventLoop { priv raw: u64 }
-@repr(transparent) @derive(Copy) struct Surface { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Texture { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Surface { priv raw: u64 }
 @repr(C) @derive(Copy) struct BoxF { x: f32, y: f32, w: f32, h: f32 }
 
 @repr(C) @derive(Copy) struct ClipRect { x: i32, y: i32, w: i32, h: i32 }
@@ -64,9 +64,12 @@ extern service Host {
     fn ticks() -> u64 = "SDL_GetTicks"
 
 
-    fn picture(data: [u8], w: i32, h: i32, turn: u32) -> Option<Surface> = "picture_decode"
-    fn free_picture(s: Surface) = "SDL_DestroySurface"
-    fn texture(r: Renderer, s: Surface) -> Option<Texture> = "SDL_CreateTextureFromSurface"
+    fn finish_drawing() = "scene_end"
+    fn forget_drawing(screen: i32) = "scene_forget"
+    fn read_pixels(r: Renderer, part: Option<std.ffi.Ptr<ClipRect>>) -> Option<Surface> = "SDL_RenderReadPixels"
+    fn surface_head(mut to: SurfaceHead, from: Surface, bytes: u64) -> u64 = "memcpy"
+    fn free_surface(s: Surface) = "SDL_DestroySurface"
+    fn convert(w: i32, h: i32, format: u32, from: u64, pitch: i32, to: u32, @ptr mut out: [u32], out_pitch: i32) -> bool = "SDL_ConvertPixels"
     fn sheet(r: Renderer, format: u32, access: i32, w: i32, h: i32) -> Option<Texture> = "SDL_CreateTexture"
     fn target(r: Renderer) -> Option<Texture> = "SDL_GetRenderTarget"
     fn onto(r: Renderer, t: Option<Texture>) -> bool = "SDL_SetRenderTarget"
@@ -92,7 +95,6 @@ extern service Host {
     fn shadow(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, spread: i32, argb: u32) = "scene_shadow"
     fn rim(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, thick: i32, reach: i32, top: u32, low: u32) = "scene_rim"
     fn slope(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, low: u32) = "scene_slope"
-    fn app_icon(r: Renderer, name: [u8], x: i32, y: i32, side: i32) -> bool = "scene_app_icon"
     fn badge(r: Renderer, which: i32, x: i32, y: i32, side: i32) = "scene_badge"
     fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
     fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"
@@ -192,6 +194,7 @@ extern service Outputs {
     fn enable(slot: i32, mode: i32, x: i32, y: i32) -> bool = "out_enable"
     fn disable(slot: i32) = "out_disable"
     fn begin(slot: i32) -> bool = "out_begin"
+    fn painting() -> i32 = "out_painting"
     fn end(slot: i32) -> bool = "out_end"
     fn ready(slot: i32) -> bool = "out_ready"
     fn now() -> u64 = "out_now"
@@ -207,6 +210,7 @@ extern service Outputs {
 
 extern service Wayland {
     fn gpu_buffers() -> bool = "vp_dmabuf"
+    fn offer(kind: std.ffi.CStr, data: [u8]) = "clipboard_offer"
     fn x_display() -> Option<std.ffi.CStr> = "vp_x_display"
     fn scale(factor: i32) = "vp_scale"
     fn appearance(dark: bool) = "vp_appearance"

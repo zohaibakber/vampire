@@ -56,6 +56,9 @@ struct Desktop {
     pressed_window: u64 = 0
     confirm_after: u64 = 0
     caps: bool = false
+    icons: Vec<AppIcon> = []
+    errands: Vec<Errand> = []
+    frozen: Option<Frozen> = .None
     close_after: u64 = 0
     fade: Fade = Fade {}
     now: u64 = 0

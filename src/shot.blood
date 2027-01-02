@@ -3,14 +3,8 @@ namespace vampire
 @derive(Copy, Eq, Show)
 enum Shot { Area, Window, Screen }
 
-extern service Shots {
-    fn freeze(r: Renderer) -> bool = "shot_freeze"
-    fn draw(r: Renderer) = "shot_draw"
-    fn thaw() = "shot_thaw"
-    fn save(x: i32, y: i32, w: i32, h: i32, path: [u8]) -> bool = "shot_save"
-    fn ok() -> bool = "shot_ok"
-    fn text() -> std.ffi.CStr = "shot_text"
-}
+// The screen as it stood when a screenshot was asked for, shown while its area is picked.
+struct Frozen { shot: Photo, shown: Texture }
 
 @derive(Copy)
 struct Framing { from: Option<(i32, i32)> = .None, x: i32 = 0, y: i32 = 0 }
@@ -69,10 +63,24 @@ fn shot_path(folder: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env 
     ""
 }
 
-fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+fn Desktop.freeze(mut d: Desktop, r: Renderer) -> bool needs { Host, Outputs } {
+    d.thaw()
+    Host.finish_drawing()
+    Host.forget_drawing(Outputs.painting())
+    let shot = photo_of(r) ?? return false
+    let shown = shot.texture(r) ?? return false
+    d.frozen = .Some(Frozen { shot, shown })
+    true
+}
+
+fn Desktop.thaw(mut d: Desktop) needs { Host } {
+    if std.mem.take(mut d.frozen) is .Some(f) { Host.free_texture(f.shown) }
+}
+
+fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Host, Outputs, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     d.shoot = .None
     if d.overlay.secure() || d.greeter { return }
-    if !Shots.freeze(r) {
+    if !d.freeze(r) {
         d.notice = "The screenshot could not be taken."
         return
     }
@@ -86,10 +94,13 @@ fn Desktop.take_shot(mut d: Desktop, r: Renderer, shot: Shot) needs { Shots, std
     }
 }
 
-fn Desktop.keep(mut d: Desktop, area: Rect) needs { Shots, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+fn Desktop.keep(mut d: Desktop, area: Rect) needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    let .Some(f) = d.frozen else { return }
+    let shot = f.shot.part(area)
     let path = shot_path(d.cfg.shots)
     if path.is_empty() { d.notice = "The screenshot folder could not be created. Check screenshot.folder in vampire.toml." }
-    else if !Shots.save(area.x, area.y, area.w, area.h, "$path\0") { d.notice = "The screenshot could not be taken." }
+    else if shot.pixels.is_empty() { d.notice = "The screenshot could not be taken." }
+    else { d.errands.push(.Save { shot, path }) }
 }
 
 fn Desktop.framed(mut d: Desktop, kind: i32, e: Event) -> Action {
@@ -104,8 +115,11 @@ fn Desktop.framed(mut d: Desktop, kind: i32, e: Event) -> Action {
     .Redraw
 }
 
-fn Desktop.paint_framing(d: Desktop, c: Canvas, w: i32, h: i32) needs { Host, Shots } {
-    Shots.draw(c.r)
+fn Desktop.paint_framing(d: Desktop, c: Canvas, w: i32, h: i32) needs { Host } {
+    if d.frozen is .Some(f) {
+        let whole = BoxF { x: 0.0, y: 0.0, w: f.shot.w.to_f32(), h: f.shot.h.to_f32() }
+        let _ = Host.draw_texture(c.r, f.shown, whole, whole)
+    }
     let r = d.framing.area() ?? d.frame_at(d.framing.x, d.framing.y)
     let shade = 0x82000000u32
     Host.fill(c.r, 0, 0, w, r.y, shade)

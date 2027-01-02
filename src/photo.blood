@@ -1,0 +1,141 @@
+namespace vampire
+
+// A picture in memory: one 0xAARRGGBB number a pixel, row after row, and `glass` when some of it may be see-through.
+@derive(Eq, Show)
+struct Photo { w: u64, h: u64, glass: bool = false, pixels: Vec<u32> }
+
+fn Photo.blank(w: u64, h: u64, glass: bool) -> Photo { Photo { w, h, glass, pixels: std.Vec.filled(w * h, 0u32) } }
+
+// A level out of `most`, as one out of 255.
+fn eight_bit(level: u32, most: u32) -> u32 { (level * 255 + most / 2) / most }
+
+fn Photo.texture(p: Photo, r: Renderer) -> Option<Texture> needs { Host } {
+    let t = Host.sheet(r, if p.glass { ARGB } else { XRGB }, 0, p.w.to_i32(), p.h.to_i32())?
+    let _ = Host.upload(t, .None, p.pixels[..], p.w.to_i32() * 4)
+    .Some(t)
+}
+
+// SDL's own record of a picture, as far as its pixels.
+@repr(C) @derive(Copy)
+struct SurfaceHead { flags: u32 = 0, format: u32 = 0, w: i32 = 0, h: i32 = 0, pitch: i32 = 0, pixels: u64 = 0 }
+
+// What has been drawn so far.
+fn photo_of(r: Renderer) -> Option<Photo> needs { Host } {
+    let surface = Host.read_pixels(r, .None) ?? return .None
+    defer Host.free_surface(surface)
+    let head = SurfaceHead {}
+    let _ = Host.surface_head(mut head, surface, std.mem.size_of<SurfaceHead>())
+    if head.w < 1 || head.h < 1 { return .None }
+    let out = Photo.blank(head.w.to_u64(), head.h.to_u64(), false)
+    if Host.convert(head.w, head.h, head.format, head.pixels, head.pitch, XRGB, mut out.pixels[..], head.w * 4) { .Some(out) } else { .None }
+}
+
+// The pixels inside `area`, which may reach over the edge.
+fn Photo.part(p: Photo, area: Rect) -> Photo {
+    let left = std.num.clamp(area.x, 0, p.w.to_i32()).to_u64()
+    let top = std.num.clamp(area.y, 0, p.h.to_i32()).to_u64()
+    let right = std.num.clamp(area.x + area.w, left.to_i32(), p.w.to_i32()).to_u64()
+    let low = std.num.clamp(area.y + area.h, top.to_i32(), p.h.to_i32()).to_u64()
+    let out = Photo { w: right - left, h: low - top, glass: p.glass, pixels: Vec.with_capacity((right - left) * (low - top)) }
+    for y in top..low { for c in p.pixels[y * p.w + left..y * p.w + right] { out.pixels.push(c) } }
+    out
+}
+
+// Each colour dimmed by how clear it is, so that mixing neighbours never brings in the colour of an empty pixel.
+fn Photo.dimmed(move p: Photo) -> Photo {
+    if !p.glass { return p }
+    for i in 0..p.pixels.len() {
+        let c = p.pixels[i]
+        let alpha = c >> 24
+        if alpha == 255 { continue }
+        let even = (c & PAIR) * alpha + 0x00800080
+        let odd = (c >> 8 & 255) * alpha + 128
+        p.pixels[i] = alpha << 24 | (even + (even >> 8 & PAIR)) >> 8 & PAIR | (odd + (odd >> 8)) & 0xFF00
+    }
+    p
+}
+
+// In the middle of a square, as large as fits.
+fn Photo.squared(move p: Photo, side: u64) -> Photo {
+    let most = std.num.max(p.w, p.h)
+    let (w, h) = (std.num.max(1, (p.w * side + most / 2) / most), std.num.max(1, (p.h * side + most / 2) / most))
+    let inner = p.within(w, h)
+    if inner.w != w || inner.h != h { inner = inner.resized(w, h) }
+    if w == side && h == side { return inner }
+    let out = Photo.blank(side, side, true)
+    for y in 0..h { for x in 0..w { out.pixels[(y + (side - h) / 2) * side + x + (side - w) / 2] = inner.pixels[y * w + x] | if inner.glass { 0 } else { 0xFF000000 } } }
+    out
+}
+
+// Not larger than `w` by `h`. Halving first keeps every pixel's share in the result.
+fn Photo.within(move p: Photo, w: u64, h: u64) -> Photo {
+    while p.w >= 2 * w && p.h >= 2 * h { p = p.halved() }
+    if p.w > w || p.h > h { p.resized(std.num.min(w, p.w), std.num.min(h, p.h)) } else { p }
+}
+
+// The channels of two pixels are worked on at once, each with room for what it carries.
+priv const PAIR: u32 = 0x00FF00FF
+
+priv fn Photo.halved(p: Photo) -> Photo {
+    let (w, h) = (p.w / 2, p.h / 2)
+    let out: Vec<u32> = Vec.with_capacity(w * h)
+    for y in 0..h {
+        let top = p.pixels[2 * y * p.w..(2 * y + 1) * p.w]
+        let low = p.pixels[(2 * y + 1) * p.w..(2 * y + 2) * p.w]
+        for x in 0..w {
+            let (a, b, c, d) = (top[2 * x], top[2 * x + 1], low[2 * x], low[2 * x + 1])
+            let even = (a & PAIR) + (b & PAIR) + (c & PAIR) + (d & PAIR) + 0x00020002
+            let odd = (a >> 8 & PAIR) + (b >> 8 & PAIR) + (c >> 8 & PAIR) + (d >> 8 & PAIR) + 0x00020002
+            out.push(even >> 2 & PAIR | (odd >> 2 & PAIR) << 8)
+        }
+    }
+    Photo { w, h, glass: p.glass, pixels: out }
+}
+
+// `b`'s share of the mix is out of 256.
+priv fn mixed(a: u32, b: u32, share: u32) -> u32 {
+    let even = (a & PAIR) * (256 - share) + (b & PAIR) * share
+    let odd = (a >> 8 & PAIR) * (256 - share) + (b >> 8 & PAIR) * share
+    even >> 8 & PAIR | odd & 0xFF00FF00
+}
+
+// Where the middle of pixel `i` of `to` falls among `from`: the pixel before it, and how far on it is out of 256.
+priv fn share_of(i: u64, from: u64, to: u64) -> (u64, u32) {
+    let at = ((2 * i + 1) * from * 128 / to).saturating_sub(128)
+    (std.num.min(at / 256, from - 1), (at % 256).to_u32())
+}
+
+priv fn Photo.resized(p: Photo, w: u64, h: u64) -> Photo {
+    let across: Vec<(u64, u32)> = [share_of(x, p.w, w) for x in 0..w]
+    let out: Vec<u32> = Vec.with_capacity(w * h)
+    for y in 0..h {
+        let (row, down) = share_of(y, p.h, h)
+        let top = p.pixels[row * p.w..(row + 1) * p.w]
+        let next = std.num.min(row + 1, p.h - 1)
+        let low = p.pixels[next * p.w..(next + 1) * p.w]
+        for (x, right) in across {
+            let after = std.num.min(x + 1, p.w - 1)
+            out.push(mixed(mixed(top[x], top[after], right), mixed(low[x], low[after], right), down))
+        }
+    }
+    Photo { w, h, glass: p.glass, pixels: out }
+}
+
+// Stood the right way up, as a camera notes it: 1 is upright already, and 2 to 8 are the other ways to hold it.
+fn Photo.upright(move p: Photo, turn: u32) -> Photo {
+    if turn < 2 || turn > 8 { return p }
+    let aside = turn >= 5
+    let from_right = turn is 2 | 3 | 7 | 8
+    let from_below = turn is 3 | 4 | 6 | 7
+    let (w, h) = if aside { (p.h, p.w) } else { (p.w, p.h) }
+    let out: Vec<u32> = Vec.with_capacity(w * h)
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = if aside { (y, x) } else { (x, y) }
+            let column = if from_right { p.w - 1 - a } else { a }
+            let row = if from_below { p.h - 1 - b } else { b }
+            out.push(p.pixels[row * p.w + column])
+        }
+    }
+    Photo { w, h, glass: p.glass, pixels: out }
+}

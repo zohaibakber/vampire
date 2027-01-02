@@ -14,7 +14,7 @@ fn Desktop.hint(d: Desktop) -> str {
     hint
 }
 
-fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland, Shots } {
+fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
     let t = c.t
     let w = d.screens[at].w
     let h = d.screens[at].h
@@ -312,7 +312,7 @@ priv fn Desktop.paint_line(d: Desktop, c: Canvas, b: Rect, line: Row, icon: Icon
     let t = c.t
     let mark = Rect { x: b.x + c.px(8), w: c.px(22), ..b }
     if line.from.is_empty() { c.icon(mark, 17, if line.on { t.text } else { t.muted }, line.icon ?? icon) }
-    else { c.owner_icon(mark, 22, d.owner(line.from, "")) }
+    else { c.owner_icon(mark, 22, d.owner(line.from, ""), d) }
     let right = b.x + b.w - c.px(11)
     if line.switch {
         let at = Rect { x: right - c.px(34), y: b.y + (b.h - c.px(20)) / 2, w: c.px(34), h: c.px(20) }

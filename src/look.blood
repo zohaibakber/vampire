@@ -67,7 +67,7 @@ fn Canvas.firm(c: Canvas) -> Canvas { Canvas { font: c.strong ?? c.font, ..c } }
 fn Canvas.caption(c: Canvas) -> Canvas { Canvas { font: c.small ?? c.font, ..c } }
 fn Canvas.keycaps(c: Canvas) -> Canvas { Canvas { font: c.caps ?? c.font, ..c } }
 
-fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
+fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, Pictures, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
         let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, TEXT), true) else { return false }
@@ -89,8 +89,7 @@ fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     let next: Option<Texture> = .None
     if cfg.wallpaper != "none" && cfg.wallpaper != FOLDS {
         let .Some(picture) = open_picture(cfg.wallpaper, WALLPAPER_MOST, WALLPAPER_MOST) else { return false }
-        defer Host.free_picture(picture)
-        next = Host.texture(s.canvas.r, picture)
+        next = picture.texture(s.canvas.r)
         if next is .None { return false }
     }
     s.trim([])

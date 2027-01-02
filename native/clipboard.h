@@ -13,7 +13,7 @@ typedef struct {
 bool clipboard_init(struct wl_display *display);
 void clipboard_drag_host(const DragHost *host);
 void clipboard_focus(struct wl_resource *surface);
-void clipboard_offer(const char *mime, void *data, size_t size);
+void clipboard_offer(const char *mime, const void *bytes, size_t size);
 void clipboard_finish(void);
 
 bool clipboard_dragging(void);

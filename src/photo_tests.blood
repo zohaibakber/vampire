@@ -1,0 +1,107 @@
+namespace vampire
+
+priv fn png_of(w: u32, h: u32, depth: u8, kind: u8, laced: u8, palette: [u8], clear: [u8], rows: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = PNG_MARK[..].to_vec()
+    let head: Vec<u8> = []
+    put_be32(mut head, w)
+    put_be32(mut head, h)
+    head.push_bytes([depth, kind, 0, 0, laced])
+    put_chunk(mut out, "IHDR", head)
+    if palette.len() > 0 { put_chunk(mut out, "PLTE", palette) }
+    if clear.len() > 0 { put_chunk(mut out, "tRNS", clear) }
+    put_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(rows))
+    put_chunk(mut out, "IEND", [])
+    out
+}
+
+test "what is written as PNG reads back the same" {
+    let pixels: Vec<u32> = []
+    for y in 0..37u32 { for x in 0..53u32 { pixels.push(0xFF000000 | (x * y) % 251 << 16 | (x * 5) % 256 << 8 | y * 7 % 256) } }
+    let .Some(p) = read_png(write_png(pixels, 53, 37)) else { fail std.Malformed { at: 0 } }
+    assert p.w == 53 && p.h == 37 && !p.glass && p.pixels == pixels
+}
+
+test "each filter adds back what it took away" {
+    let rows: [u8] = [0, 10, 20, 30, 1, 1, 1, 1, 2, 1, 1, 1, 3, 4, 5, 6, 4, 2, 2, 250]
+    let .Some(p) = read_png(png_of(3, 5, 8, 0, 0, [], [], rows)) else { fail std.Malformed { at: 0 } }
+    let levels: Vec<u32> = [c & 255 for c in p.pixels]
+    assert levels == [10, 20, 30, 1, 2, 3, 2, 3, 4, 5, 9, 12, 7, 11, 6]
+}
+
+test "colours, grays and palettes of any depth come out as the same pixels" {
+    let .Some(deep) = read_png(png_of(1, 1, 16, 2, 0, [], [0, 9, 0, 9, 0, 9], [0, 255, 255, 128, 0, 0, 9])) else { fail std.Malformed { at: 0 } }
+    assert deep.pixels == [0xFFFF8000u32] && deep.glass
+    let .Some(gone) = read_png(png_of(1, 1, 16, 2, 0, [], [0, 9, 0, 9, 0, 9], [0, 0, 9, 0, 9, 0, 9])) else { fail std.Malformed { at: 0 } }
+    assert gone.pixels[0] >> 24 == 0
+    let .Some(few) = read_png(png_of(4, 1, 2, 3, 0, [1, 2, 3, 4, 5, 6], [128], [0, 0b00_01_10_00])) else { fail std.Malformed { at: 0 } }
+    assert few.pixels == [0x80010203u32, 0xFF040506, 0xFF000000, 0x80010203] && few.glass
+    let .Some(soft) = read_png(png_of(1, 1, 16, 4, 0, [], [], [0, 128, 0, 64, 0])) else { fail std.Malformed { at: 0 } }
+    assert soft.pixels == [0x40808080u32]
+}
+
+test "an interlaced picture fills in from all seven passes" {
+    // Two by two touches passes one, six and seven.
+    let .Some(p) = read_png(png_of(2, 2, 8, 0, 1, [], [], [0, 1, 0, 2, 0, 3, 4])) else { fail std.Malformed { at: 0 } }
+    assert p.pixels == [0xFF010101u32, 0xFF020202, 0xFF030303, 0xFF040404]
+}
+
+test "a damaged picture is refused or read, and never ends the desktop" {
+    let (pngs, bmps) = (0u64, 0u64)
+    let whole = png_of(9, 7, 4, 3, 1, [9, 9, 9, 200, 0, 0], [7], Vec.filled(49, 1u8))
+    for at in 0..whole.len() {
+        let _ = read_png(whole[..at])
+        for value in [0u8, 1, 127, 255] {
+            let bad = whole.clone()
+            bad[at] = value
+            if read_png(bad) is .Some(p) {
+                pngs += 1
+                assert p.pixels.len() == p.w * p.h
+            }
+        }
+    }
+    let bmp = bmp_of(8, 1, [3, 7, 0, 3, 1, 2, 3, 0, 0, 0, 0, 2, 1, 1, 2, 5, 0, 1])
+    for at in 0..bmp.len() {
+        let _ = read_bmp(bmp[..at])
+        for value in [0u8, 1, 127, 255] {
+            let bad = bmp.clone()
+            bad[at] = value
+            if read_bmp(bad) is .Some(p) {
+                bmps += 1
+                assert p.pixels.len() == p.w * p.h
+            }
+        }
+    }
+    assert pngs > 0 && bmps > 0
+}
+
+// Four by three, with a palette of eight.
+priv fn bmp_of(depth: u32, packing: u32, pixels: [u8]) -> Vec<u8> {
+    let out = std.bytes.of_str("BM")
+    for n in [0u32, 0, 54 + 32, 40, 4, 3, 1 | depth << 16, packing, 0, 0, 0, 8, 0] { put_le32(mut out, n) }
+    for i in 0..8u32 { put_le32(mut out, i * 0x010101) }
+    out.push_bytes(pixels)
+    out
+}
+
+test "a BMP reads from its last row up, plain or packed in runs" {
+    let .Some(plain) = read_bmp(bmp_of(8, 0, [1, 2, 3, 4, 5, 6, 7, 0, 1, 1, 1, 1])) else { fail std.Malformed { at: 0 } }
+    assert [c & 255 for c in plain.pixels] == [1u32, 1, 1, 1, 5, 6, 7, 0, 1, 2, 3, 4]
+    let .Some(packed) = read_bmp(bmp_of(8, 1, [3, 7, 0, 0, 0, 3, 1, 2, 3, 0, 0, 0, 0, 2, 1, 0, 2, 5, 0, 1])) else { fail std.Malformed { at: 0 } }
+    assert [c & 255 for c in packed.pixels] == [0u32, 5, 5, 0, 1, 2, 3, 0, 7, 7, 7, 0]
+    let .Some(pairs) = read_bmp(bmp_of(4, 2, [4, 0x12, 0, 0, 0, 3, 0x34, 0x50, 0, 1])) else { fail std.Malformed { at: 0 } }
+    assert [c & 255 for c in pairs.pixels] == [0u32, 0, 0, 0, 3, 4, 5, 0, 1, 2, 1, 2]
+}
+
+test "a photo shrinks to its place without losing its average" {
+    let p = Photo { w: 4, h: 2, pixels: [0xFF000000, 0xFF000000, 0xFF0000FF, 0xFF0000FF, 0xFF000000, 0xFF000000, 0xFF0000FF, 0xFF0000FF] }
+    assert p.clone().within(2, 1).pixels == [0xFF000000u32, 0xFF0000FF]
+    assert p.clone().within(4, 2) == p
+    let odd = p.within(3, 2)
+    assert odd.w == 3 && odd.h == 2 && odd.pixels[0] == 0xFF000000 && odd.pixels[1] & 255 > 125 && odd.pixels[1] & 255 < 130 && odd.pixels[2] & 255 == 255
+}
+
+test "a photo is stood upright from every way a camera is held" {
+    let p = Photo { w: 2, h: 2, pixels: [1, 2, 3, 4] }
+    let ways: [[u32; 4]; 8] = [[1, 2, 3, 4], [2, 1, 4, 3], [4, 3, 2, 1], [3, 4, 1, 2], [1, 3, 2, 4], [3, 1, 4, 2], [4, 2, 3, 1], [2, 4, 1, 3]]
+    for turn in 1..=8u32 { assert p.clone().upright(turn).pixels[..] == ways[turn.to_u64() - 1][..] }
+}

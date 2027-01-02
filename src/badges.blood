@@ -72,14 +72,6 @@ fn Desktop.owner(d: Desktop, app: str, title: str) -> Owner {
     Owner { name: if !title.is_empty() { title.clone() } else if !app.is_empty() { app.clone() } else { "Window" }, badge }
 }
 
-// The icon the app brought with it, or Vampire's own picture for its kind.
-fn Canvas.owner_icon(c: Canvas, b: Rect, size: i32, owner: Owner) needs { Host } {
-    let side = c.px(size)
-    if owner.icon.is_empty() || !Host.app_icon(c.r, owner.icon, b.x + (b.w - side) / 2, b.y + (b.h - side) / 2, side) {
-        c.badge(b, size, owner.badge, owner.name)
-    }
-}
-
 fn Canvas.badge(c: Canvas, b: Rect, size: i32, badge: Badge, name: str) needs { Host } {
     match badge {
         .Picture { of } => c.picture(b, size, of),

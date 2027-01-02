@@ -457,7 +457,7 @@ fn Notices.paint(n: Notices, c: Canvas, area: Rect, d: Desktop) needs { Host } {
     c.floating(card, R_CARD)
     let note = n.popups[0]
     let face = Rect { x: card.x + n.px(15), y: card.y + n.px(16), w: n.px(36), h: n.px(36) }
-    if note.remote && note.urgency != URGENCY_CRITICAL { c.owner_icon(face, 36, d.owner(note.app, note.app)) }
+    if note.remote && note.urgency != URGENCY_CRITICAL { c.owner_icon(face, 36, d.owner(note.app, note.app), d) }
     else {
         c.key(inset(face, n.px(1)), 9)
         if note.remote { c.icon(face, 19, t.danger(), .Info) } else { c.icon(face, 18, t.text, .Mark) }

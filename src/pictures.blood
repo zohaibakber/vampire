@@ -1,10 +1,26 @@
 namespace vampire
 
-shareable extern service Pictures {
-    fn decode(data: [u8], w: i32, h: i32, turn: u32) -> Option<Surface> = "picture_decode"
+@repr(transparent) @derive(Copy) struct JpegReader { priv raw: u64 }
+
+shareable extern service TurboJpeg {
+    fn open(kind: i32) -> Option<JpegReader> = "tj3Init"
+    fn close(j: JpegReader) = "tj3Destroy"
+    fn set(j: JpegReader, what: i32, value: i32) -> i32 = "tj3Set"
+    fn get(j: JpegReader, what: i32) -> i32 = "tj3Get"
+    fn header(j: JpegReader, data: [u8]) -> i32 = "tj3DecompressHeader"
+    // Two 32-bit numbers side by side, the upper half of the fraction first.
+    fn scale(j: JpegReader, by: u64) -> i32 = "tj3SetScalingFactor"
+    fn decode(j: JpegReader, data: [u8], @ptr mut out: [u32], pitch: i32, format: i32) -> i32 = "tj3Decompress8"
+    fn trouble(j: JpegReader) -> i32 = "tj3GetErrorCode"
 }
 
-priv const PIXELS_MOST: u64 = 40000000
+shareable extern service WebP {
+    fn decode(data: [u8], @ptr mut out: [u32], bytes: u64, pitch: i32) -> Option<std.ffi.Ptr<u8>> = "WebPDecodeBGRAInto"
+}
+
+layer Pictures = { TurboJpeg, WebP }
+
+const PIXELS_MOST: u64 = 40000000
 priv const JPEG_PIXELS_MOST: u64 = 250000000
 const PICTURE_MOST: u64 = 67108864
 
@@ -30,21 +46,100 @@ fn fit(w: i32, h: i32, box_w: i32, box_h: i32) -> (i32, i32) {
     }
 }
 
-fn Frame.decode(f: Frame, data: [u8], box_w: i32, box_h: i32) -> Option<Surface> needs { Pictures } {
+fn Frame.decode(f: Frame, data: [u8], box_w: i32, box_h: i32) -> Option<Photo> needs { Pictures } {
     if !f.decodable(data.len()) { return .None }
     let (w, h) = fit(f.w.to_i32(), f.h.to_i32(), box_w, box_h)
-    Pictures.decode(data, w, h, f.turn)
+    f.read(data, w.to_u64(), h.to_u64())
 }
 
-fn open_picture(path: str, box_w: i32, box_h: i32) -> Option<Surface> needs { Host, std.sys.Fs } {
+fn open_picture(path: str, box_w: i32, box_h: i32) -> Option<Photo> needs { Pictures, std.sys.Fs } {
     try {
         let file = std.sys.Fs.resolve(path)?
         let data = std.sys.Fs.read_regular_bounded_nofollow(file, PICTURE_MOST)?
         let .Some(f) = measure(data) else { return .None }
-        if !f.decodable(data.len()) { return .None }
-        let (w, h) = fit(f.w.to_i32(), f.h.to_i32(), box_w, box_h)
-        return Host.picture(data, w, h, f.turn)
+        return f.decode(data, box_w, box_h)
     } catch { std.sys.IoError { .. } => return .None }
+}
+
+// Upright, and within `w` by `h`.
+priv fn Frame.read(f: Frame, data: [u8], w: u64, h: u64) -> Option<Photo> needs { Pictures } {
+    let (wide, tall) = if f.turn >= 5 { (h, w) } else { (w, h) }
+    let p = if f.jpeg { read_jpeg(data, wide, tall)? }
+        else if data[0] == 'R' { read_webp(data)? }
+        else if data[0] == 'B' { read_bmp(data)? }
+        else { read_png(data)? }
+    .Some(p.within(wide, tall).upright(f.turn))
+}
+
+// turbojpeg's own numbers.
+priv const DECOMPRESS: i32 = 1
+priv const JPEG_WIDE: i32 = 5
+priv const JPEG_TALL: i32 = 6
+priv const COLOUR_SPACE: i32 = 8
+priv const SCAN_LIMIT: i32 = 13
+priv const MEMORY_LIMIT: i32 = 23
+priv const BGRX: i32 = 3
+priv const CMYK: i32 = 11
+priv const INK_SPACE: i32 = 3
+priv const INK_SPACE_TOO: i32 = 4
+priv const FATAL: i32 = 1
+
+priv fn read_jpeg(data: [u8], w: u64, h: u64) -> Option<Photo> needs { TurboJpeg } {
+    let j = TurboJpeg.open(DECOMPRESS) ?? return .None
+    defer TurboJpeg.close(j)
+    if TurboJpeg.set(j, MEMORY_LIMIT, 512) != 0 || TurboJpeg.set(j, SCAN_LIMIT, 100) != 0 || TurboJpeg.header(j, data) != 0 { return .None }
+    let (full_w, full_h) = (TurboJpeg.get(j, JPEG_WIDE).to_u64(), TurboJpeg.get(j, JPEG_TALL).to_u64())
+    let space = TurboJpeg.get(j, COLOUR_SPACE)
+    let inks = space == INK_SPACE || space == INK_SPACE_TOO
+    // A photo far larger than its place is decoded at so many eighths of its size, which is much quicker.
+    let eighths = 1u64
+    while eighths < 8 && (eighths_of(full_w, eighths) < w || eighths_of(full_h, eighths) < h) { eighths += 1 }
+    if TurboJpeg.scale(j, lowest_terms(eighths)) != 0 { return .None }
+    let p = Photo.blank(eighths_of(full_w, eighths), eighths_of(full_h, eighths), false)
+    if TurboJpeg.decode(j, data, mut p.pixels[..], p.w.to_i32() * 4, if inks { CMYK } else { BGRX }) != 0 && TurboJpeg.trouble(j) == FATAL { return .None }
+    if inks { for i in 0..p.pixels.len() { p.pixels[i] = from_inks(p.pixels[i]) } }
+    .Some(p)
+}
+
+// The library knows 1/2 but not 4/8.
+priv fn lowest_terms(eighths: u64) -> u64 {
+    let twos = std.num.min(eighths.trailing_zeros(), 3)
+    (8u64 >> twos) << 32 | eighths >> twos
+}
+
+priv fn eighths_of(side: u64, n: u64) -> u64 { (side * n + 7) / 8 }
+
+// Cyan, magenta, yellow and black, each stored as how much light it lets through.
+priv fn from_inks(four: u32) -> u32 {
+    let black = four >> 24
+    (four & 255) * black / 255 << 16 | (four >> 8 & 255) * black / 255 << 8 | (four >> 16 & 255) * black / 255
+}
+
+// A moving WebP shows its first picture.
+priv fn read_webp(data: [u8]) -> Option<Photo> needs { WebP } {
+    let f = measure_webp(data)?
+    let (w, h) = if f.turn >= 5 { (f.h.to_u64(), f.w.to_u64()) } else { (f.w.to_u64(), f.h.to_u64()) }
+    let still = if same_bytes(data[12..16], "VP8X") && data[20] & 2 != 0 { first_still(data, w, h)? } else { data }
+    let glass = if same_bytes(data[12..16], "VP8X") { data[20] & 16 != 0 } else { same_bytes(data[12..16], "VP8L") && data[24] & 16 != 0 }
+    let p = Photo.blank(w, h, glass)
+    if WebP.decode(still, mut p.pixels[..], w * h * 4, w.to_i32() * 4) is .None { .None } else { .Some(p) }
+}
+
+// The first frame of a moving WebP, when it covers the whole picture.
+priv fn first_still(b: [u8], w: u64, h: u64) -> Option<[u8]> {
+    let at = 12u64
+    while at + 8 <= b.len() {
+        let size = std.bytes.load_u32_le(b, at + 4).to_u64()
+        if size > b.len() - at - 8 { return .None }
+        if same_bytes(b[at..at + 4], "ANMF") {
+            if size < 24 { return .None }
+            let wide = (std.bytes.load_u32_le(b, at + 14) & 0xFFFFFF).to_u64() + 1
+            let tall = (std.bytes.load_u32_le(b, at + 17) & 0xFFFFFF).to_u64() + 1
+            return if wide == w && tall == h { .Some(b[at + 24..at + 8 + size]) } else { .None }
+        }
+        at += 8 + size + size % 2
+    }
+    .None
 }
 
 priv fn same_bytes(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) == .Equal }
@@ -133,12 +228,12 @@ priv fn exif_turn(b: [u8]) -> u32 {
     1
 }
 
-struct WallpaperPreview { path: str, picture: Option<Surface> }
+struct WallpaperPreview { path: str, picture: Option<Photo> }
 
 fn load_wallpapers(wants: std.sync.Channel<str>, seen: std.sync.Channel<WallpaperPreview>) needs { Pictures, std.sys.Fs } {
     loop {
         let .Ok(path) = try wants.recv() else { break }
-        let picture: Option<Surface> = .None
+        let picture: Option<Photo> = .None
         if (try std.sys.Fs.resolve(path)) is .Ok(file)
             && (try std.sys.Fs.read_regular_bounded_nofollow(file, PICTURE_MOST)) is .Ok(data)
             && measure(data) is .Some(frame) {

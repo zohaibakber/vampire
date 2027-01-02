@@ -135,7 +135,7 @@ fn SettingsApp.change(mut app: SettingsApp, at: TomlKey, value: str) { app.due.p
 
 fn SettingsApp.reset(mut app: SettingsApp, at: TomlKey) { app.due.push(.Remove { at: at.clone() }) }
 
-priv fn SettingsApp.save_due(mut app: SettingsApp, mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
+priv fn SettingsApp.save_due(mut app: SettingsApp, mut u: Ui) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     if app.due.is_empty() { return }
     let changes = std.mem.take(mut app.due)
     let confirm = std.mem.take(mut app.confirm_next)
@@ -178,7 +178,7 @@ priv fn SettingsApp.save_due(mut app: SettingsApp, mut u: Ui) needs { Host, std.
     }
 }
 
-priv fn SettingsApp.do_undo(mut app: SettingsApp, mut u: Ui) needs { Host, std.sys.Fs, std.sys.Env } {
+priv fn SettingsApp.do_undo(mut app: SettingsApp, mut u: Ui) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     if app.undo.is_empty() { return }
     let entry = app.undo[app.undo.len() - 1]
     let (now, _, _) = read_user_config(app.user_path)
@@ -394,7 +394,7 @@ priv fn SettingsApp.draw_capture(mut app: SettingsApp, mut u: Ui) needs { Host }
 }
 
 // A file that cannot be read is said where the settings would be.
-priv fn SettingsApp.draw_trouble(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn SettingsApp.draw_trouble(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Toolkit, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let .Some(err) = app.parse_issue else { return }
     let t = u.theme()
     let line = err.line
@@ -432,7 +432,7 @@ priv fn SettingsApp.leave(mut app: SettingsApp) {
 }
 
 priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>)
-    needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { Toolkit, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if app.parse_issue is .Some(_) {
         app.draw_trouble(mut u, mut c)
@@ -540,9 +540,8 @@ priv fn SettingsApp.collect(mut app: SettingsApp, u: Ui, seen: std.sync.Channel<
         for i in 0..app.thumbs.len() {
             if app.thumbs[i].path != found.path { continue }
             app.thumbs[i].step = .Read
-            if found.picture is .Some(surface) { app.thumbs[i].tex = Host.texture(u.s.canvas.r, surface) }
+            if found.picture is .Some(picture) { app.thumbs[i].tex = picture.texture(u.s.canvas.r) }
         }
-        if found.picture is .Some(surface) { Host.free_picture(surface) }
     }
 }
 

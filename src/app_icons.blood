@@ -1,0 +1,76 @@
+namespace vampire
+
+// App icons at the sizes the desktop shows them. Each is looked up and drawn once, away from the screen's own thread.
+
+@repr(transparent) @derive(Copy) struct SvgPicture { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct CairoSurface { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Cairo { priv raw: u64 }
+
+shareable extern service Svg {
+    fn open(data: [u8], why: Option<std.ffi.Ptr<u8>>) -> Option<SvgPicture> = "rsvg_handle_new_from_data"
+    fn draw(s: SvgPicture, to: Cairo, @ptr place: [f64], why: Option<std.ffi.Ptr<u8>>) -> i32 = "rsvg_handle_render_document"
+    fn close(s: SvgPicture) = "g_object_unref"
+    fn surface(format: i32, w: i32, h: i32) -> CairoSurface = "cairo_image_surface_create"
+    fn free_surface(s: CairoSurface) = "cairo_surface_destroy"
+    fn finish(s: CairoSurface) = "cairo_surface_flush"
+    fn pixels(s: CairoSurface) -> Option<std.ffi.Ptr<u32>> = "cairo_image_surface_get_data"
+    fn cairo(s: CairoSurface) -> Cairo = "cairo_create"
+    fn free_cairo(c: Cairo) = "cairo_destroy"
+    fn trouble(c: Cairo) -> i32 = "cairo_status"
+    fn copy(@ptr mut out: [u32], from: std.ffi.Ptr<u32>, bytes: u64) -> u64 = "memcpy"
+}
+
+priv const ICON_MOST: u64 = 8 << 20
+
+// Square, with its colours already dimmed by how clear they are.
+fn IconShelf.draw(mut s: IconShelf, name: str, side: i32) -> Option<Photo> needs { Svg, std.sys.Fs } {
+    let path = s.find(name, side) ?? return .None
+    let data = (try std.sys.Fs.read_regular_bounded(path, ICON_MOST)).ok() ?? return .None
+    if path.ends_with(".svg") { draw_svg(data, side) } else { .Some((read_png(data) ?? return .None).dimmed().squared(side.to_u64())) }
+}
+
+priv fn draw_svg(data: [u8], side: i32) -> Option<Photo> needs { Svg } {
+    let svg = Svg.open(data, .None) ?? return .None
+    defer Svg.close(svg)
+    let surface = Svg.surface(0, side, side)
+    defer Svg.free_surface(surface)
+    let to = Svg.cairo(surface)
+    defer Svg.free_cairo(to)
+    let drawn = Svg.draw(svg, to, [0.0, 0.0, side.to_f64(), side.to_f64()], .None) != 0 && Svg.trouble(to) == 0
+    Svg.finish(surface)
+    let from = Svg.pixels(surface) ?? return .None
+    if !drawn { return .None }
+    let out = Photo.blank(side.to_u64(), side.to_u64(), true)
+    let bytes = out.pixels.len() * 4
+    let _ = Svg.copy(mut out.pixels[..], from, bytes)
+    .Some(out)
+}
+
+struct AppIcon { name: str, side: i32, picture: Option<Texture> = .None }
+
+// Asks for an icon that has not been looked for yet.
+fn Desktop.want_icon(mut d: Desktop, name: str, side: i32) {
+    if name.is_empty() || name.len() > 4096 || side < 1 || side > 128 { return }
+    if d.icons.find_index({ i => i.side == side && i.name == name }) is .Some(_) { return }
+    d.icons.push(AppIcon { name: name.clone(), side })
+    d.errands.push(.Icon { name: name.clone(), side })
+}
+
+fn Desktop.keep_icon(mut d: Desktop, name: str, side: i32, picture: Photo, r: Renderer) needs { Host } {
+    let i = d.icons.find_index({ i => i.side == side && i.name == name }) ?? return
+    d.icons[i].picture = picture.texture(r)
+    if d.icons[i].picture is .Some(t) { let _ = Host.opaque(t, DIMMED) }
+}
+
+// SDL's name for colours that are already dimmed by how clear they are.
+priv const DIMMED: u32 = 0x10
+
+// The icon the app brought with it, or Vampire's own picture for its kind.
+fn Canvas.owner_icon(c: Canvas, b: Rect, size: i32, owner: Owner, d: Desktop) needs { Host } {
+    let side = c.px(size)
+    let found = d.icons.find_index({ i => i.side == side && i.name == owner.icon })
+    if found is .Some(i) && d.icons[i].picture is .Some(t) {
+        let whole = BoxF { x: 0.0, y: 0.0, w: side.to_f32(), h: side.to_f32() }
+        let _ = Host.draw_texture(c.r, t, whole, BoxF { x: (b.x + (b.w - side) / 2).to_f32(), y: (b.y + (b.h - side) / 2).to_f32(), ..whole })
+    } else { c.badge(b, size, owner.badge, owner.name) }
+}

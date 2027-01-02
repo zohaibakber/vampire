@@ -36,7 +36,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
 }
 
 // What a window of Vampire's own needs.
-layer Toolkit = { Host, Fonts, Linux, Xkb, Pictures }
+layer Toolkit = { Host, Ink.Live, Fonts, Linux, Xkb, Pictures }
 
 // What the running desktop may reach. Settings and the small commands get less.
 layer Machine = { Toolkit, Outputs, Wayland, Svg, std.tasks.PoolTasks, std.sys.Host, std.os.EpollSys, std.os.Libc }
@@ -124,7 +124,8 @@ priv fn run(mode: Mode) -> u8
     if !Host.fonts() { return host_error() }
     defer Host.quit_fonts()
     let .Some(engine) = Host.engine(r) else { return host_error() }
-    defer Host.destroy_engine(engine)
+    Ink.open(r, engine)
+    defer Ink.close()
     if !Outputs.start(win, r) { return host_error() }
     defer Outputs.stop()
 
@@ -142,7 +143,7 @@ priv fn run(mode: Mode) -> u8
     let problems = loaded.problems.clone()
     let .Some(font) = open_font(cfg.font, points(cfg.font_size, TEXT), .Regular) else { return host_error() }
     let look = Look {
-        normal, canvas: Canvas { size: cfg.font_size, r, font, engine, t: cfg.theme }
+        normal, canvas: Canvas { size: cfg.font_size, r, font, t: cfg.theme }
         stamp: config_stamp(paths)
         family: cfg.font.clone(), size: cfg.font_size, wallpaper: FOLDS, light: cfg.theme.light()
     }

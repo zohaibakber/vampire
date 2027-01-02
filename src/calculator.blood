@@ -189,7 +189,7 @@ fn Calculator.button_rect(calc: Calculator, area: Rect, i: u64) -> Rect {
     inset(Rect { x: left, y: upper, w: right - left, h: lower - upper }, gap)
 }
 
-fn Calculator.paint(calc: Calculator, c: Canvas, area: Rect) needs { Host } {
+fn Calculator.paint(calc: Calculator, c: Canvas, area: Rect) needs { Host, Ink } {
     let t = c.t
     let (body, top) = calc.body(area)
     let end = body.x + body.w - c.px(6)

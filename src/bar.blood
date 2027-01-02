@@ -142,7 +142,7 @@ fn document(title: str, app: str) -> str {
     if std.text.eq_ignore_ascii_case(title, app) { "" } else { title.clone() }
 }
 
-fn Canvas.feedback(c: Canvas, d: Desktop, b: Rect, action: Action, active: bool) needs { Host } {
+fn Canvas.feedback(c: Canvas, d: Desktop, b: Rect, action: Action, active: bool) needs { Ink } {
     let reachable = d.overlay == .None || (popover(d.overlay) && action is .Show { overlay } && popover(overlay))
     let over = reachable && d.hover == action && action != .Ignore
     if active { c.key(b, R_CONTROL) }
@@ -163,7 +163,7 @@ priv fn Desktop.focused_owner(d: Desktop, id: u64, serve: bool) -> Owner needs {
 }
 
 // A workspace's tiles as they lie, the one in use brightest.
-priv fn Desktop.map(d: Desktop, c: Canvas, at: u64, i: u64, b: Rect, showing: bool) needs { Host } {
+priv fn Desktop.map(d: Desktop, c: Canvas, at: u64, i: u64, b: Rect, showing: bool) needs { Ink } {
     let t = c.t
     let (w, h) = (c.px(MAP_W), c.px(MAP_H))
     let box = Rect { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h }
@@ -186,7 +186,7 @@ priv fn Desktop.map(d: Desktop, c: Canvas, at: u64, i: u64, b: Rect, showing: bo
     }
 }
 
-fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
+fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Ink, Wayland } {
     let here = at == d.on
     let t = c.t
     let screen = d.screens[at]
@@ -195,7 +195,7 @@ fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } 
     // The words need an even ground. On a picture of one's own they need more of it.
     let ground = if t.light() { 0xF4F4F6u32 } else { 0u32 }
     let strength = if d.cfg.wallpaper == FOLDS { if t.light() { 0xB8u32 } else { 0x8C } } else { 0xC0 }
-    Host.slope(c.r, 0, 0, w, c.px(BAR_HEIGHT + 56), 0, strength << 24 | ground, ground)
+    Ink.slope(Rect { x: 0, y: 0, w, h: c.px(BAR_HEIGHT + 56) }, 0, strength << 24 | ground, ground)
     let mark = d.apps_button()
     if here { c.feedback(d, mark, .Apps, false) }
     c.icon(mark, 17, t.text, .Mark)
@@ -235,7 +235,7 @@ fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } 
     if d.window_name(at) is .Some(b) { d.named_window(c, at, b, ws.zoom) }
 }
 
-priv fn Desktop.named_window(d: Desktop, c: Canvas, at: u64, b: Rect, zoomed: bool) needs { Host } {
+priv fn Desktop.named_window(d: Desktop, c: Canvas, at: u64, b: Rect, zoomed: bool) needs { Host, Ink } {
     let t = c.t
     let here = at == d.on
     let owner = d.screens[at].owner

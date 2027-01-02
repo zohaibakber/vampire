@@ -14,7 +14,7 @@ fn Desktop.hint(d: Desktop) -> str {
     hint
 }
 
-fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
+fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Ink, Wayland } {
     let t = c.t
     let w = d.screens[at].w
     let h = d.screens[at].h
@@ -37,20 +37,24 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
     let ws = d.desks[d.screens[at].desk]
     if serve && d.screens[at].fullscreen {
         Wayland.draw(ws.focused() ?? 0, 0, 0, w, h, 0, here)
+        take_shown()
         Wayland.draw_popups()
+        take_shown()
         let _ = sync_ime_popups()
         Wayland.draw_ime_popups()
+        take_shown()
         Wayland.draw_drag_icon()
+        take_shown()
         return
     }
     let area = d.area(d.screens[at])
     // What stands in the middle of the screen dims the rest. Panels that hang from the bar don't. The screen dims with the
     // key that opens it, before the panel shows, and clears with the key that closes it, while the panel still hides what is
     // under it. So the whole screen is redrawn once each way, and never in a frame that also blends the panel.
-    if here && (d.overlay == .Power || d.overlay is .Ask { .. }) { Host.dim(if t.light() { 56 } else { 87 }) }
+    if here && (d.overlay == .Power || d.overlay is .Ask { .. }) { Ink.dim(if t.light() { 56 } else { 87 }) }
     c.fill(0, 0, w, h, t.canvas())
     if serve { c.backdrop(w, h) }
-    if serve { Wayland.draw_layers(false) }
+    if serve { Wayland.draw_layers(false); take_shown() }
     if d.cfg.bar { top_bar(c, d, at, serve) }
     let count = ws.windows.len()
     // Every shadow lies under every tile, so none falls on a neighbour.
@@ -73,6 +77,7 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
         } else if serve {
             Wayland.look(body.x, body.y, body.w, body.h)
             Wayland.draw(id, to.x, to.y, to.w, to.h, c.px(R_TILE), strong)
+            take_shown()
         }
         c.tile_edge(body, strong)
     }
@@ -81,19 +86,20 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
         let words = if serve { d.hints.clone() } else { "N  New      Tab  Focus      X  Close      1-4  Switch      Shift+1-4  Move      Esc  Exit" }
         c.caption().words_mid(Rect { x: c.px(18), y: h - c.px(34), w: w - c.px(36), h: c.px(28) }, t.muted, words)
     }
-    if serve && (d.overlay == .None || !here) { Wayland.draw_popups() }
-    if serve { Wayland.draw_layers(true) }
+    if serve && (d.overlay == .None || !here) { Wayland.draw_popups(); take_shown() }
+    if serve { Wayland.draw_layers(true); take_shown() }
     if serve && d.overlay == .None {
         let _ = sync_ime_popups()
         Wayland.draw_ime_popups()
+        take_shown()
     }
     if !here {
-        if serve { Wayland.draw_drag_icon() }
+        if serve { Wayland.draw_drag_icon(); take_shown() }
         return
     }
     if d.overlay != .None || d.fade.screen == at {
-        Host.dim(0)
-        Host.opacity(d.fade.level)
+        Ink.dim(0)
+        Ink.opacity(d.fade.level)
         match d.face() {
             .Power => power_menu(c, d, area),
             .Quick => quick(c, d, area),
@@ -101,14 +107,14 @@ fn paint(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
             .Ask { act } => confirm(c, d, area, act),
             _ => {},
         }
-        Host.opacity(255)
+        Ink.opacity(255)
     }
     if d.gauges.osd.kind != .None && d.overlay != .Quick { paint_osd(c, d.gauges.osd, w, h) }
-    if serve { Wayland.draw_drag_icon() }
+    if serve { Wayland.draw_drag_icon(); take_shown() }
 }
 
 // A level that shows for a moment, low on the screen where it covers little.
-priv fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
+priv fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host, Ink } {
     let t = c.t
     let wide = std.num.min(c.px(268), w - c.px(40))
     if wide < c.px(140) { return }
@@ -127,7 +133,7 @@ priv fn paint_osd(c: Canvas, osd: Osd, w: i32, h: i32) needs { Host } {
     c.firm().words_right(Rect { w: p.w - c.px(15), ..p }, t.muted, if osd.muted { "Off" } else { "${osd.percent}%" })
 }
 
-priv fn toast(c: Canvas, d: Desktop, w: i32, h: i32) needs { Host } {
+priv fn toast(c: Canvas, d: Desktop, w: i32, h: i32) needs { Host, Ink } {
     let wide = std.num.min(c.width(d.notice) + c.px(44), w - c.px(40))
     let p = Rect { x: (w - wide) / 2, y: h - c.px(64), w: wide, h: c.px(40) }
     c.card(p, R_TILE)
@@ -206,7 +212,7 @@ fn Desktop.first_row(d: Desktop, p: Rect) -> u64 {
 }
 
 // The ground of a surface and what it is called.
-priv fn heading(c: Canvas, p: Rect, title: str, aside: str) needs { Host } {
+priv fn heading(c: Canvas, p: Rect, title: str, aside: str) needs { Host, Ink } {
     c.floating(p, R_FLOAT)
     let b = Rect { x: p.x + c.px(SPINE), y: p.y + c.px(3), w: p.w - 2 * c.px(SPINE), h: c.px(HEADER) }
     let small = c.firm()
@@ -215,17 +221,17 @@ priv fn heading(c: Canvas, p: Rect, title: str, aside: str) needs { Host } {
     small.words_right(b, c.t.muted, aside)
 }
 
-priv fn Desktop.foot(d: Desktop, c: Canvas, p: Rect) needs { Host } {
+priv fn Desktop.foot(d: Desktop, c: Canvas, p: Rect) needs { Host, Ink } {
     c.caption().words(Rect { x: p.x + c.px(SPINE), y: p.y + p.h - c.px(36), w: p.w - 2 * c.px(SPINE), h: c.px(24) }, c.t.muted, d.foot_note())
 }
 
-priv fn row(c: Canvas, d: Desktop, b: Rect, action: Action, chosen: bool) needs { Host } {
+priv fn row(c: Canvas, d: Desktop, b: Rect, action: Action, chosen: bool) needs { Ink } {
     let over = d.hover == action && action != .Ignore
     if chosen { c.key(b, R_CONTROL + 1) }
     if over && (!chosen || d.pressed == action) { c.film(b, R_CONTROL + 1, c.t.veil(if d.pressed == action { 26 } else { 13 }, 11)) }
 }
 
-priv fn button(c: Canvas, d: Desktop, b: Rect, action: Action, main: bool, label: str) needs { Host } {
+priv fn button(c: Canvas, d: Desktop, b: Rect, action: Action, main: bool, label: str) needs { Host, Ink } {
     let t = c.t
     let over = d.hover == action && action != .Ignore
     if main { c.primary(b, R_CONTROL + 1) } else { c.key(b, R_CONTROL + 1) }
@@ -243,7 +249,7 @@ fn act_icon(act: Act) -> Icon {
     }
 }
 
-priv fn power_menu(c: Canvas, d: Desktop, area: Rect) needs { Host } {
+priv fn power_menu(c: Canvas, d: Desktop, area: Rect) needs { Host, Ink } {
     let t = c.t
     let p = panel(d, area)
     heading(c, p, "Power", "")
@@ -263,7 +269,7 @@ priv fn power_menu(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     d.foot(c, p)
 }
 
-priv fn confirm(c: Canvas, d: Desktop, area: Rect, act: Act) needs { Host } {
+priv fn confirm(c: Canvas, d: Desktop, area: Rect, act: Act) needs { Host, Ink } {
     let t = c.t
     let p = panel(d, area)
     heading(c, p, "${act_label(act)} now?", "")
@@ -276,7 +282,7 @@ priv fn confirm(c: Canvas, d: Desktop, area: Rect, act: Act) needs { Host } {
 }
 
 // Network, Bluetooth and notifications: a heading and rows, or what one of them asks for.
-priv fn popup(c: Canvas, d: Desktop, area: Rect) needs { Host } {
+priv fn popup(c: Canvas, d: Desktop, area: Rect) needs { Host, Ink } {
     let t = c.t
     let face = d.face()
     let p = panel(d, area)
@@ -308,7 +314,7 @@ priv fn popup(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     d.foot(c, p)
 }
 
-priv fn Desktop.paint_line(d: Desktop, c: Canvas, b: Rect, line: Row, icon: Icon) needs { Host } {
+priv fn Desktop.paint_line(d: Desktop, c: Canvas, b: Rect, line: Row, icon: Icon) needs { Host, Ink } {
     let t = c.t
     let mark = Rect { x: b.x + c.px(8), w: c.px(22), ..b }
     if line.from.is_empty() { c.icon(mark, 17, if line.on { t.text } else { t.muted }, line.icon ?? icon) }

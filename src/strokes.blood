@@ -1,0 +1,135 @@
+namespace vampire
+
+// Shapes worked out as masks: white, and as clear as the shape leaves them. They are tinted where they are drawn.
+
+priv fn ink_of(part: f32) -> u32 { (255.0 * std.f32.clamp(part, 0.0, 1.0) + 0.5).to_u32() << 24 | 0xFFFFFF }
+
+// The middle of pixel `i` of a side, seen from `from`.
+priv fn off(i: u64, from: f32) -> f32 { i.to_f32() + 0.5 - from }
+
+// A filled disc, or a ring when `thick` is not nought.
+fn disc_mask(radius: i32, thick: i32) -> Photo {
+    let side = radius.to_u64() * 2
+    let out = Photo { w: side, h: side, glass: true, pixels: Vec.with_capacity(side * side) }
+    let round = radius.to_f32()
+    for y in 0..side {
+        for x in 0..side {
+            let far = std.f32.hypot(off(x, round), off(y, round))
+            let outer = std.f32.clamp(round + 0.5 - far, 0.0, 1.0)
+            out.pixels.push(ink_of(if thick == 0 { outer } else { outer - std.f32.clamp(round - thick.to_f32() + 0.5 - far, 0.0, 1.0) }))
+        }
+    }
+    out
+}
+
+// Shadows are smooth, so wide ones are worked out at a quarter of the size and stretched.
+fn softness(spread: i32) -> i32 { if spread > 16 { 4 } else { 1 } }
+
+fn shadow_mask(radius: i32, spread: i32) -> Photo {
+    let by = softness(spread)
+    let corner = (radius + 2 * spread + by - 1) / by
+    let side = (corner * 2).to_u64()
+    let reach = spread.to_f32() / by.to_f32()
+    let round = radius.to_f32() / by.to_f32()
+    let half = corner.to_f32() - reach
+    let weights: Vec<f32> = [1.0]
+    let total = 1.0f32
+    for i in 1..=std.num.clamp(std.f32.ceil(reach).to_i32(), 1, 256) {
+        let x = i.to_f32() / (reach * 0.42)
+        weights.push(std.f32.exp(-0.5 * x * x))
+        total += 2.0 * std.f32.exp(-0.5 * x * x)
+    }
+    let sheet: Vec<f32> = Vec.with_capacity(side * side)
+    for y in 0..side {
+        for x in 0..side {
+            let dx = std.f32.max(std.f32.abs(off(x, corner.to_f32())) - half + round, 0.0)
+            let dy = std.f32.max(std.f32.abs(off(y, corner.to_f32())) - half + round, 0.0)
+            sheet.push(std.f32.clamp(round + 0.5 - std.f32.hypot(dx, dy), 0.0, 1.0))
+        }
+    }
+    let out = blurred(blurred(sheet, side, weights), side, weights)
+    Photo { w: side, h: side, glass: true, pixels: [ink_of(v / (total * total)) for v in out] }
+}
+
+// Blurs each row and turns the sheet on its side, so twice is once each way.
+priv fn blurred(sheet: [f32], side: u64, weights: [f32]) -> Vec<f32> {
+    let out = Vec.filled(side * side, 0.0f32)
+    for y in 0..side {
+        let row = sheet[y * side..(y + 1) * side]
+        for x in 0..side {
+            let sum = weights[0] * row[x]
+            for k in 1..weights.len() {
+                if x >= k { sum += weights[k] * row[x - k] }
+                if x + k < side { sum += weights[k] * row[x + k] }
+            }
+            out[x * side + y] = sum
+        }
+    }
+    out
+}
+
+// Icons are lines on a 48 unit grid, given as points. A byte above 250 starts something else:
+// 255 a new line, 254 a circle (x, y, radius), 253 an arc (x, y, radius, from, to, clockwise from the right in steps
+// of 5 degrees), 252 a rounded box (x, y, w, h, radius).
+fn symbol_mask(side: i32, path: [u8]) -> Photo {
+    let n = side.to_u64()
+    let scale = side.to_f32() / 48.0
+    let pen = std.f32.max(0.5, 1.85 * scale)
+    let spots: Vec<f32> = [at.to_f32() for at in path]
+    let out = Photo { w: n, h: n, glass: true, pixels: Vec.with_capacity(n * n) }
+    for y in 0..n {
+        for x in 0..n { out.pixels.push(ink_of(0.5 + pen - scale * to_path(off(x, 0.0) / scale, off(y, 0.0) / scale, path, spots))) }
+    }
+    out
+}
+
+// How far a point is from the nearest line. `spots` is the path again, as numbers to reckon with.
+priv fn to_path(x: f32, y: f32, path: [u8], spots: [f32]) -> f32 {
+    let best = 1000000.0f32
+    let drawn: Option<u64> = .None
+    let k = 0u64
+    while k < path.len() {
+        let kind = path[k]
+        let takes = match kind { 252 | 253 => 5u64, 254 => 3, 255 => 0, _ => 2 }
+        let at = if kind >= 252 { k + 1 } else { k }
+        k = at + takes
+        if k > path.len() { break }
+        let far = match kind {
+            252 => to_box(x - spots[at], y - spots[at + 1], spots[at + 2] / 2.0, spots[at + 3] / 2.0, spots[at + 4]),
+            253 => to_arc(x - spots[at], y - spots[at + 1], spots[at + 2], spots[at + 3], spots[at + 4]),
+            254 => std.f32.abs(std.f32.hypot(x - spots[at], y - spots[at + 1]) - spots[at + 2]),
+            255 => best,
+            _ => if drawn is .Some(from) {
+                to_line(x - spots[from], y - spots[from + 1], spots[at] - spots[from], spots[at + 1] - spots[from + 1])
+            } else { best },
+        }
+        best = std.f32.min(best, far)
+        drawn = if kind < 252 { .Some(at) } else { .None }
+    }
+    best
+}
+
+priv fn to_line(x: f32, y: f32, dx: f32, dy: f32) -> f32 {
+    let t = std.f32.clamp((x * dx + y * dy) / std.f32.max(0.01, dx * dx + dy * dy), 0.0, 1.0)
+    std.f32.hypot(x - dx * t, y - dy * t)
+}
+
+priv const FIVE_DEGREES: f32 = 0.08726646
+
+priv fn to_arc(x: f32, y: f32, radius: f32, from: f32, to: f32) -> f32 {
+    let turn = std.f32.atan2(y, x) / FIVE_DEGREES - from
+    while turn < 0.0 { turn += 72.0 }
+    if turn <= to - from { return std.f32.abs(std.f32.hypot(x, y) - radius) }
+    std.f32.min(to_tip(x, y, radius, from), to_tip(x, y, radius, to))
+}
+
+priv fn to_tip(x: f32, y: f32, radius: f32, at: f32) -> f32 {
+    let (s, c) = std.f32.sin_cos(at * FIVE_DEGREES)
+    std.f32.hypot(x - radius * c, y - radius * s)
+}
+
+priv fn to_box(x: f32, y: f32, half_w: f32, half_h: f32, round: f32) -> f32 {
+    let dx = std.f32.abs(x - half_w) - half_w + round
+    let dy = std.f32.abs(y - half_h) - half_h + round
+    std.f32.abs(std.f32.hypot(std.f32.max(dx, 0.0), std.f32.max(dy, 0.0)) + std.f32.min(std.f32.max(dx, dy), 0.0) - round)
+}

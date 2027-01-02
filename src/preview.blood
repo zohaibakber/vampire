@@ -27,7 +27,7 @@ fn SettingsApp.ask_for(mut app: SettingsApp, i: u64, wants: std.sync.Channel<str
     let _ = wants.try_send(app.thumbs[i].path.clone())
 }
 
-fn SettingsApp.draw_preview(mut app: SettingsApp, mut u: Ui, mut column: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_preview(mut app: SettingsApp, mut u: Ui, mut column: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
     let shown = column.row(column.w * 50 / 100)
     column.gap(16)
     let .Some(r) = shown else { return }
@@ -48,7 +48,7 @@ fn SettingsApp.draw_preview(mut app: SettingsApp, mut u: Ui, mut column: Column,
         let on = u.screen(at)
         if i == 0 { c.shadow(on, 7, 3, 12, if t.light() { 36 } else { 120 }) }
         c.round(on, 7, if i == 0 { t.background } else { t.far() })
-        Host.rim(c.r, on.x, on.y, on.w, on.h, c.px(7), c.hair(), c.px(9), if i == 0 { t.veil(60, 24) } else { t.veil(11, 14) }, t.veil(if i == 0 { 18 } else { 11 }, if i == 0 { 30 } else { 14 }))
+        Ink.rim(on, c.px(7), c.hair(), c.px(9), if i == 0 { t.veil(60, 24) } else { t.veil(11, 14) }, t.veil(if i == 0 { 18 } else { 11 }, if i == 0 { 30 } else { 14 }))
         if at.h < 44 || at.w < 44 { continue }
         let named = at.h >= 74
         u.picture(Rect { y: at.y + (at.h - if named { 54 } else { 32 }) / 2, h: 32, ..at }, 32, apps[i].0)
@@ -57,11 +57,11 @@ fn SettingsApp.draw_preview(mut app: SettingsApp, mut u: Ui, mut column: Column,
     c.ring(b, c.px(10), c.hair(), t.veil(28, 30))
 }
 
-priv fn mini_bar(u: Ui, r: Rect) needs { Host } {
+priv fn mini_bar(u: Ui, r: Rect) needs { Ink } {
     let t = u.theme()
     let c = u.s.canvas
     let b = u.screen(r)
-    Host.slope(c.r, b.x + c.px(4), b.y, b.w - c.px(8), b.h * 2, 0, if t.light() { 0x80F4F4F6 } else { 0x80000000 }, if t.light() { 0x00F4F4F6 } else { 0 })
+    Ink.slope(Rect { x: b.x + c.px(4), y: b.y, w: b.w - c.px(8), h: b.h * 2 }, 0, if t.light() { 0x80F4F4F6 } else { 0x80000000 }, if t.light() { 0x00F4F4F6 } else { 0 })
     u.icon(Rect { x: r.x + 8, w: 12, ..r }, 10, t.text, .Mark)
     let y = r.y + r.h / 2 - 4
     for i in 0..3i32 {

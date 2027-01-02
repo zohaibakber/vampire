@@ -443,7 +443,7 @@ fn Notices.click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> bool 
     }
 }
 
-fn Notices.paint(n: Notices, c: Canvas, area: Rect, d: Desktop) needs { Host } {
+fn Notices.paint(n: Notices, c: Canvas, area: Rect, d: Desktop) needs { Host, Ink } {
     if n.hidden || n.popups.is_empty() { return }
     let t = c.t
     let card = n.card_rect(area)

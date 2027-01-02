@@ -231,12 +231,31 @@ static SDL_FRect solid(const Surface *s, SDL_FRect region, SDL_FRect dst) {
     return (SDL_FRect){dst.x + (left - region.x) * x, dst.y + (top - region.y) * y, (right - left) * x, (bottom - top) * y};
 }
 
+// What this side drew and Vampire's own has not taken yet, and the tile it is being cut to.
+#define SHOWN 256
+static struct { SDL_Texture *texture; Image image; } shown[SHOWN];
+static int shown_count, shown_taken;
+static SDL_Rect cutting;
+static int cutting_radius;
+
+SDL_Texture *vp_shown(Image *next) {
+    if (shown_taken == shown_count) {
+        shown_taken = shown_count = 0;
+        return NULL;
+    }
+    *next = shown[shown_taken].image;
+    return shown[shown_taken++].texture;
+}
+
 static void render(const Surface *s, SDL_FRect region, SDL_FRect dst) {
+    if (shown_count == SHOWN) return;
     float x = s->source.w / s->w, y = s->source.h / s->h;
     SDL_FRect src = {s->source.x + region.x * x, s->source.y + region.y * y, region.w * x, region.h * y};
-    Image image = {s->texture, src, dst, s->id, s->version, s->since, .solid = solid(s, region, dst), .buffer = s->dma};
+    Image image = {src, dst, s->id, s->version, s->since, .solid = solid(s, region, dst), .buffer = s->dma,
+                   .tile = cutting, .radius = cutting_radius};
     SDL_RectToFRect(&s->changed, &image.changed);
-    scene_image(renderer, &image);
+    shown[shown_count].texture = s->texture;
+    shown[shown_count++].image = image;
 }
 
 static SDL_Rect geometry(const Surface *s) {
@@ -1172,16 +1191,26 @@ SDL_Rect vp_cursor_box(void) {
     return (SDL_Rect){pixels(cursor, cursor->offset_x), pixels(cursor, cursor->offset_y), cursor->w, cursor->h};
 }
 
-SDL_Rect vp_draw_cursor(int slot, int x, int y) {
-    Surface *s = cursor;
+static SDL_Rect place_cursor(int slot, int x, int y) {
     SDL_Rect at = vp_cursor_box();
     at.x += x;
     at.y += y;
-    put(s, slot);
-    render(s, (SDL_FRect){0, 0, s->w, s->h},
-           (SDL_FRect){at.x, at.y, at.w, at.h});
-    present_drawn(slot, &s->frames, &s->feedback);
+    put(cursor, slot);
+    present_drawn(slot, &cursor->frames, &cursor->feedback);
     return at;
+}
+
+// Straight onto what is being drawn on.
+SDL_Rect vp_draw_cursor(int slot, int x, int y) {
+    SDL_Rect at = place_cursor(slot, x, y);
+    SDL_RenderTexture(renderer, cursor->texture, &cursor->source, &(SDL_FRect){at.x, at.y, at.w, at.h});
+    return at;
+}
+
+// As part of the frame.
+void vp_show_cursor(int slot, int x, int y) {
+    SDL_Rect at = place_cursor(slot, x, y);
+    render(cursor, (SDL_FRect){0, 0, cursor->w, cursor->h}, (SDL_FRect){at.x, at.y, at.w, at.h});
 }
 
 void vp_prefer(uint64_t surface, int slot) {
@@ -1385,12 +1414,14 @@ void vp_draw(uint64_t id, int x, int y, int w, int h, int radius, bool active) {
         s->host_x = x = at.x;
         s->host_y = y = at.y;
         SDL_Rect g = geometry(s);
-        scene_clip_round(&at, radius);
+        cutting = at;
+        cutting_radius = radius;
         draw_subsurfaces(s, x - g.x, y - g.y, true, 0);
         if (s->texture) render(s, (SDL_FRect){g.x, g.y, g.w, g.h},
                                (SDL_FRect){x, y, tile_extent(s, g.w, w), tile_extent(s, g.h, h)});
         draw_subsurfaces(s, x - g.x, y - g.y, false, 0);
-        scene_clip(NULL);
+        cutting = (SDL_Rect){0};
+        cutting_radius = 0;
         return;
     }
 }

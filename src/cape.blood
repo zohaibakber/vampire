@@ -235,7 +235,7 @@ fn hang_cape(r: Renderer, w: i32, h: i32, light: bool) -> Option<Texture> needs 
     let by = if w > 2000 { 2 } else { 1 }
     let (tw, th) = ((w + by - 1) / by, (h + by - 1) / by)
     let t = Host.sheet(r, XRGB, 0, tw, th)?
-    let _ = Host.opaque(t, 0)
+    let _ = Host.set_blending(t, 0)
     let _ = Host.upload(t, .None, cape(tw, th, light), tw * 4)
     .Some(t)
 }

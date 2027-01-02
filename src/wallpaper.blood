@@ -6,7 +6,7 @@ fn blend(a: u32, b: u32, t: u32) -> u32 {
     (rb & 0xff00ff) | (g & 0xff00)
 }
 
-fn Canvas.backdrop(c: Canvas, w: i32, h: i32) needs { Host } {
+fn Canvas.backdrop(c: Canvas, w: i32, h: i32) needs { Host, Ink } {
     let .Some(t) = c.wallpaper else { return }
     let tw = 0.0f32
     let th = 0.0f32
@@ -14,6 +14,6 @@ fn Canvas.backdrop(c: Canvas, w: i32, h: i32) needs { Host } {
     let scale = std.num.max(w.to_f32() / tw, h.to_f32() / th)
     let cw = w.to_f32() / scale
     let ch = h.to_f32() / scale
-    let _ = Host.draw_texture(c.r, t, BoxF { x: (tw - cw) / 2.0, y: (th - ch) / 2.0, w: cw, h: ch },
-        BoxF { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() })
+    Ink.picture(t, BoxF { x: (tw - cw) / 2.0, y: (th - ch) / 2.0, w: cw, h: ch },
+        BoxF { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() }, 0)
 }

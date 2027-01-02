@@ -72,7 +72,7 @@ fn Desktop.owner(d: Desktop, app: str, title: str) -> Owner {
     Owner { name: if !title.is_empty() { title.clone() } else if !app.is_empty() { app.clone() } else { "Window" }, badge }
 }
 
-fn Canvas.badge(c: Canvas, b: Rect, size: i32, badge: Badge, name: str) needs { Host } {
+fn Canvas.badge(c: Canvas, b: Rect, size: i32, badge: Badge, name: str) needs { Host, Ink } {
     match badge {
         .Picture { of } => c.picture(b, size, of),
         .Initials => c.initials(b, size, name),

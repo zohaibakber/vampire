@@ -85,8 +85,9 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Toolkit, s
     let normal = density_size(Host.display_scale(win))
     if !loaded.explicit_size { cfg.font_size = normal }
     let .Some(engine) = Host.engine(r) else { return .None }
+    Ink.open(r, engine)
     let .Some(font) = open_font(cfg.font, points(cfg.font_size, TEXT), .Regular) else { return .None }
-    let canvas = Canvas { size: cfg.font_size, r, font, engine, t: cfg.theme }
+    let canvas = Canvas { size: cfg.font_size, r, font, t: cfg.theme }
     canvas.styles(cfg.font)
     let s = Look { normal, canvas, stamp: config_stamp(paths), family: cfg.font.clone(), size: cfg.font_size, wallpaper: cfg.wallpaper.clone() }
     .Some(Ui { win, s, paths, clip: Rect { x: 0, y: 0, w, h } })
@@ -104,6 +105,7 @@ fn Ui.next(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
     u.field_rect = .None
     if u.again { u.again = false } else if !u.event() { return false }
     let _ = Host.size(u.s.canvas.r, mut u.w, mut u.h)
+    Ink.begin(0, u.w, u.h)
     u.w = units(u.s.size, u.w - 1) + 1
     u.h = units(u.s.size, u.h - 1) + 1
     u.order.clear()
@@ -209,7 +211,7 @@ fn Ui.restyle(mut u: Ui) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     let _ = u.s.dress(cfg)
 }
 
-fn Ui.end(mut u: Ui) needs { Host } {
+fn Ui.end(mut u: Ui) needs { Host, Ink } {
     u.unclip()
     if u.kind == KEY_DOWN && u.key == KEY_TAB && !u.order.is_empty() {
         let n = u.order.len()
@@ -229,14 +231,18 @@ fn Ui.end(mut u: Ui) needs { Host } {
         u.preedit = ""
     }
     u.draw_menu()
-    if u.kind == 0 || !u.again { let _ = Host.present(u.s.canvas.r) }
+    if u.kind != 0 && u.again { return }
+    // A window's own picture is not kept once it is shown.
+    Ink.forget(0)
+    let _ = Ink.end()
+    let _ = Host.present(u.s.canvas.r)
 }
 
 fn Ui.close(mut u: Ui) needs { Toolkit } {
     u.typing.close()
     u.s.canvas.close_styles()
     u.s.canvas.font.close()
-    Host.destroy_engine(u.s.canvas.engine)
+    Ink.close()
     Host.destroy_renderer(u.s.canvas.r)
     Host.quit_fonts()
     Host.quit()
@@ -261,13 +267,13 @@ fn Ui.over(u: Ui, r: Rect) -> bool {
     !u.blocked && u.menu is .None && r.contains(u.x, u.y) && u.clip.contains(u.x, u.y)
 }
 
-fn Ui.clip(mut u: Ui, r: Rect) needs { Host } {
+fn Ui.clip(mut u: Ui, r: Rect) needs { Ink } {
     u.clip = r
     let b = u.screen(r)
-    let _ = Host.clip(u.s.canvas.r, ClipRect { x: b.x, y: b.y, w: b.w, h: b.h })
+    Ink.clip(.Some(b))
 }
 
-fn Ui.unclip(mut u: Ui) needs { Host } {
+fn Ui.unclip(mut u: Ui) needs { Ink } {
     let all = Rect { x: 0, y: 0, w: u.w, h: u.h }
     u.clip(all)
 }
@@ -279,51 +285,51 @@ fn is_light_rgb(rgb: u32) -> bool {
     r * 299 + g * 587 + b * 114 > 135000
 }
 
-fn Ui.fill(u: Ui, r: Rect, rgb: u32) needs { Host } { u.s.canvas.box(u.screen(r), rgb) }
+fn Ui.fill(u: Ui, r: Rect, rgb: u32) needs { Ink } { u.s.canvas.box(u.screen(r), rgb) }
 
-fn Ui.round(u: Ui, r: Rect, radius: i32, rgb: u32) needs { Host } { u.s.canvas.round(u.screen(r), radius, rgb) }
-fn Ui.film(u: Ui, r: Rect, radius: i32, argb: u32) needs { Host } { u.s.canvas.film(u.screen(r), radius, argb) }
-fn Ui.key_face(u: Ui, r: Rect, radius: i32) needs { Host } { u.s.canvas.key(u.screen(r), radius) }
-fn Ui.well(u: Ui, r: Rect, radius: i32) needs { Host } { u.s.canvas.well(u.screen(r), radius) }
-fn Ui.tray(u: Ui, r: Rect) needs { Host } { u.s.canvas.tray(u.screen(r), R_TRAY) }
+fn Ui.round(u: Ui, r: Rect, radius: i32, rgb: u32) needs { Ink } { u.s.canvas.round(u.screen(r), radius, rgb) }
+fn Ui.film(u: Ui, r: Rect, radius: i32, argb: u32) needs { Ink } { u.s.canvas.film(u.screen(r), radius, argb) }
+fn Ui.key_face(u: Ui, r: Rect, radius: i32) needs { Ink } { u.s.canvas.key(u.screen(r), radius) }
+fn Ui.well(u: Ui, r: Rect, radius: i32) needs { Ink } { u.s.canvas.well(u.screen(r), radius) }
+fn Ui.tray(u: Ui, r: Rect) needs { Ink } { u.s.canvas.tray(u.screen(r), R_TRAY) }
 
-fn Ui.ring(u: Ui, r: Rect, radius: i32, thick: i32, argb: u32) needs { Host } {
+fn Ui.ring(u: Ui, r: Rect, radius: i32, thick: i32, argb: u32) needs { Ink } {
     let c = u.s.canvas
     c.ring(u.screen(r), c.px(radius), std.num.max(1, c.px(thick)), argb)
 }
 
-fn Ui.rule(u: Ui, x: i32, y: i32, w: i32) needs { Host } {
+fn Ui.rule(u: Ui, x: i32, y: i32, w: i32) needs { Ink } {
     let b = u.screen(Rect { x, y, w, h: 1 })
     u.s.canvas.rule(b.x, b.y, b.w)
 }
 
-fn Ui.picture(u: Ui, r: Rect, size: i32, which: Picture) needs { Host } { u.s.canvas.picture(u.screen(r), size, which) }
+fn Ui.picture(u: Ui, r: Rect, size: i32, which: Picture) needs { Ink } { u.s.canvas.picture(u.screen(r), size, which) }
 
 // A row under the pointer, or chosen.
-fn Ui.row_ground(u: Ui, r: Rect, chosen: bool) needs { Host } {
+fn Ui.row_ground(u: Ui, r: Rect, chosen: bool) needs { Ink } {
     if chosen { u.key_face(r, R_CONTROL) } else if u.over(r) { u.film(r, R_CONTROL, u.theme().veil(11, 9)) }
 }
 
-fn Ui.focus_ring(u: Ui, r: Rect, radius: i32) needs { Host } {
+fn Ui.focus_ring(u: Ui, r: Rect, radius: i32) needs { Ink } {
     let c = u.s.canvas
     c.ring(u.screen(inset(r, -3)), c.px(radius + 3), std.num.max(1, c.px(3) / 2), 0xFF000000 | u.theme().accent)
 }
 
-fn Ui.icon(u: Ui, r: Rect, size: i32, rgb: u32, icon: Icon) needs { Host } {
+fn Ui.icon(u: Ui, r: Rect, size: i32, rgb: u32, icon: Icon) needs { Ink } {
     u.s.canvas.icon(u.screen(r), size, rgb, icon)
 }
 
-fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words(u.screen(r), rgb, s) }
-fn Ui.firm(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words(u.screen(r), rgb, s) }
-fn Ui.firm_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_right(u.screen(r), rgb, s) }
-fn Ui.firm_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.firm().words_mid(u.screen(r), rgb, s) }
+fn Ui.text(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.words(u.screen(r), rgb, s) }
+fn Ui.firm(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.firm().words(u.screen(r), rgb, s) }
+fn Ui.firm_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.firm().words_right(u.screen(r), rgb, s) }
+fn Ui.firm_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.firm().words_mid(u.screen(r), rgb, s) }
 // Words that end the same at the right, at the size of the label beside them.
-fn Ui.label_line(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.words_right(u.screen(r), rgb, s) }
-fn Ui.title(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.title().words(u.screen(r), rgb, s) }
-fn Ui.page_title(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.page_title().words(u.screen(r), rgb, s) }
-fn Ui.caption(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words(u.screen(r), rgb, s) }
-fn Ui.caption_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words_right(u.screen(r), rgb, s) }
-fn Ui.caption_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host } { u.s.canvas.caption().words_mid(u.screen(r), rgb, s) }
+fn Ui.label_line(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.words_right(u.screen(r), rgb, s) }
+fn Ui.title(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.title().words(u.screen(r), rgb, s) }
+fn Ui.page_title(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.page_title().words(u.screen(r), rgb, s) }
+fn Ui.caption(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.caption().words(u.screen(r), rgb, s) }
+fn Ui.caption_right(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.caption().words_right(u.screen(r), rgb, s) }
+fn Ui.caption_mid(u: Ui, r: Rect, rgb: u32, s: str) needs { Host, Ink } { u.s.canvas.caption().words_mid(u.screen(r), rgb, s) }
 
 priv fn Canvas.baseline(c: Canvas, b: Rect) -> i32 needs { Host } { b.y + (b.h - Host.tall(c.font)) / 2 }
 
@@ -343,7 +349,7 @@ fn Ui.activated(u: Ui, focused: bool, r: Rect) -> bool {
 }
 
 // A button is a key, and the one a dialog is for is filled with ink.
-fn Ui.button(mut u: Ui, id: u64, r: Rect, label: str, strong: bool) -> bool needs { Host } {
+fn Ui.button(mut u: Ui, id: u64, r: Rect, label: str, strong: bool) -> bool needs { Host, Ink } {
     let t = u.theme()
     let focused = u.reach(id, r)
     let c = u.s.canvas
@@ -354,7 +360,7 @@ fn Ui.button(mut u: Ui, id: u64, r: Rect, label: str, strong: bool) -> bool need
     u.activated(focused, r)
 }
 
-fn Ui.icon_button(mut u: Ui, id: u64, r: Rect, icon: Icon, size: i32, active: bool) -> bool needs { Host } {
+fn Ui.icon_button(mut u: Ui, id: u64, r: Rect, icon: Icon, size: i32, active: bool) -> bool needs { Ink } {
     let t = u.theme()
     let focused = u.reach(id, r)
     let over = u.over(r)
@@ -366,7 +372,7 @@ fn Ui.icon_button(mut u: Ui, id: u64, r: Rect, icon: Icon, size: i32, active: bo
     u.activated(focused, r)
 }
 
-fn Ui.toggle(mut u: Ui, id: u64, r: Rect, mut on: bool) -> bool needs { Host } {
+fn Ui.toggle(mut u: Ui, id: u64, r: Rect, mut on: bool) -> bool needs { Ink } {
     let b = Rect { x: r.x + r.w - 34, y: r.y + (r.h - 20) / 2, w: 34, h: 20 }
     let focused = u.reach(id, b)
     let flipped = u.activated(focused, b)
@@ -377,7 +383,7 @@ fn Ui.toggle(mut u: Ui, id: u64, r: Rect, mut on: bool) -> bool needs { Host } {
 }
 
 // A few choices side by side in a well, with the chosen one a key. It ends at the right of `r`. Gives back the one pressed.
-fn Ui.segments(mut u: Ui, id: u64, r: Rect, names: [str], now: u64) -> Option<u64> needs { Host } {
+fn Ui.segments(mut u: Ui, id: u64, r: Rect, names: [str], now: u64) -> Option<u64> needs { Host, Ink } {
     let t = u.theme()
     let wide = 6
     for name in names { wide += u.firm_width(name) + 26 }
@@ -401,7 +407,7 @@ fn Ui.segments(mut u: Ui, id: u64, r: Rect, names: [str], now: u64) -> Option<u6
     picked
 }
 
-fn Ui.slider(mut u: Ui, id: u64, r: Rect, mut value: i32, lo: i32, hi: i32, step: i32) -> bool needs { Host } {
+fn Ui.slider(mut u: Ui, id: u64, r: Rect, mut value: i32, lo: i32, hi: i32, step: i32) -> bool needs { Ink } {
     let t = u.theme()
     let track = Rect { x: r.x + 8, y: r.y + r.h / 2 - 3, w: std.num.max(0, r.w - 16), h: 6 }
     let focused = u.reach(id, r)
@@ -494,7 +500,7 @@ priv fn Ui.menu_input(mut u: Ui) {
     u.menu_pressed = false
 }
 
-priv fn Ui.draw_menu(u: Ui) needs { Host } {
+priv fn Ui.draw_menu(u: Ui) needs { Host, Ink } {
     let .Some(m) = u.menu else { return }
     let t = u.theme()
     let c = u.s.canvas
@@ -514,7 +520,7 @@ priv fn Ui.draw_menu(u: Ui) needs { Host } {
     }
 }
 
-fn Ui.item(u: Ui, r: Rect, chosen: bool) -> Press needs { Host } {
+fn Ui.item(u: Ui, r: Rect, chosen: bool) -> Press needs { Ink } {
     u.row_ground(r, chosen)
     if !u.over(r) { return .None }
     if u.menu_pressed { return .Menu }
@@ -522,7 +528,7 @@ fn Ui.item(u: Ui, r: Rect, chosen: bool) -> Press needs { Host } {
     if u.double { .Double } else { .Click }
 }
 
-fn Ui.scroll(mut u: Ui, id: u64, area: Rect, total: i32, mut at: i32) needs { Host } {
+fn Ui.scroll(mut u: Ui, id: u64, area: Rect, total: i32, mut at: i32) needs { Ink } {
     let t = u.theme()
     let most = std.num.max(0, total - area.h)
     if u.over(area) { at += u.wheel * LINE * 3 }
@@ -542,19 +548,19 @@ fn Ui.scroll(mut u: Ui, id: u64, area: Rect, total: i32, mut at: i32) needs { Ho
     } else { at = 0 }
 }
 
-fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
+fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host, Ink } {
     u.typed_into(id, r, mut text, empty, false)
 }
 
 // What a window filters or searches with. It is only marked as focused once something is typed in it, because it nearly
 // always has the keyboard.
-fn Ui.search_field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
+fn Ui.search_field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host, Ink } {
     u.well(r, R_CONTROL)
     u.icon(Rect { x: r.x + 8, w: 16, ..r }, 15, u.theme().muted, .Search)
     u.typed_into(id, Rect { x: r.x + 20, w: r.w - 20, ..r }, mut text, empty, true)
 }
 
-priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, bare: bool) -> bool needs { Host } {
+priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, bare: bool) -> bool needs { Host, Ink } {
     let t = u.theme()
     let had = u.focus == id
     let focused = u.reach(id, r)
@@ -596,7 +602,7 @@ priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, ba
     let gap = c.px(5)
     if from != to {
         let x = c.width_to(text, from)
-        Host.round_box(c.r, left + x, box.y + gap, c.width_to(text, to) - x, box.h - gap * 2, c.px(3), 0xFF000000 | t.tint(120))
+        Ink.round(Rect { x: left + x, y: box.y + gap, w: c.width_to(text, to) - x, h: box.h - gap * 2 }, c.px(3), 0xFF000000 | t.tint(120))
     }
     if pre.is_empty() {
         c.label(left, c.baseline(box), t.text, text)
@@ -681,11 +687,11 @@ fn Canvas.caret_at(c: Canvas, text: str, x: i32) -> u64 needs { Host } {
     if (fit.1 + after) / 2 < x { next } else { at }
 }
 
-fn Ui.dialog(mut u: Ui, w: i32, h: i32, title: str) -> Rect needs { Host } {
+fn Ui.dialog(mut u: Ui, w: i32, h: i32, title: str) -> Rect needs { Host, Ink } {
     let t = u.theme()
     u.blocked = false
     let full = u.screen(Rect { x: 0, y: 0, w: u.w, h: u.h })
-    Host.fill(u.s.canvas.r, full.x, full.y, full.w, full.h, if t.light() { 0x38101018 } else { 0x70000000 })
+    Ink.fill(full, if t.light() { 0x38101018 } else { 0x70000000 })
     let wide = std.num.min(w, u.w - 24)
     let tall = std.num.min(h, u.h - 24)
     let r = Rect { x: (u.w - wide) / 2, y: std.num.max(12, (u.h - tall) / 3), w: wide, h: tall }

@@ -1,0 +1,113 @@
+namespace vampire
+
+// Boxes of pixels: which of them changed, and which of them can be seen.
+
+priv const AREA_MOST: u64 = 16
+
+// What two boxes may hold between them, that neither had, and still become one.
+priv const WASTE: i64 = 64 * 64
+
+const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+
+fn Rect.size(r: Rect) -> i64 { r.w.to_i64() * r.h.to_i64() }
+fn Rect.is_empty(r: Rect) -> bool { r.w <= 0 || r.h <= 0 }
+
+// Empty when they don't meet.
+fn Rect.shared(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let w = std.num.min(a.x + a.w, b.x + b.w) - x
+    let h = std.num.min(a.y + a.h, b.y + b.h) - y
+    if w <= 0 || h <= 0 { NOWHERE } else { Rect { x, y, w, h } }
+}
+
+fn Rect.meets(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h && !a.is_empty() && !b.is_empty()
+}
+
+fn Rect.joined(a: Rect, b: Rect) -> Rect {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    Rect { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+// What is left of a box around a hole.
+fn Rect.around(b: Rect, hole: Rect) -> Pieces {
+    let out = Pieces {}
+    let gone = b.shared(hole)
+    if gone.is_empty() {
+        out.push(b)
+        return out
+    }
+    out.push(Rect { h: gone.y - b.y, ..b })
+    out.push(Rect { y: gone.y + gone.h, h: b.y + b.h - gone.y - gone.h, ..b })
+    out.push(Rect { x: b.x, y: gone.y, w: gone.x - b.x, h: gone.h })
+    out.push(Rect { x: gone.x + gone.w, y: gone.y, w: b.x + b.w - gone.x - gone.w, h: gone.h })
+    out
+}
+
+// A few boxes that don't overlap, kept where they are worked on.
+@derive(Copy)
+struct Pieces { of: [Rect; 12] = [NOWHERE; 12], count: u64 = 0 }
+
+priv fn Pieces.push(mut p: Pieces, r: Rect) {
+    if r.is_empty() { return }
+    p.of[p.count] = r
+    p.count += 1
+}
+
+fn Pieces.one(r: Rect) -> Pieces {
+    let p = Pieces {}
+    p.push(r)
+    p
+}
+
+// Leaves them as they were when that would make too many of them.
+fn Pieces.cut(mut p: Pieces, hole: Rect) {
+    let out = Pieces {}
+    for i in 0..p.count {
+        let left = p.of[i].around(hole)
+        if out.count + left.count > 12 { return }
+        for k in 0..left.count { out.push(left.of[k]) }
+    }
+    p = out
+}
+
+// Boxes that overlap become one, unless that box would hold much that neither of them has.
+fn mark_area(mut area: Vec<Rect>, r: Rect) {
+    if r.is_empty() { return }
+    let r = r
+    let i = 0u64
+    while i < area.len() {
+        let other = area[i]
+        if !other.meets(r) {
+            i += 1
+            continue
+        }
+        let both = other.joined(r)
+        if area.len() + 4 <= AREA_MOST && both.size() > other.size() + r.size() + WASTE {
+            let rest = r.around(other)
+            for k in 0..rest.count { mark_area(mut area, rest.of[k]) }
+            return
+        }
+        r = both
+        let _ = area.swap_remove(i) ?? NOWHERE
+        i = 0
+    }
+    if area.len() < AREA_MOST {
+        area.push(r)
+        return
+    }
+    let best = 0u64
+    let least = std.i64.MAX
+    for k in 0..area.len() {
+        let more = area[k].joined(r).size() - area[k].size()
+        if more < least {
+            least = more
+            best = k
+        }
+    }
+    let both = area[best].joined(r)
+    let _ = area.swap_remove(best) ?? NOWHERE
+    mark_area(mut area, both)
+}

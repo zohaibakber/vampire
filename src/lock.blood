@@ -8,7 +8,7 @@ priv const FIELD_WIDE: i32 = 316
 priv const FIELD_TALL: i32 = 44
 
 // Words being typed, or dots when they are secret.
-fn typed_in(c: Canvas, b: Rect, text: str, empty: str, secret: bool, typing: bool) needs { Host } {
+fn typed_in(c: Canvas, b: Rect, text: str, empty: str, secret: bool, typing: bool) needs { Host, Ink } {
     let words = Canvas { ..c }
     let end = b.x
     if secret {
@@ -41,7 +41,7 @@ priv fn Canvas.ink_from(c: Canvas, s: str) -> i32 needs { Host } {
     0
 }
 
-priv fn time_and_date(c: Canvas, d: Desktop, x: i32, y: i32, room: i32) needs { Host } {
+priv fn time_and_date(c: Canvas, d: Desktop, x: i32, y: i32, room: i32) needs { Host, Ink } {
     let ink = c.t.text
     let time = d.clock_face.time
     let big = Canvas { font: c.big ?? c.font, ..c }
@@ -55,7 +55,7 @@ priv fn time_and_date(c: Canvas, d: Desktop, x: i32, y: i32, room: i32) needs { 
     date.label(x - date.ink_from(d.clock_face.long_date), y - c.px(180) - Host.tall(date.font) / 2, blend(c.t.muted, ink, 190), d.clock_face.long_date)
 }
 
-fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } {
+fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host, Ink } {
     let t = c.t
     if d.overlay == .Asleep {
         c.fill(0, 0, w, h, 0x000000)
@@ -65,7 +65,7 @@ fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } {
     c.fill(0, 0, w, h, t.canvas())
     c.backdrop(w, h)
     let shade = std.num.min(h, c.px(420))
-    Host.slope(c.r, 0, h - shade, w, shade, 0, if t.light() { 0x00F4F4F6 } else { 0 }, if t.light() { 0x66F4F4F6 } else { 0x8C000000 })
+    Ink.slope(Rect { x: 0, y: h - shade, w, h: shade }, 0, if t.light() { 0x00F4F4F6 } else { 0 }, if t.light() { 0x66F4F4F6 } else { 0x8C000000 })
     let side = std.num.min(c.px(SIDE), w / 16)
     let box = Rect { x: side, y: h - c.px(100), w: std.num.min(c.px(FIELD_WIDE), w - 2 * side), h: c.px(FIELD_TALL) }
     time_and_date(c, d, side, box.y + c.px(22), w - 2 * side)
@@ -95,20 +95,20 @@ fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } {
 }
 
 // What is typed into stands on the wallpaper itself, so it brings its own ground.
-priv fn Canvas.field_ground(c: Canvas, b: Rect) needs { Host } {
+priv fn Canvas.field_ground(c: Canvas, b: Rect) needs { Ink } {
     let light = c.t.light()
     c.shadow(b, 12, 8, 28, if light { 31 } else { 115 })
     c.film(b, 12, if light { 0xEBFFFFFF } else { 0xE60B0B0D })
     c.ring(b, c.px(12), c.hair(), if light { 0x1F101018 } else { 0x21FFFFFF })
 }
 
-priv fn Canvas.cap(c: Canvas, b: Rect) needs { Host } {
+priv fn Canvas.cap(c: Canvas, b: Rect) needs { Ink } {
     c.key(b, R_CAP + 1)
     c.icon(b, 13, c.t.body(), .Enter)
 }
 
 // Wi-Fi and the battery, in the corner where the desktop has them.
-priv fn Desktop.lock_status(d: Desktop, c: Canvas, edge: i32) needs { Host } {
+priv fn Desktop.lock_status(d: Desktop, c: Canvas, edge: i32) needs { Host, Ink } {
     let g = d.gauges
     let right = edge
     let ink = blend(c.t.muted, c.t.text, 180)
@@ -124,7 +124,7 @@ priv fn Desktop.lock_status(d: Desktop, c: Canvas, edge: i32) needs { Host } {
 }
 
 // Before the desktop there is more to choose: another name, what to start, and turning the computer off.
-priv fn Desktop.sign_in_choices(d: Desktop, c: Canvas, w: i32, h: i32, l: Login) needs { Host } {
+priv fn Desktop.sign_in_choices(d: Desktop, c: Canvas, w: i32, h: i32, l: Login) needs { Host, Ink } {
     let t = c.t
     let b = d.lock_power(w, h)
     let over = d.hover == (.Show { overlay: .Power })

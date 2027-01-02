@@ -243,12 +243,12 @@ fn load_wallpapers(wants: std.sync.Channel<str>, seen: std.sync.Channel<Wallpape
     }
 }
 
-fn draw_filling(u: Ui, t: Texture, at: Rect, radius: i32) needs { Host } {
+fn draw_filling(u: Ui, t: Texture, at: Rect, radius: i32) needs { Host, Ink } {
     let b = u.screen(at)
     let w = 0.0f32
     let h = 0.0f32
     if !Host.texture_size(t, mut w, mut h) || b.w < 1 || b.h < 1 { return }
     let scale = std.num.min(w / b.w.to_f32(), h / b.h.to_f32())
     let from = BoxF { x: (w - b.w.to_f32() * scale) / 2.0, y: (h - b.h.to_f32() * scale) / 2.0, w: b.w.to_f32() * scale, h: b.h.to_f32() * scale }
-    Host.photo(u.s.canvas.r, t, from, BoxF { x: b.x.to_f32(), y: b.y.to_f32(), w: b.w.to_f32(), h: b.h.to_f32() }, u.s.canvas.px(radius))
+    Ink.picture(t, from, boxed(b), u.s.canvas.px(radius))
 }

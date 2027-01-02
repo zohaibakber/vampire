@@ -5,7 +5,7 @@ priv const KEY_ROW: i32 = 40
 
 priv fn key(section: str, name: str) -> TomlKey { TomlKey { section: section.clone(), key: name.clone() } }
 
-priv fn SettingsApp.draw_accents(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+priv fn SettingsApp.draw_accents(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink } {
     let at = key("theme", "accent")
     let .Some(r) = app.line(mut u, mut c, "Accent", at, 1100) else { return }
     let t = u.theme()
@@ -41,7 +41,7 @@ fn wallpaper_name(path: str) -> str {
 }
 
 // The cape, the last picture of one's own, and the door to all the others.
-priv fn SettingsApp.draw_wallpaper_row(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+priv fn SettingsApp.draw_wallpaper_row(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
     let t = u.theme()
     let at = key("theme", "wallpaper")
     let .Some(r) = app.line(mut u, mut c, "Wallpaper", at, 1220) else { return }
@@ -63,7 +63,7 @@ priv fn SettingsApp.draw_wallpaper_row(mut app: SettingsApp, mut u: Ui, mut c: C
     if wallpaper_button(mut u, 1221, b, cape, now == FOLDS) { app.change_text(at, FOLDS) }
 }
 
-priv fn wallpaper_button(mut u: Ui, id: u64, b: Rect, picture: Option<Texture>, chosen: bool) -> bool needs { Host } {
+priv fn wallpaper_button(mut u: Ui, id: u64, b: Rect, picture: Option<Texture>, chosen: bool) -> bool needs { Host, Ink } {
     let t = u.theme()
     let focused = u.reach(id, b)
     u.round(b, 6, t.canvas())
@@ -73,7 +73,7 @@ priv fn wallpaper_button(mut u: Ui, id: u64, b: Rect, picture: Option<Texture>, 
     u.activated(focused, b) && !chosen
 }
 
-fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
     app.draw_preview(mut u, mut c, wants)
     app.open_tray(u, mut c)
     if app.line(mut u, mut c, "Look", key("theme", "appearance"), 990) is .Some(r) {
@@ -106,7 +106,7 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, w
 }
 
 // Every wallpaper as a picture of itself.
-fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
     let t = u.theme()
     let at = key("theme", "wallpaper")
     let q = std.text.lower(app.search.trim())
@@ -159,7 +159,7 @@ fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, w
     if picked is .Some(path) { app.change_text(at, path) }
 }
 
-fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
     app.draw_preview(mut u, mut c, wants)
     let base = app.base_cfg.clone()
     app.open_tray(u, mut c)
@@ -169,7 +169,7 @@ fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, want
     app.shut_tray(mut u, mut c)
 }
 
-fn SettingsApp.draw_bar(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_bar(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, Ink } {
     app.draw_preview(mut u, mut c, wants)
     app.open_tray(u, mut c)
     app.toggle_row(mut u, mut c, "Show the top bar", key("panel", "show"), 2300, app.cfg.bar)
@@ -200,7 +200,7 @@ fn SettingsApp.xkb_items(mut app: SettingsApp, kind: Picker) -> Vec<(str, str, b
     items
 }
 
-fn SettingsApp.draw_keyboard(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+fn SettingsApp.draw_keyboard(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink } {
     app.open_tray(u, mut c)
     if app.line(mut u, mut c, "Mod key", key("keyboard", "mod"), 4001) is .Some(r) {
         let names: Vec<str> = ["Super", "Alt", "Ctrl"]
@@ -231,13 +231,13 @@ fn SettingsApp.draw_keyboard(mut app: SettingsApp, mut u: Ui, mut c: Column) nee
     remark(u, mut c, "Layout, variant and options change the next time you log in.")
 }
 
-priv fn draw_chord(u: Ui, r: Rect, chord: str) needs { Host } {
+priv fn draw_chord(u: Ui, r: Rect, chord: str) needs { Host, Ink } {
     if chord.is_empty() { u.firm_right(r, u.theme().faint(), "None"); return }
     let b = u.screen(r)
     let _ = u.s.canvas.keys(b.x + b.w, b, chord)
 }
 
-fn SettingsApp.draw_shortcuts(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+fn SettingsApp.draw_shortcuts(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink } {
     let cmds = all_shortcut_commands()
     app.open_tray(u, mut c)
     for i in 0..cmds.len() {
@@ -287,7 +287,7 @@ fn SettingsApp.draw_shortcuts(mut app: SettingsApp, mut u: Ui, mut c: Column) ne
 // A small button at the end of a row, counted from the right.
 priv fn row_end(r: Rect, at: i32) -> Rect { Rect { x: r.x + r.w - 22 - at * 28, y: r.y + (r.h - 22) / 2, w: 22, h: 22 } }
 
-fn SettingsApp.draw_apps(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+fn SettingsApp.draw_apps(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink } {
     let launch = key("apps", "launcher")
     let known = app.cfg.launcher == "switchblade"
     app.open_tray(u, mut c)
@@ -328,7 +328,7 @@ fn SettingsApp.draw_apps(mut app: SettingsApp, mut u: Ui, mut c: Column) needs {
     app.shut_tray(mut u, mut c)
 }
 
-fn SettingsApp.draw_lock_power(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs, std.sys.Env } {
+fn SettingsApp.draw_lock_power(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink, std.sys.Fs, std.sys.Env } {
     let at = key("lock", "after_minutes")
     app.open_tray(u, mut c)
     if app.line(mut u, mut c, "Lock when nothing is touched", at, 7001) is .Some(r) {
@@ -356,14 +356,14 @@ fn SettingsApp.draw_lock_power(mut app: SettingsApp, mut u: Ui, mut c: Column) n
 }
 
 // Something to know and nothing to change.
-fn SettingsApp.fact(mut app: SettingsApp, mut u: Ui, mut c: Column, name: str, said: str) needs { Host } {
+fn SettingsApp.fact(mut app: SettingsApp, mut u: Ui, mut c: Column, name: str, said: str) needs { Host, Ink } {
     let .Some(r) = app.line(mut u, mut c, name, key("", ""), 0) else { return }
     let from = u.width(name) + 16
     u.label_line(Rect { x: r.x + from, w: std.num.max(0, r.w - from), ..r }, u.theme().muted, said)
 }
 
 // Things the desktop itself shows are opened there and not copied here.
-fn SettingsApp.draw_doors(mut app: SettingsApp, mut u: Ui, mut c: Column, doors: [(str, str, str, Icon)]) needs { Host, std.sys.Env, std.sys.Process } {
+fn SettingsApp.draw_doors(mut app: SettingsApp, mut u: Ui, mut c: Column, doors: [(str, str, str, Icon)]) needs { Host, Ink, std.sys.Env, std.sys.Process } {
     let connected = std.sys.Env.var_non_empty("VAMPIRE_SOCKET") is .Some(_)
     let t = u.theme()
     app.open_tray(u, mut c)
@@ -388,7 +388,7 @@ priv fn homely(path: str) -> str needs { std.sys.Env } {
     if path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
 }
 
-fn SettingsApp.draw_about(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process } {
+fn SettingsApp.draw_about(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink, std.sys.Fs, std.sys.Env, std.sys.Process } {
     if app.about.system.is_empty() { load_about(mut app) }
     let t = u.theme()
     if c.row(78) is .Some(r) {
@@ -422,7 +422,7 @@ fn SettingsApp.draw_about(mut app: SettingsApp, mut u: Ui, mut c: Column) needs 
     app.shut_tray(mut u, mut c)
 }
 
-fn SettingsApp.draw_search(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+fn SettingsApp.draw_search(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink } {
     let t = u.theme()
     let hits = search_settings(app.catalog, app.search)
     app.walk(u, hits.len())

@@ -55,6 +55,37 @@ fn Photo.dimmed(move p: Photo) -> Photo {
     p
 }
 
+// Each new pixel is the average of all that it covers, clear ones counting for less. It keeps small icons even.
+fn Photo.averaged(p: Photo, w: u64, h: u64) -> Photo {
+    let out = Photo { w, h, glass: p.glass, pixels: Vec.with_capacity(w * h) }
+    let (across, down) = (p.w.to_f32() / w.to_f32(), p.h.to_f32() / h.to_f32())
+    for y in 0..h {
+        for x in 0..w {
+            let (left, top) = (x.to_f32() * across, y.to_f32() * down)
+            let (right, foot) = (std.f32.min(left + across, p.w.to_f32()), std.f32.min(top + down, p.h.to_f32()))
+            let sum = [0.0f32; 4]
+            let all = 0.0f32
+            for j in top.to_u64()..std.f32.ceil(foot).to_u64() {
+                let high = std.f32.min(j.to_f32() + 1.0, foot) - std.f32.max(j.to_f32(), top)
+                for i in left.to_u64()..std.f32.ceil(right).to_u64() {
+                    let part = high * (std.f32.min(i.to_f32() + 1.0, right) - std.f32.max(i.to_f32(), left))
+                    let c = p.pixels[j * p.w + i]
+                    let solid = part * (c >> 24).to_f32()
+                    all += part
+                    sum[0] += solid
+                    sum[1] += solid * (c >> 16 & 255).to_f32()
+                    sum[2] += solid * (c >> 8 & 255).to_f32()
+                    sum[3] += solid * (c & 255).to_f32()
+                }
+            }
+            let color = (sum[0] / std.f32.max(all, 0.001) + 0.5).to_u32()
+            for k in 1..4u64 { color = color << 8 | (sum[k] / std.f32.max(sum[0], 0.001) + 0.5).to_u32() }
+            out.pixels.push(color)
+        }
+    }
+    out
+}
+
 // In the middle of a square, as large as fits.
 fn Photo.squared(move p: Photo, side: u64) -> Photo {
     let most = std.num.max(p.w, p.h)

@@ -1,0 +1,96 @@
+namespace vampire
+
+priv fn box(x: i32, y: i32, w: i32, h: i32) -> Rect { Rect { x, y, w, h } }
+
+test "boxes meet, join and leave what is around a hole" {
+    assert box(0, 0, 10, 10).shared(box(5, 5, 10, 10)) == box(5, 5, 5, 5)
+    assert box(0, 0, 10, 10).shared(box(10, 0, 5, 5)) == NOWHERE
+    assert !box(0, 0, 10, 10).meets(box(10, 0, 5, 5))
+    let left = box(0, 0, 10, 10).around(box(2, 3, 4, 5))
+    let area = 0i64
+    for i in 0..left.count {
+        area += left.of[i].size()
+        assert !left.of[i].meets(box(2, 3, 4, 5))
+    }
+    assert left.count == 4 && area == 80
+    assert box(0, 0, 10, 10).around(box(0, 0, 10, 10)).count == 0
+}
+
+test "cutting into too many pieces leaves them as they were" {
+    let p = Pieces.one(box(0, 0, 100, 100))
+    for i in 0..3i32 { p.cut(box(10 + 30 * i, 10 + 30 * i, 5, 5)) }
+    assert p.count == 10
+    p.cut(box(80, 5, 10, 90))
+    assert p.count <= 12
+}
+
+test "changed places near each other become one, and far ones stay apart" {
+    let area: Vec<Rect> = []
+    mark_area(mut area, box(0, 0, 10, 10))
+    mark_area(mut area, box(5, 5, 10, 10))
+    assert area[..] == [box(0, 0, 15, 15)]
+    mark_area(mut area, box(500, 500, 10, 10))
+    assert area.len() == 2
+    for i in 0..40i32 { mark_area(mut area, box(i * 50, 900, 10, 10)) }
+    assert area.len() <= 16
+    for i in 0..40i32 { assert area.find_index({ r => r.contains(i * 50, 900) }) is .Some(_) }
+}
+
+priv fn Scene.painted(mut s: Scene) -> Vec<Rect> {
+    let changed = s.changes()
+    s.keep()
+    changed
+}
+
+test "only what differs between two frames is painted, and never what is covered" {
+    let s = Scene.closed()
+    s.begin(0, 1000, 800)
+    s.fill(box(0, 0, 1000, 800), 0xFF101010)
+    s.fill(box(100, 100, 50, 50), 0xFFFF0000)
+    assert s.painted()[..] == [box(0, 0, 1000, 800)]
+    s.begin(0, 1000, 800)
+    s.fill(box(0, 0, 1000, 800), 0xFF101010)
+    s.fill(box(100, 100, 50, 50), 0xFFFF0000)
+    assert s.painted().is_empty()
+    s.begin(0, 1000, 800)
+    s.fill(box(0, 0, 1000, 800), 0xFF101010)
+    s.fill(box(100, 100, 50, 50), 0xFF00FF00)
+    s.fill(box(300, 300, 20, 20), 0xFF00FF00)
+    let changed = s.painted()
+    assert changed.len() == 2 && changed.contains(box(100, 100, 50, 50)) && changed.contains(box(300, 300, 20, 20))
+    // What goes from under something opaque was never seen.
+    for under in [true, false] {
+        s.begin(0, 1000, 800)
+        if under { s.fill(box(100, 100, 100, 100), 0xFF0000FF) }
+        s.fill(box(90, 90, 200, 200), 0xFF222222)
+        let seen = s.painted()
+        if !under { assert seen.is_empty() }
+    }
+}
+
+test "fading and dimming change colours as they are noted down" {
+    let s = Scene.closed()
+    s.begin(0, 100, 100)
+    s.dim(255)
+    s.fill(box(0, 0, 10, 10), 0xFFFFFFFF)
+    s.dim(0)
+    s.fade(0)
+    s.fill(box(0, 0, 10, 10), 0xFFFFFFFF)
+    s.fade(128)
+    s.fill(box(0, 0, 10, 10), 0xFF102030)
+    assert s.now.len() == 2
+    assert s.now[0].mark is .Fill { color } && color == 0xFF000000
+    assert s.now[1].mark is .Fill { color } && color == 0x80102030 && s.now[1].solid.is_empty()
+}
+
+test "a disc is full in the middle, clear at the corners and half there at its edge" {
+    let disc = disc_mask(8, 0)
+    assert disc.w == 16 && disc.pixels[8 * 16 + 8] == 0xFFFFFFFF && disc.pixels[0] == 0x00FFFFFF
+    let ring = disc_mask(8, 2)
+    assert ring.pixels[8 * 16 + 8] >> 24 == 0 && ring.pixels[8 * 16 + 1] >> 24 > 200
+    let line = symbol_mask(48, [24, 4, 24, 44])
+    assert line.pixels[24 * 48 + 24] >> 24 > 200 && line.pixels[24 * 48 + 4] >> 24 == 0
+    let shadow = shadow_mask(8, 12)
+    let n = shadow.w
+    assert shadow.pixels[n * n / 2 + n / 2] >> 24 > 150 && shadow.pixels[0] >> 24 == 0
+}

@@ -1,0 +1,446 @@
+namespace vampire
+
+// What a frame shows, noted down before any of it is drawn. Only where it differs from the frame before is painted, and
+// of that only what nothing later covers.
+
+@derive(Copy)
+struct Op {
+    mark: Stroke
+    box: Rect
+    // Where nothing behind it can be seen.
+    solid: Rect = NOWHERE
+    // The full height of a rounded box, between its corners: where the shadow under it never shows.
+    body: Rect = NOWHERE
+    // Two marks with the same key look the same. Pictures also have a version.
+    key: u64
+}
+
+@derive(Copy) priv struct Word { text: Text, font: Font, w: i32, h: i32, used: u64 }
+
+// Smaller boxes aren't worth cutting around.
+priv const WORTH: i64 = 4096
+priv const COVERS: u64 = 32
+priv const TABLE: u64 = 1 << 18
+priv const UNUSED_MS: u64 = 10000
+
+struct Scene {
+    brush: Brush
+    engine: Engine
+    priv check: bool = false
+    // SDL's own software renderer blends a cut picture even when it is opaque, so there it hides nothing.
+    priv software: bool = false
+    priv screen: u64 = 0
+    priv all: Rect = NOWHERE
+    priv clip: Rect = NOWHERE
+    priv opacity: u32 = 255
+    priv light: u32 = 255
+    priv now: Vec<Op> = []
+    priv before: Vec<Vec<Op>> = []
+    priv lost: Vec<bool> = []
+    priv words: Map<u64, Word> = Map.new()
+    priv swept: u64 = 0
+    priv table: Vec<u16> = []
+}
+
+fn Scene.closed() -> Scene {
+    Scene {
+        brush: Brush { r: Renderer.none() }, engine: Engine.none()
+        before: [Vec.new<Op>() for _ in 0..SCREENS], lost: Vec.filled(SCREENS.to_u64(), true)
+    }
+}
+
+fn Scene.open(r: Renderer, engine: Engine, check: bool) -> Scene needs { Host } {
+    Scene { brush: Brush { r }, engine, check, software: (Host.renderer_name(r).to_str() ?? "") == "software", ..Scene.closed() }
+}
+
+fn Scene.close(mut s: Scene) needs { Host } {
+    s.brush.close()
+    for word in s.words.values() { Host.free_words(word.text) }
+    s.words.clear()
+    Host.destroy_engine(s.engine)
+}
+
+priv fn mix(h: u64, n: u64) -> u64 {
+    let x = (h ^ n).wrapping_mul(0x9E3779B97F4A7C15)
+    x ^ x >> 29
+}
+
+priv fn mix_two(h: u64, a: i32, b: i32) -> u64 { mix(h, a.to_u32().to_u64() << 32 | b.to_u32().to_u64()) }
+priv fn mix_rect(h: u64, r: Rect) -> u64 { mix_two(mix_two(h, r.x, r.y), r.w, r.h) }
+priv fn mix_box(h: u64, b: BoxF) -> u64 {
+    mix(mix(h, b.x.to_bits().to_u64() << 32 | b.y.to_bits().to_u64()), b.w.to_bits().to_u64() << 32 | b.h.to_bits().to_u64())
+}
+
+fn Scene.begin(mut s: Scene, screen: i32, w: i32, h: i32) {
+    s.screen = screen.to_u64()
+    s.all = Rect { x: 0, y: 0, w, h }
+    s.clip = s.all
+    s.opacity = 255
+    s.light = 255
+    s.now.clear()
+}
+
+// The next frame is painted whole, on one screen or on all of them.
+fn Scene.forget(mut s: Scene, screen: i32) {
+    for i in 0..s.lost.len() { if screen < 0 || screen.to_u64() == i { s.lost[i] = true } }
+}
+
+// Nothing outside it is drawn, until this is called again.
+fn Scene.keep_to(mut s: Scene, r: Option<Rect>) { s.clip = if r is .Some(part) { part.shared(s.all) } else { s.all } }
+
+fn Scene.fade(mut s: Scene, level: u32) { s.opacity = std.num.min(level, 255) }
+
+// Dimming the screen this way costs nothing: every colour is made darker as it is noted down, where a black sheet over the
+// whole would paint the screen a second time.
+fn Scene.dim(mut s: Scene, by: u32) { s.light = 255 - std.num.min(by, 255) }
+
+priv fn Scene.faded(s: Scene, color: u32) -> u32 {
+    let out = ((color >> 24) * s.opacity + 127) / 255 << 24
+    for at in [0u32, 8, 16] { out |= ((color >> at & 255) * s.light + 127) / 255 << at }
+    out
+}
+
+priv fn Scene.add(mut s: Scene, op: Op) {
+    let box = op.box.shared(s.clip)
+    if box.is_empty() { return }
+    s.now.push(Op { box, solid: op.solid.shared(box), body: op.body.shared(box), key: mix_rect(op.key, box), ..op })
+}
+
+fn Scene.fill(mut s: Scene, b: Rect, argb: u32) {
+    let color = s.faded(argb)
+    if color >> 24 == 0 { return }
+    s.add(Op { mark: .Fill { color }, box: b, solid: if color >> 24 == 255 { b } else { NOWHERE }, key: mix(1, color.to_u64()) })
+}
+
+priv fn rounding(b: Rect, radius: i32) -> i32 { std.num.clamp(radius, 0, std.num.max(0, std.num.min(b.w, b.h) / 2)) }
+
+fn Scene.round(mut s: Scene, b: Rect, radius: i32, argb: u32) {
+    let radius = rounding(b, radius)
+    if radius == 0 {
+        s.fill(b, argb)
+        return
+    }
+    let color = s.faded(argb)
+    if b.is_empty() || color >> 24 == 0 { return }
+    let middle = Rect { y: b.y + radius, h: b.h - 2 * radius, ..b }
+    s.add(Op {
+        mark: .Round { at: b, radius, color }, box: b
+        body: if argb >> 24 == 255 { middle } else { NOWHERE }, solid: if color >> 24 == 255 { middle } else { NOWHERE }
+        key: mix_rect(mix_two(2, radius, color.to_i32()), b)
+    })
+}
+
+// The shadow of a rounded box, `spread` pixels wide and faded to nothing.
+fn Scene.shadow(mut s: Scene, b: Rect, radius: i32, spread: i32, argb: u32) {
+    let color = s.faded(argb)
+    if b.is_empty() || spread < 1 || color >> 24 == 0 { return }
+    let spread = std.num.min(spread, 256)
+    let radius = std.num.clamp(rounding(b, radius), 1, 256)
+    s.add(Op { mark: .Shadow { at: b, radius, spread, color }, box: inset(b, -spread), key: mix_rect(mix(mix_two(3, radius, spread), color.to_u64()), b) })
+}
+
+fn Scene.slope(mut s: Scene, b: Rect, radius: i32, top: u32, low: u32) {
+    if top == low {
+        s.round(b, radius, top)
+        return
+    }
+    let (top, low) = (s.faded(top), s.faded(low))
+    if b.is_empty() || (top | low) >> 24 == 0 { return }
+    let radius = rounding(b, radius)
+    // The softened edge reaches half a pixel outside.
+    s.add(Op { mark: .Slope { at: b, radius, top, low }, box: if radius > 0 { inset(b, -1) } else { b }, key: mix_rect(mix(mix(4, radius.to_u64()), top.to_u64() << 32 | low.to_u64()), b) })
+}
+
+// The outline of a rounded box, drawn inside its edge, lit from above: it runs from one colour to another over the first
+// `reach` pixels. It is a few small marks and not one large one, so a rim that changes never redraws the window in it.
+fn Scene.rim(mut s: Scene, b: Rect, radius: i32, thick: i32, reach: i32, top: u32, low: u32) needs { Host } {
+    if b.is_empty() || thick < 1 { return }
+    let radius = std.num.min(256, rounding(b, radius))
+    let thick = std.num.min(thick, std.num.max(1, std.num.min(b.w, b.h) / 2))
+    let k = std.num.max(radius, thick)
+    let (right, foot) = (b.x + b.w, b.y + b.h)
+    s.fill(Rect { x: b.x + k, w: b.w - 2 * k, h: thick, ..b }, top)
+    s.fill(Rect { x: b.x + k, y: foot - thick, w: b.w - 2 * k, h: thick }, low)
+    let side = std.num.max(0, b.h - 2 * k)
+    let lit = if top == low { 0 } else { std.num.clamp(reach - k, 0, side) }
+    for x in [b.x, right - thick] {
+        s.slope(Rect { x, y: b.y + k, w: thick, h: lit }, 0, top, low)
+        s.fill(Rect { x, y: b.y + k + lit, w: thick, h: side - lit }, low)
+    }
+    for (x, y, across, down) in [(b.x, b.y, 0i32, 0i32), (right - k, b.y, 1, 0), (b.x, foot - k, 0, 1), (right - k, foot - k, 1, 1)] {
+        let color = if down == 1 { low } else { top }
+        let at = Rect { x, y, w: k, h: k }
+        if radius <= thick { s.fill(at, color) }
+        else if color >> 24 != 0 && s.brush.ring(radius, thick) is .Some(mask) {
+            s.stamp(mask, boxed(Rect { x: across * radius, y: down * radius, ..at }), at, 0, color)
+        }
+    }
+}
+
+// A white picture in one colour. It is painted again when its version is another one, and only where it lies.
+fn Scene.tint(mut s: Scene, mask: Texture, b: Rect, version: u64, rgb: u32) needs { Host } {
+    let (w, h) = (0.0f32, 0.0f32)
+    if Host.texture_size(mask, mut w, mut h) { s.stamp(mask, BoxF { x: 0.0, y: 0.0, w, h }, b, version, 0xFF000000 | rgb) }
+}
+
+priv fn Scene.stamp(mut s: Scene, mask: Texture, from: BoxF, b: Rect, version: u64, argb: u32) {
+    let color = s.faded(argb)
+    if color >> 24 == 0 { return }
+    s.add(Op { mark: .Stamp { mask, from, to: boxed(b), color }, box: b, key: mix_rect(mix_box(mix(mix(mix(5, mask.id()), version), color.to_u64()), from), b) })
+}
+
+fn Scene.symbol(mut s: Scene, x: i32, y: i32, side: i32, path: [u8], rgb: u32) needs { Host } {
+    if side < 1 || side > 128 || path.is_empty() { return }
+    let key = mix(6, std.hash.xxh64(path, side.to_u64()))
+    let .Some(mask) = s.brush.symbol(side, path, key) else { return }
+    let b = Rect { x, y, w: side, h: side }
+    s.stamp(mask, BoxF { x: 0.0, y: 0.0, ..boxed(b) }, b, 0, 0xFF000000 | rgb)
+}
+
+fn Scene.badge(mut s: Scene, which: Picture, x: i32, y: i32, side: i32, rgb: u32) needs { Host } {
+    if side < 1 || side > 256 { return }
+    let .Some(picture) = s.brush.badge(which, side, mix(mix(7, side.to_u64()), which.to_i32().to_u64())) else { return }
+    let b = Rect { x, y, w: side, h: side }
+    s.stamp(picture, BoxF { x: 0.0, y: 0.0, ..boxed(b) }, b, 0, 0xFF000000 | rgb)
+}
+
+fn Scene.write(mut s: Scene, font: Font, words: str, x: i32, y: i32, rgb: u32) needs { Host } {
+    let color = s.faded(0xFF000000 | rgb)
+    if words.is_empty() || color >> 24 == 0 { return }
+    let key = std.hash.xxh64(words, font.id())
+    let .Some((text, w, h)) = s.word(key, font, words) else { return }
+    let over = h / 2
+    s.add(Op {
+        mark: .Words { text, x, y, color }, box: Rect { x: x - over, y: y - over, w: w + 2 * over, h: h + 2 * over }
+        key: mix(mix_two(key, x, y), color.to_u64())
+    })
+}
+
+// Words are laid out once and kept while they are shown.
+priv fn Scene.word(mut s: Scene, key: u64, font: Font, words: str) -> Option<(Text, i32, i32)> needs { Host } {
+    let now = Host.ticks()
+    if (try s.words.get(key)).ok() is .Some(known) {
+        if known.used != now { s.words.insert(key, Word { used: now, ..known }) }
+        return .Some((known.text, known.w, known.h))
+    }
+    let text = Host.make_text(s.engine, font, words) ?? return .None
+    let (w, h) = (0i32, 0i32)
+    let _ = Host.text_size(text, mut w, mut h)
+    s.words.insert(key, Word { text, font, w, h, used: now })
+    .Some((text, w, h))
+}
+
+fn outer(b: BoxF) -> Rect {
+    let (x, y) = (std.f32.floor(b.x), std.f32.floor(b.y))
+    Rect { x: x.to_i32(), y: y.to_i32(), w: std.num.max(0, (std.f32.ceil(b.x + b.w) - x).to_i32()), h: std.num.max(0, (std.f32.ceil(b.y + b.h) - y).to_i32()) }
+}
+
+priv fn inner(b: BoxF) -> Rect {
+    let (x, y) = (std.f32.ceil(b.x), std.f32.ceil(b.y))
+    Rect { x: x.to_i32(), y: y.to_i32(), w: std.num.max(0, (std.f32.floor(b.x + b.w) - x).to_i32()), h: std.num.max(0, (std.f32.floor(b.y + b.h) - y).to_i32()) }
+}
+
+fn Scene.show(mut s: Scene, texture: Texture, i: Shown) needs { Host } {
+    let box = if i.tile.is_empty() { outer(i.to) } else { outer(i.to).shared(i.tile) }
+    let radius = rounding(i.tile, i.radius)
+    let blending = BLENDED
+    let opaque = Host.blending(texture, mut blending) && blending == AS_IT_IS
+    let solid = inner(if opaque { i.to } else { i.solid })
+    if radius > 0 { solid = if s.software { NOWHERE } else { solid.shared(Rect { y: i.tile.y + radius, h: i.tile.h - 2 * radius, ..i.tile }) } }
+    solid = solid.shared(box)
+    let key = mix_rect(mix_box(mix_box(mix(mix(9, i.id), s.light.to_u64()), i.from), i.to), solid)
+    s.add(Op { mark: .Picture { texture, shown: Shown { radius, ..i }, light: s.light }, box, solid, key: mix(key, radius.to_u64()) })
+}
+
+fn Scene.picture(mut s: Scene, t: Texture, from: BoxF, to: BoxF, radius: i32) needs { Host } {
+    s.show(t, Shown { from, to, id: t.id() | 1 << 63, tile: if radius > 0 { outer(to) } else { NOWHERE }, radius })
+}
+
+// The picture that is all there is to see, if there is one.
+fn Scene.only(s: Scene) -> Option<Shown> {
+    if s.now.is_empty() { return .None }
+    let top = s.now[s.now.len() - 1]
+    if top.mark is .Picture { shown, .. } && top.solid == s.all && shown.to == boxed(s.all) { .Some(shown) } else { .None }
+}
+
+fn Scene.covered_by(s: Scene, id: u64) -> bool {
+    s.now.find_index({ op => op.box == s.all && op.mark is .Picture { shown, .. } && shown.id == id }) is .Some(_)
+}
+
+// The frame was shown another way, so what the screen's own picture holds is out of date.
+fn Scene.skip(mut s: Scene) needs { Host } {
+    s.lost[s.screen] = true
+    s.sweep()
+}
+
+// Paints what is new, and says where.
+fn Scene.end(mut s: Scene) -> Vec<Rect> needs { Host } {
+    let drawn = s.changes()
+    for part in drawn { s.redraw(part, false) }
+    Host.unclip(s.brush.r, 0)
+    if s.check { s.verify(drawn) }
+    s.keep()
+    s.sweep()
+    drawn
+}
+
+// What has to be painted for this frame to be on the screen.
+fn Scene.changes(mut s: Scene) -> Vec<Rect> {
+    if std.mem.replace(mut s.lost[s.screen], false) { return [s.all] }
+    let old = std.mem.take(mut s.before[s.screen])
+    let changed = s.difference(old)
+    let total = 0i64
+    for r in changed { total += r.size() }
+    if total > s.all.size() / 16 * 15 { [s.all] } else { changed }
+}
+
+// The next frame on this screen is told apart from this one.
+fn Scene.keep(mut s: Scene) { s.before[s.screen] = std.mem.take(mut s.now) }
+
+// Lets go of words nobody has shown for a while, or all of one font's.
+priv fn Scene.sweep(mut s: Scene) needs { Host } {
+    let now = Host.ticks()
+    if now - s.swept < UNUSED_MS { return }
+    s.swept = now
+    s.drop_words({ word => word.used + UNUSED_MS < now })
+}
+
+fn Scene.forget_font(mut s: Scene, font: Font) needs { Host } { s.drop_words({ word => word.font == font }) }
+
+priv fn Scene.drop_words(mut s: Scene, gone: Word -> bool) needs { Host } {
+    let old: Vec<u64> = []
+    for (key, word) in s.words.entries() {
+        if gone(word) {
+            Host.free_words(word.text)
+            old.push(key)
+        }
+    }
+    for key in old { let _ = s.words.remove(key) }
+}
+
+priv fn compare(was: Op, now: Op, mut to: Vec<Rect>) {
+    let .Picture { shown: old, .. } = was.mark else { return }
+    let .Picture { shown: i, .. } = now.mark else { return }
+    if i.version == old.version { return }
+    if i.since != old.version {
+        mark_area(mut to, now.box)
+        return
+    }
+    if i.changed.w <= 0.0 || i.changed.h <= 0.0 { return }
+    let x = i.to.w / i.from.w
+    let y = i.to.h / i.from.h
+    let more = if x == 1.0 && y == 1.0 { 0 } else { std.f32.ceil(std.f32.max(std.f32.max(x, y), 1.0)).to_i32() + 1 }
+    let part = outer(BoxF { x: i.to.x + (i.changed.x - i.from.x) * x, y: i.to.y + (i.changed.y - i.from.y) * y, w: i.changed.w * x, h: i.changed.h * y })
+    mark_area(mut to, inset(part, -more).shared(now.box))
+}
+
+// Marks where one operation showed. What a later one covers was never seen.
+priv fn mark_seen(mut to: Vec<Rect>, ops: [Op], at: u64) {
+    let left = Pieces.one(ops[at].box)
+    if ops[at].box.size() >= WORTH {
+        for k in at + 1..ops.len() {
+            if left.count == 0 { break }
+            if ops[k].solid.size() >= WORTH && ops[k].solid.meets(ops[at].box) { left.cut(ops[k].solid) }
+        }
+    }
+    for i in 0..left.count { mark_area(mut to, left.of[i]) }
+}
+
+// Where two frames look different: what is only in one of them, and what changed in both.
+priv fn Scene.difference(mut s: Scene, old: [Op]) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    let first = 0u64
+    while first < old.len() && first < s.now.len() && old[first].key == s.now[first].key {
+        compare(old[first], s.now[first], mut out)
+        first += 1
+    }
+    let (n, m) = (old.len(), s.now.len())
+    while n > first && m > first && old[n - 1].key == s.now[m - 1].key {
+        n -= 1
+        m -= 1
+        compare(old[n], s.now[m], mut out)
+    }
+    let (i, j) = (first, first)
+    let row = m - first + 1
+    if n > first && m > first && (n - first + 1) * row <= TABLE {
+        // How long the longest run of marks is that both frames still share, from each pair of places on.
+        s.table = Vec.filled((n - first + 1) * row, 0u16)
+        for up in 0..n - first {
+            let a = n - 1 - up
+            for along in 0..m - first {
+                let b = m - 1 - along
+                let here = (a - first) * row + b - first
+                s.table[here] = if old[a].key == s.now[b].key { s.table[here + row + 1] + 1 } else { std.num.max(s.table[here + row], s.table[here + 1]) }
+            }
+        }
+        while i < n && j < m {
+            let here = (i - first) * row + j - first
+            if old[i].key == s.now[j].key {
+                compare(old[i], s.now[j], mut out)
+                i += 1
+                j += 1
+            } else if s.table[here + row] >= s.table[here + 1] {
+                mark_seen(mut out, old, i)
+                i += 1
+            } else {
+                mark_seen(mut out, s.now, j)
+                j += 1
+            }
+        }
+    }
+    for k in i..n { mark_seen(mut out, old, k) }
+    for k in j..m { mark_seen(mut out, s.now, k) }
+    out
+}
+
+// `plain` paints every mark in full, to check the rest against.
+priv fn Scene.redraw(mut s: Scene, part: Rect, plain: bool) needs { Host } {
+    let first = s.now.len()
+    while first > 0 && s.now[first - 1].solid.shared(part) != part { first -= 1 }
+    s.brush.within(part)
+    if first > 0 { first -= 1 } else { s.brush.fill(part, 0xFF000000) }
+    let covers: [(Rect, u64); 32] = [(NOWHERE, 0); 32]
+    let count = 0u64
+    for down in 0..s.now.len().saturating_sub(first + 1) {
+        if plain || count == COVERS { break }
+        let i = s.now.len() - 1 - down
+        let solid = s.now[i].solid.shared(part)
+        if solid.size() < WORTH { continue }
+        covers[count] = (solid, i)
+        count += 1
+    }
+    for i in first..s.now.len() {
+        let op = s.now[i]
+        let box = op.box.shared(part)
+        if box.is_empty() { continue }
+        let left = Pieces.one(box)
+        // A shadow falls around what casts it and not under it, also while both fade.
+        if op.mark is .Shadow { .. } && i + 1 < s.now.len() && !s.now[i + 1].body.is_empty() { left.cut(s.now[i + 1].body) }
+        if box.size() >= WORTH {
+            for k in 0..count {
+                if covers[k].1 <= i || left.count == 0 { break }
+                left.cut(covers[k].0)
+            }
+        }
+        for k in 0..left.count {
+            s.brush.within(left.of[k])
+            s.brush.draw(op.mark, op.box)
+        }
+    }
+}
+
+// Paints the frame again in full and ends Vampire if that looks any different. Only the tests ask for it.
+priv fn Scene.verify(mut s: Scene, drawn: [Rect]) needs { Host } {
+    let part = photo_of(s.brush.r)
+    s.redraw(s.all, true)
+    Host.unclip(s.brush.r, 0)
+    let full = photo_of(s.brush.r)
+    let (.Some(a), .Some(b)) = (part, full) else { return }
+    for i in 0..a.pixels.len() {
+        if (a.pixels[i] ^ b.pixels[i]) & 0xFFFFFF == 0 { continue }
+        let where = ""
+        for r in drawn { where.push(" ${r.x},${r.y} ${r.w}x${r.h}") }
+        let _ = Host.log("Vampire: a frame differs from a whole one at ${i % a.w},${i / a.w}: ${a.pixels[i]}, not ${b.pixels[i]}. Drawn:$where\0")
+        assert false
+    }
+}

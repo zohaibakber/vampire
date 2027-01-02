@@ -175,13 +175,13 @@ priv fn Loop.want_icons(mut l: Loop, at: u64) {
     for (name, size) in wanted { l.d.want_icon(name, c.px(size)) }
 }
 
-priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
+priv fn Loop.plug(mut l: Loop) needs { Ink, Outputs, Wayland } {
     l.d.cancel_press()
     Outputs.scan()
     l.light()
 }
 
-priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland } {
+priv fn Loop.light(mut l: Loop) needs { Ink, Outputs, Wayland } {
     let outputs = plugged()
     let found = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
     if found.is_empty() {
@@ -358,7 +358,19 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if l.d.standalone && idle > 0 && l.d.overlay != .Locked && now - l.input_at > idle { l.lock() }
 }
 
-priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+// A picture that fills the screen goes to it as it is, where the screen takes it.
+priv fn show_direct(slot: i32, serve: bool) -> bool needs { Ink, Outputs, Wayland } {
+    if serve && Outputs.draws_cursor(slot) { take_shown() }
+    Outputs.direct(slot, Ink.only() ?? Shown.nothing(), Ink.covered_by(Outputs.prefers(slot)))
+}
+
+// What Wayland's side drew since the last time.
+fn take_shown() needs { Ink, Wayland } {
+    let next = Shown.nothing()
+    while Wayland.shown(mut next) is .Some(texture) { Ink.show(texture, next) }
+}
+
+priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Ink, Outputs, Wayland, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let slot = l.d.screens[at].slot
     let w = l.d.screens[at].w
     let h = l.d.screens[at].h
@@ -369,7 +381,10 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     if l.d.fade.screen == at { l.d.step_fade(Host.ticks()) }
     if !(l.d.screens[at].usable() || l.d.overlay.secure() || l.d.greeter) { return true }
     l.look.fit(w, h)
-    if !Outputs.begin(slot) { return true }
+    let fresh = false
+    if !Outputs.begin(slot, mut fresh) { return true }
+    Ink.begin(slot, w, h)
+    if fresh { Ink.forget(slot) }
     let r = l.look.canvas.r
     if l.serve {
         let edges = l.d.screens[at].edges
@@ -390,9 +405,14 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
     l.services.notices.size = l.d.cfg.font_size
     paint(l.look.canvas, l.d, at, l.serve)
     if here && l.d.overlay == .None { l.services.notices.paint(l.look.canvas, l.d.work(), l.d) }
-    if here && l.d.shoot is .Some(shot) { l.d.take_shot(r, shot) }
+    // A screenshot shows the frame as it is so far, so that is painted first.
+    let shot: Option<Shot> = if here { l.d.shoot } else { .None }
+    let changed: Vec<Rect> = if shot is .Some(_) { Ink.end() } else { [] }
+    if shot is .Some(what) { l.d.take_shot(r, what) }
     if l.serve { Wayland.presented(slot) }
-    if !Outputs.end(slot) { return false }
+    let direct = shot is .None && show_direct(slot, l.serve)
+    if direct { Ink.skip() } else if shot is .None { changed = Ink.end() }
+    if !Outputs.end(slot, direct, changed[..], changed.len().to_i32()) { return false }
     if moving || (l.d.fade.running && l.d.fade.screen == at) { l.d.screens[at].dirty = true }
     if framing != (l.d.overlay == .Shoot) { l.d.redraw_focused() }
     true
@@ -413,7 +433,10 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     let dragging = l.serve && Wayland.dragging()
     let x_drag = dragging && Wayland.drag_from_x()
     match kind {
-        EXPOSED => l.d.redraw(),
+        EXPOSED => {
+            Ink.forget(-1)
+            l.d.redraw()
+        },
         DISPLAYS => l.plug(),
         MOTION | BUTTON_UP | LEFT | TOUCH_MOTION | TOUCH_UP | TOUCH_CANCEL if x_drag => return l.x_drag_input(kind, event),
         KEY_DOWN | KEY_UP | BUTTON_DOWN | BUTTON_UP | MOTION | WHEEL | LEFT

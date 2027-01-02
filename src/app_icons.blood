@@ -59,18 +59,18 @@ fn Desktop.want_icon(mut d: Desktop, name: str, side: i32) {
 fn Desktop.keep_icon(mut d: Desktop, name: str, side: i32, picture: Photo, r: Renderer) needs { Host } {
     let i = d.icons.find_index({ i => i.side == side && i.name == name }) ?? return
     d.icons[i].picture = picture.texture(r)
-    if d.icons[i].picture is .Some(t) { let _ = Host.opaque(t, DIMMED) }
+    if d.icons[i].picture is .Some(t) { let _ = Host.set_blending(t, DIMMED) }
 }
 
 // SDL's name for colours that are already dimmed by how clear they are.
 priv const DIMMED: u32 = 0x10
 
 // The icon the app brought with it, or Vampire's own picture for its kind.
-fn Canvas.owner_icon(c: Canvas, b: Rect, size: i32, owner: Owner, d: Desktop) needs { Host } {
+fn Canvas.owner_icon(c: Canvas, b: Rect, size: i32, owner: Owner, d: Desktop) needs { Host, Ink } {
     let side = c.px(size)
     let found = d.icons.find_index({ i => i.side == side && i.name == owner.icon })
     if found is .Some(i) && d.icons[i].picture is .Some(t) {
         let whole = BoxF { x: 0.0, y: 0.0, w: side.to_f32(), h: side.to_f32() }
-        let _ = Host.draw_texture(c.r, t, whole, BoxF { x: (b.x + (b.w - side) / 2).to_f32(), y: (b.y + (b.h - side) / 2).to_f32(), ..whole })
+        Ink.picture(t, whole, BoxF { x: (b.x + (b.w - side) / 2).to_f32(), y: (b.y + (b.h - side) / 2).to_f32(), ..whole }, 0)
     } else { c.badge(b, size, owner.badge, owner.name) }
 }

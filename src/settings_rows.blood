@@ -19,7 +19,7 @@ fn Column.row(mut c: Column, h: i32) -> Option<Rect> {
 }
 
 // A row of the open tray, with the line that parts it from the one above.
-fn Column.line(mut c: Column, u: Ui, h: i32) -> Option<Rect> needs { Host } {
+fn Column.line(mut c: Column, u: Ui, h: i32) -> Option<Rect> needs { Ink } {
     let first = c.rows == 0
     c.rows += 1
     let r = c.row(h)?
@@ -32,7 +32,7 @@ fn Column.height(c: Column) -> i32 { c.y - c.top + 12 }
 
 // A tray lies under its rows, so it is drawn first, as tall as it was the last time. When its rows have changed the
 // window is drawn once more before anyone sees it.
-fn SettingsApp.open_tray(app: SettingsApp, u: Ui, mut c: Column) needs { Host } {
+fn SettingsApp.open_tray(app: SettingsApp, u: Ui, mut c: Column) needs { Ink } {
     c.rows = 0
     c.from = c.y
     if c.tray < app.trays.len() && app.trays[c.tray] > 0 { u.tray(Rect { x: c.x, y: c.y, w: c.w, h: app.trays[c.tray] }) }
@@ -50,19 +50,19 @@ fn SettingsApp.shut_tray(mut app: SettingsApp, mut u: Ui, mut c: Column) {
 }
 
 // What the next tray holds.
-fn section(u: Ui, mut c: Column, text: str) needs { Host } {
+fn section(u: Ui, mut c: Column, text: str) needs { Host, Ink } {
     c.gap(6)
     if c.row(28) is .Some(r) { u.firm(Rect { x: r.x + 2, h: 22, ..r }, u.theme().muted, text) }
 }
 
-fn remark(u: Ui, mut c: Column, text: str) needs { Host } {
+fn remark(u: Ui, mut c: Column, text: str) needs { Host, Ink } {
     if c.row(26) is .Some(r) { u.caption(Rect { x: r.x + 2, ..r }, u.theme().muted, text) }
     c.gap(10)
 }
 
 // Draws the label and gives back the row for its control. A setting of one's own can be put back: the arrow for it shows
 // while the pointer or the keyboard is on the row.
-fn SettingsApp.line(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64) -> Option<Rect> needs { Host } {
+fn SettingsApp.line(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64) -> Option<Rect> needs { Host, Ink } {
     let t = u.theme()
     let r = c.line(u, LINE_ROW)?
     u.text(Rect { w: r.w * 3 / 5, ..r }, t.text, label)
@@ -78,7 +78,7 @@ fn SettingsApp.line(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, 
 }
 
 fn SettingsApp.slider_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64,
-    lo: i32, hi: i32, step: i32, current: i32, usual: i32, said: |i32| -> str, written: |i32| -> str) needs { Host }
+    lo: i32, hi: i32, step: i32, current: i32, usual: i32, said: |i32| -> str, written: |i32| -> str) needs { Host, Ink }
 {
     let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
     let val = if app.slider_id == id { app.slider_val } else { current }
@@ -105,14 +105,14 @@ fn SettingsApp.slider_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label:
     }
 }
 
-fn SettingsApp.toggle_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64, now: bool) needs { Host } {
+fn SettingsApp.toggle_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64, now: bool) needs { Host, Ink } {
     let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
     let on = now
     if u.toggle(id, r, mut on) { app.change(at, if on { "true" } else { "false" }) }
 }
 
 // What is chosen, with the arrows that say there is more to choose from. True when it is pressed.
-fn choice(mut u: Ui, id: u64, r: Rect, value: str) -> bool needs { Host } {
+fn choice(mut u: Ui, id: u64, r: Rect, value: str) -> bool needs { Host, Ink } {
     let t = u.theme()
     let wide = std.num.min(r.w * 3 / 5, u.width(value) + 20)
     let on = Rect { x: r.x + r.w - wide, y: r.y + 8, w: wide, h: r.h - 16 }
@@ -126,14 +126,14 @@ fn choice(mut u: Ui, id: u64, r: Rect, value: str) -> bool needs { Host } {
 }
 
 // A short list opens as a menu beneath its row. Gives back the place of the one that was chosen.
-fn menu_choice(mut u: Ui, id: u64, r: Rect, names: Vec<str>, now: u64, value: str) -> Option<u64> needs { Host } {
+fn menu_choice(mut u: Ui, id: u64, r: Rect, names: Vec<str>, now: u64, value: str) -> Option<u64> needs { Host, Ink } {
     let picked = u.chosen(id)
     if choice(mut u, id, r, value) { u.show_menu(id, Rect { x: r.x + r.w - 168, y: r.y + r.h - 6, w: 176, h: 0 }, names, now) }
     picked
 }
 
 // Words are kept as soon as they are entered or left. Escape lets them go.
-fn SettingsApp.words_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64, now: str, hint: str) needs { Host } {
+fn SettingsApp.words_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64, now: str, hint: str) needs { Host, Ink } {
     let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
     if app.words(mut u, id, entry_box(r), now, hint) is .Some(next) {
         app.change_text(at, next.trim())
@@ -146,7 +146,7 @@ fn entry_box(r: Rect) -> Rect {
     Rect { x: r.x + r.w - wide, y: r.y + 8, w: wide, h: r.h - 16 }
 }
 
-fn SettingsApp.words(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, now: str, hint: str) -> Option<str> needs { Host } {
+fn SettingsApp.words(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, now: str, hint: str) -> Option<str> needs { Host, Ink } {
     let text = if app.edit_id == id { app.edit_text.clone() } else { now.clone() }
     if u.focus == id && u.kind == KEY_DOWN && u.key == KEY_ESCAPE {
         app.edit_id = 0
@@ -167,7 +167,7 @@ fn SettingsApp.words(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, now: str
 }
 
 // A row that stands for something and can be pressed as a whole.
-fn row_button(mut u: Ui, id: u64, r: Rect) -> bool needs { Host } {
+fn row_button(mut u: Ui, id: u64, r: Rect) -> bool needs { Ink } {
     let around = Rect { x: r.x - TRAY_PAD + 4, y: r.y + 4, w: r.w + 2 * TRAY_PAD - 10, h: r.h - 7 }
     let focused = u.reach(id, around)
     if focused { u.focus_ring(inset(around, 2), R_CONTROL - 2) }
@@ -176,7 +176,7 @@ fn row_button(mut u: Ui, id: u64, r: Rect) -> bool needs { Host } {
 }
 
 // A long list takes the page's place, with a field to filter it.
-fn SettingsApp.draw_choices(mut app: SettingsApp, mut u: Ui, mut c: Column, items: Vec<(str, str, bool)>) -> Option<str> needs { Host } {
+fn SettingsApp.draw_choices(mut app: SettingsApp, mut u: Ui, mut c: Column, items: Vec<(str, str, bool)>) -> Option<str> needs { Host, Ink } {
     let t = u.theme()
     let q = std.text.lower(app.search.trim())
     let hits: Vec<u64> = []

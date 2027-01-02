@@ -276,7 +276,7 @@ priv fn nav_top(i: u64) -> i32 {
     i.to_i32() * NAV_ROW + gaps
 }
 
-priv fn SettingsApp.draw_nav(mut app: SettingsApp, mut u: Ui, wide: i32) needs { Host } {
+priv fn SettingsApp.draw_nav(mut app: SettingsApp, mut u: Ui, wide: i32) needs { Host, Ink } {
     let t = u.theme()
     let names = wide > NAV_NARROW
     u.fill(Rect { x: 0, y: 0, w: wide, h: u.h }, t.canvas())
@@ -317,7 +317,7 @@ priv fn SettingsApp.draw_nav(mut app: SettingsApp, mut u: Ui, wide: i32) needs {
     u.unclip()
 }
 
-priv fn SettingsApp.draw_search_field(mut app: SettingsApp, mut u: Ui, r: Rect, hint: str) needs { Host } {
+priv fn SettingsApp.draw_search_field(mut app: SettingsApp, mut u: Ui, r: Rect, hint: str) needs { Host, Ink } {
     let was = app.search.clone()
     let _ = u.search_field(SEARCH, r, mut app.search, hint)
     if app.search != was {
@@ -327,7 +327,7 @@ priv fn SettingsApp.draw_search_field(mut app: SettingsApp, mut u: Ui, r: Rect, 
 }
 
 // What the page is called. A list has the way back beside its name, and what filters it at the right.
-priv fn SettingsApp.draw_heading(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+priv fn SettingsApp.draw_heading(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ink } {
     let t = u.theme()
     let .Some(r) = c.row(PAGE_HEAD) else { return }
     let line = Rect { y: r.y + 20, h: 32, ..r }
@@ -345,7 +345,7 @@ priv fn SettingsApp.draw_heading(mut app: SettingsApp, mut u: Ui, mut c: Column)
     app.draw_search_field(mut u, Rect { x: line.x + line.w - wide, w: wide, ..line }, hint)
 }
 
-priv fn SettingsApp.draw_capture(mut app: SettingsApp, mut u: Ui) needs { Host } {
+priv fn SettingsApp.draw_capture(mut app: SettingsApp, mut u: Ui) needs { Host, Ink } {
     if !app.capture.active { return }
     let t = u.theme()
     let clash = !app.capture.conflict_chord.is_empty()
@@ -413,7 +413,7 @@ priv fn SettingsApp.draw_trouble(mut app: SettingsApp, mut u: Ui, mut c: Column)
 }
 
 // What went wrong, or what was just done, stands over the page until something else happens.
-priv fn SettingsApp.draw_status(app: SettingsApp, u: Ui, side: i32) needs { Host } {
+priv fn SettingsApp.draw_status(app: SettingsApp, u: Ui, side: i32) needs { Host, Ink } {
     if app.status.is_empty() { return }
     let t = u.theme()
     let wide = std.num.min(u.firm_width(app.status) + if app.status_error { 50 } else { 30 }, u.w - side - 32)
@@ -517,8 +517,8 @@ fn settings_app(args: Vec<str>) -> u8
     }
     std.sync.Channel.release(move wants)
     std.sync.Channel.release(move seen)
-    for cape in app.capes { if cape is .Some(tex) { Host.free_texture(tex) } }
-    for thumb in app.thumbs { if thumb.tex is .Some(tex) { Host.free_texture(tex) } }
+    for cape in app.capes { if cape is .Some(tex) { Ink.free_texture(tex) } }
+    for thumb in app.thumbs { if thumb.tex is .Some(tex) { Ink.free_texture(tex) } }
     u.close()
     0
 }

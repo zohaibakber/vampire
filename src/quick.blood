@@ -199,7 +199,7 @@ fn Gauges.power_words(g: Gauges, ends_at: str) -> (str, str) {
 }
 
 // Works the day's picture out again when it is shown and something about it has changed.
-fn Desktop.draw_day(mut d: Desktop, c: Canvas) needs { Host } {
+fn Desktop.draw_day(mut d: Desktop, c: Canvas) needs { Host, Ink } {
     if d.face() != .Quick || d.gauges.charge < 0 || d.clock_face.minute == 0 { return }
     let p = panel(d, d.work())
     if !shows_day(d.quick_plan(d.quick_room(p))) { return }
@@ -210,12 +210,12 @@ fn Desktop.draw_day(mut d: Desktop, c: Canvas) needs { Host } {
     d.day.set(c.r, charge_cover(box.w, box.h, c.size.to_f32() / 14.0, d.charges.marks, now, d.gauges.charge, d.gauges.ends()), shows)
 }
 
-priv fn Desktop.paint_day(d: Desktop, c: Canvas, box: Rect) needs { Host } {
+priv fn Desktop.paint_day(d: Desktop, c: Canvas, box: Rect) needs { Host, Ink } {
     let t = c.t
     c.well(box, 10)
     d.day.paint(c, box, t.ink())
     let now_x = box.x + (box.w.to_i64() * BEHIND / (BEHIND + AHEAD)).to_i32()
-    Host.fill(c.r, now_x, box.y + 1, c.hair(), box.h - 2, t.rule())
+    Ink.fill(Rect { x: now_x, y: box.y + 1, w: c.hair(), h: box.h - 2 }, t.rule())
     let top = c.px(9)
     let y = box.y + top + (box.h - c.px(27)) * (100 - d.gauges.charge) / 100
     for (size, ink) in [(9i32, t.surface), (6, t.ink())] {
@@ -236,7 +236,7 @@ priv fn Desktop.paint_day(d: Desktop, c: Canvas, box: Rect) needs { Host } {
     }
 }
 
-fn quick(c: Canvas, d: Desktop, area: Rect) needs { Host } {
+fn quick(c: Canvas, d: Desktop, area: Rect) needs { Host, Ink } {
     let t = c.t
     let g = d.gauges
     let p = panel(d, area)
@@ -273,7 +273,7 @@ fn quick(c: Canvas, d: Desktop, area: Rect) needs { Host } {
     }
 }
 
-priv fn Desktop.paint_dial(d: Desktop, c: Canvas, b: Rect, dial: Dial) needs { Host } {
+priv fn Desktop.paint_dial(d: Desktop, c: Canvas, b: Rect, dial: Dial) needs { Host, Ink } {
     let t = c.t
     let g = d.gauges
     let (icon, name, value) = match dial {
@@ -294,7 +294,7 @@ priv fn Desktop.paint_dial(d: Desktop, c: Canvas, b: Rect, dial: Dial) needs { H
 }
 
 // One well holds all the speakers, and another the microphones.
-priv fn Desktop.output_wells(d: Desktop, c: Canvas, parts: [Placed]) needs { Host } {
+priv fn Desktop.output_wells(d: Desktop, c: Canvas, parts: [Placed]) needs { Ink } {
     let held: Option<(Rect, bool)> = .None
     for placed in parts {
         let .Output { row } = placed.part else { continue }
@@ -313,7 +313,7 @@ priv fn Desktop.output_wells(d: Desktop, c: Canvas, parts: [Placed]) needs { Hos
     if held is .Some((box, _)) { c.well(box, 10) }
 }
 
-priv fn Desktop.paint_output(d: Desktop, c: Canvas, b: Rect, row: u64) needs { Host } {
+priv fn Desktop.paint_output(d: Desktop, c: Canvas, b: Rect, row: u64) needs { Host, Ink } {
     let t = c.t
     let line = d.rows[row]
     let over = d.hover == (.Choose { row })
@@ -332,7 +332,7 @@ priv fn Desktop.paint_output(d: Desktop, c: Canvas, b: Rect, row: u64) needs { H
     words.words(Rect { x: b.x + c.px(37), w: b.w - c.px(50), ..b }, ink, line.title)
 }
 
-priv fn Desktop.paint_switch(d: Desktop, c: Canvas, b: Rect, of: Switch) needs { Host } {
+priv fn Desktop.paint_switch(d: Desktop, c: Canvas, b: Rect, of: Switch) needs { Host, Ink } {
     let t = c.t
     let g = d.gauges
     let (icon, name, said, on) = match of {
@@ -352,7 +352,7 @@ priv fn Desktop.paint_switch(d: Desktop, c: Canvas, b: Rect, of: Switch) needs {
     c.firm().words(Rect { x: b.x + c.px(11), y: b.y + c.px(35), w: b.w - c.px(16), h: c.px(20) }, if on { t.text } else { t.muted }, name)
 }
 
-priv fn Desktop.paint_end(d: Desktop, c: Canvas, b: Rect, act: Act) needs { Host } {
+priv fn Desktop.paint_end(d: Desktop, c: Canvas, b: Rect, act: Act) needs { Host, Ink } {
     let t = c.t
     let over = d.hover == (.Power { act })
     if over { c.film(b, R_CONTROL, t.veil(if d.pressed == (.Power { act }) { 30 } else { 16 }, 12)) }

@@ -2,14 +2,12 @@ namespace vampire
 
 @repr(transparent) @derive(Copy) struct Window { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Renderer { priv raw: u64 }
-@repr(transparent) @derive(Copy) struct Font { priv raw: u64 }
+@repr(transparent) @derive(Copy, Eq) struct Font { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Engine { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct EventLoop { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Texture { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Surface { priv raw: u64 }
-@repr(C) @derive(Copy) struct BoxF { x: f32, y: f32, w: f32, h: f32 }
-
-@repr(C) @derive(Copy) struct ClipRect { x: i32, y: i32, w: i32, h: i32 }
+@repr(C) @derive(Copy, Eq) struct BoxF { x: f32, y: f32, w: f32, h: f32 }
 
 @repr(C) @derive(Copy)
 struct ImeSpot {
@@ -39,7 +37,6 @@ extern service Host {
     fn repeats(on: bool) = "vp_repeats"
     fn text_input(win: Window, on: bool, x: i32, y: i32, w: i32, h: i32, cursor: i32) = "vp_text_input"
     fn text_event() -> std.ffi.CStr = "vp_text"
-    fn clip(r: Renderer, rect: ClipRect) -> bool = "SDL_SetRenderClipRect"
     fn copy(@ptr text: [u8]) -> bool = "SDL_SetClipboardText"
     fn paste() -> Option<std.ffi.CStr> = "SDL_GetClipboardText"
     fn free_text(text: std.ffi.CStr) = "SDL_free"
@@ -49,8 +46,6 @@ extern service Host {
     fn renderer(win: Window, name: Option<std.ffi.CStr>) -> Option<Renderer> = "SDL_CreateRenderer"
     fn destroy_renderer(r: Renderer) = "SDL_DestroyRenderer"
     fn size(r: Renderer, mut w: i32, mut h: i32) -> bool = "SDL_GetRenderOutputSize"
-    fn fill(r: Renderer, x: i32, y: i32, w: i32, h: i32, argb: u32) = "scene_fill"
-    fn label(e: Engine, f: Font, s: [u8], x: i32, y: i32, rgb: u32) = "scene_text"
     fn present(r: Renderer) -> bool = "SDL_RenderPresent"
     fn wait(ms: i32, mut event: Event) -> i32 = "vp_wait"
     fn has_touch() -> bool = "vp_has_touch"
@@ -64,44 +59,56 @@ extern service Host {
     fn ticks() -> u64 = "SDL_GetTicks"
 
 
-    fn finish_drawing() = "scene_end"
-    fn forget_drawing(screen: i32) = "scene_forget"
-    fn read_pixels(r: Renderer, part: Option<std.ffi.Ptr<ClipRect>>) -> Option<Surface> = "SDL_RenderReadPixels"
+    fn read_pixels(r: Renderer, part: Option<std.ffi.Ptr<Rect>>) -> Option<Surface> = "SDL_RenderReadPixels"
     fn surface_head(mut to: SurfaceHead, from: Surface, bytes: u64) -> u64 = "memcpy"
     fn free_surface(s: Surface) = "SDL_DestroySurface"
     fn convert(w: i32, h: i32, format: u32, from: u64, pitch: i32, to: u32, @ptr mut out: [u32], out_pitch: i32) -> bool = "SDL_ConvertPixels"
     fn sheet(r: Renderer, format: u32, access: i32, w: i32, h: i32) -> Option<Texture> = "SDL_CreateTexture"
     fn target(r: Renderer) -> Option<Texture> = "SDL_GetRenderTarget"
     fn onto(r: Renderer, t: Option<Texture>) -> bool = "SDL_SetRenderTarget"
-    fn texture_size(t: Texture, mut w: f32, mut h: f32) -> bool = "SDL_GetTextureSize"
-    fn draw_texture(r: Renderer, t: Texture, from: BoxF, to: BoxF) -> bool = "scene_picture"
-    fn photo(r: Renderer, t: Texture, from: BoxF, to: BoxF, radius: i32) = "scene_photo"
-    fn free_texture(t: Texture) = "scene_free_texture"
 
     fn fonts() -> bool = "TTF_Init"
     fn quit_fonts() = "TTF_Quit"
     fn tall(f: Font) -> i32 = "TTF_GetFontHeight"
     fn letter(f: Font, code: u32, mut left: i32, mut right: i32, mut low: i32, mut high: i32, mut step: i32) -> bool = "TTF_GetGlyphMetrics"
     fn measure(f: Font, s: [u8], max: i32, mut w: i32, mut len: u64) -> bool = "TTF_MeasureString"
-    fn upload(t: Texture, part: Option<std.ffi.Ptr<ClipRect>>, @ptr pixels: [u32], pitch: i32) -> bool = "SDL_UpdateTexture"
-    fn opaque(t: Texture, mode: u32) -> bool = "SDL_SetTextureBlendMode"
-    fn shadow(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, spread: i32, argb: u32) = "scene_shadow"
-    fn rim(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, thick: i32, reach: i32, top: u32, low: u32) = "scene_rim"
-    fn slope(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, low: u32) = "scene_slope"
-    fn badge(r: Renderer, which: i32, x: i32, y: i32, side: i32) = "scene_badge"
-    fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
-    fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"
-    fn tint(r: Renderer, t: Texture, x: i32, y: i32, w: i32, h: i32, version: u64, rgb: u32) = "scene_tint"
-    fn opacity(alpha: u32) = "scene_opacity"
-    fn dim(by: u32) = "scene_dim"
+    fn upload(t: Texture, part: Option<std.ffi.Ptr<Rect>>, @ptr pixels: [u32], pitch: i32) -> bool = "SDL_UpdateTexture"
+    fn asset(which: i32, mut size: u64) -> std.ffi.Ptr<u8> = "asset"
+    fn copy_bytes(@ptr mut to: [u8], from: std.ffi.Ptr<u8>, count: u64) -> u64 = "memcpy"
+    fn log(@ptr words: [u8]) -> i32 = "puts"
+    fn renderer_name(r: Renderer) -> std.ffi.CStr = "SDL_GetRendererName"
+    fn clip(r: Renderer, part: Rect) -> bool = "SDL_SetRenderClipRect"
+    fn unclip(r: Renderer, nothing: u64) -> bool = "SDL_SetRenderClipRect"
+    fn blend(r: Renderer, how: u32) -> bool = "SDL_SetRenderDrawBlendMode"
+    fn color(r: Renderer, red: u8, green: u8, blue: u8, alpha: u8) -> bool = "SDL_SetRenderDrawColor"
+    fn fill(r: Renderer, b: BoxF) -> bool = "SDL_RenderFillRect"
+    fn show(r: Renderer, t: Texture, from: BoxF, to: BoxF) -> bool = "SDL_RenderTexture"
+    fn geometry(r: Renderer, t: Option<Texture>, @ptr spots: [Vertex], count: i32, @ptr order: [i32], orders: i32) -> bool = "SDL_RenderGeometry"
+    fn destroy_texture(t: Texture) = "SDL_DestroyTexture"
+    fn texture_size(t: Texture, mut w: f32, mut h: f32) -> bool = "SDL_GetTextureSize"
+    fn texture_color(t: Texture, red: u8, green: u8, blue: u8) -> bool = "SDL_SetTextureColorMod"
+    fn texture_alpha(t: Texture, alpha: u8) -> bool = "SDL_SetTextureAlphaMod"
+    fn blending(t: Texture, mut how: u32) -> bool = "SDL_GetTextureBlendMode"
+    fn set_blending(t: Texture, how: u32) -> bool = "SDL_SetTextureBlendMode"
+    fn scaling(t: Texture, mut how: i32) -> bool = "SDL_GetTextureScaleMode"
+    fn set_scaling(t: Texture, how: i32) -> bool = "SDL_SetTextureScaleMode"
+    fn make_text(e: Engine, f: Font, words: [u8]) -> Option<Text> = "TTF_CreateText"
+    fn text_size(t: Text, mut w: i32, mut h: i32) -> bool = "TTF_GetTextSize"
+    fn text_color(t: Text, red: u8, green: u8, blue: u8, alpha: u8) -> bool = "TTF_SetTextColor"
+    fn draw_text(t: Text, x: f32, y: f32) -> bool = "TTF_DrawRendererText"
+    fn free_words(t: Text) = "TTF_DestroyText"
+    fn destroy_engine(e: Engine) = "TTF_DestroyRendererTextEngine"
     fn engine(r: Renderer) -> Option<Engine> = "TTF_CreateRendererTextEngine"
-    fn destroy_engine(e: Engine) = "scene_destroy_engine"
 }
+
+fn Texture.id(t: Texture) -> u64 { t.raw }
+fn Font.id(f: Font) -> u64 { f.raw }
+fn Renderer.none() -> Renderer { Renderer { raw: 0 } }
+fn Engine.none() -> Engine { Engine { raw: 0 } }
 
 struct Canvas {
     size: i32 = 14
     r: Renderer
-    engine: Engine
     t: Theme
     font: Font
     heading: Option<Font> = .None
@@ -116,13 +123,13 @@ struct Canvas {
     wallpaper: Option<Texture> = .None
 }
 
-fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Host } {
-    Host.fill(c.r, x, y, w, h, 0xFF000000 | rgb)
+fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { Ink } {
+    Ink.fill(Rect { x, y, w, h }, 0xFF000000 | rgb)
 }
 
-fn Canvas.box(c: Canvas, r: Rect, rgb: u32) needs { Host } { c.fill(r.x, r.y, r.w, r.h, rgb) }
+fn Canvas.box(c: Canvas, r: Rect, rgb: u32) needs { Ink } { c.fill(r.x, r.y, r.w, r.h, rgb) }
 
-fn Canvas.label(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { Host.label(c.engine, c.font, s, x, y, rgb) }
+fn Canvas.label(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Ink } { Ink.words(c.font, s, x, y, rgb) }
 
 fn Canvas.width(c: Canvas, s: [u8]) -> i32 needs { Host } {
     let used = 0i32
@@ -131,9 +138,9 @@ fn Canvas.width(c: Canvas, s: [u8]) -> i32 needs { Host } {
 }
 
 
-fn Canvas.label_mid(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host } { c.label(x - c.width(s) / 2, y, rgb, s) }
+fn Canvas.label_mid(c: Canvas, x: i32, y: i32, rgb: u32, s: str) needs { Host, Ink } { c.label(x - c.width(s) / 2, y, rgb, s) }
 
-fn Canvas.label_tail(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host } {
+fn Canvas.label_tail(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host, Ink } {
     let over = c.width(s) - w
     if over <= 0 {
         c.label(x, y, rgb, s)
@@ -145,7 +152,7 @@ fn Canvas.label_tail(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs 
     c.label(x, y, rgb, s[following(s, fit)..].clone())
 }
 
-fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host } {
+fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { Host, Ink } {
     if w <= 0 { return }
     let used = 0i32
     let fit = 0u64
@@ -158,16 +165,16 @@ fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) needs { 
 }
 
 // Words in the middle of a box: from its left, to its right or centred.
-fn Canvas.words(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host } {
+fn Canvas.words(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host, Ink } {
     c.label_in(b.x, b.y + (b.h - Host.tall(c.font)) / 2, b.w, rgb, s)
 }
 
-fn Canvas.words_right(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host } {
+fn Canvas.words_right(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host, Ink } {
     let wide = std.num.min(b.w, c.width(s))
     c.words(Rect { x: b.x + b.w - wide, w: wide, ..b }, rgb, s)
 }
 
-fn Canvas.words_mid(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host } {
+fn Canvas.words_mid(c: Canvas, b: Rect, rgb: u32, s: str) needs { Host, Ink } {
     let wide = std.num.min(b.w, c.width(s))
     c.words(Rect { x: b.x + (b.w - wide) / 2, w: wide, ..b }, rgb, s)
 }
@@ -185,9 +192,11 @@ extern service Outputs {
     fn mode(slot: i32, i: i32, mut w: i32, mut h: i32, mut mhz: i32, mut preferred: bool) -> bool = "out_mode"
     fn enable(slot: i32, mode: i32, x: i32, y: i32) -> bool = "out_enable"
     fn disable(slot: i32) = "out_disable"
-    fn begin(slot: i32) -> bool = "out_begin"
-    fn painting() -> i32 = "out_painting"
-    fn end(slot: i32) -> bool = "out_end"
+    fn begin(slot: i32, mut fresh: bool) -> bool = "out_begin"
+    fn draws_cursor(slot: i32) -> bool = "out_draws_cursor"
+    fn prefers(slot: i32) -> u64 = "out_prefers"
+    fn direct(slot: i32, only: Shown, covered: bool) -> bool = "out_direct"
+    fn end(slot: i32, direct: bool, @ptr changed: [Rect], count: i32) -> bool = "out_end"
     fn ready(slot: i32) -> bool = "out_ready"
     fn now() -> u64 = "out_now"
     fn landed(slot: i32) -> u64 = "out_landed"
@@ -220,6 +229,7 @@ extern service Wayland {
     fn app(id: u64) -> std.ffi.CStr = "vp_app"
     fn draw(id: u64, x: i32, y: i32, w: i32, h: i32, radius: i32, active: bool) = "vp_draw"
     fn look(x: i32, y: i32, w: i32, h: i32) = "vp_look"
+    fn shown(mut next: Shown) -> Option<Texture> = "vp_shown"
     fn draw_popups() = "vp_draw_popups"
     fn popup_pointer(slot: i32, x: i32, y: i32) -> bool = "vp_popup_pointer"
     fn popup_held() -> bool = "vp_popup_held"

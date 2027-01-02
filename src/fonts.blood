@@ -9,12 +9,11 @@ namespace vampire
 @repr(transparent) @derive(Copy) struct Stream { priv raw: u64 }
 
 extern service Fonts {
-    fn own(which: i32, mut size: u64) -> std.ffi.Ptr<u8> = "asset_font"
+    fn own(which: i32, mut size: u64) -> std.ffi.Ptr<u8> = "asset"
     fn stream(from: std.ffi.Ptr<u8>, size: u64) -> Option<Stream> = "SDL_IOFromConstMem"
     fn open_own(from: Stream, close: bool, size: f32) -> Option<Font> = "TTF_OpenFontIO"
     fn open(properties: u32) -> Option<Font> = "TTF_OpenFontWithProperties"
     fn close(f: Font) = "TTF_CloseFont"
-    fn forget_words(f: Font) = "scene_font_closing"
     fn hinting(f: Font, how: i32) = "TTF_SetFontHinting"
     fn has(f: Font, letter: u32) -> bool = "TTF_FontHasGlyph"
     fn add_spare(f: Font, spare: Font) -> bool = "TTF_AddFallbackFont"
@@ -95,18 +94,18 @@ fn open_font(family: str, size: f32, face: Face) -> Option<Font> needs { Fonts }
     .Some(font)
 }
 
-fn Font.close(f: Font) needs { Fonts } {
+fn Font.close(f: Font) needs { Ink, Fonts } {
     let at: Option<Font> = .Some(f)
     while at is .Some(font) {
         at = Fonts.get_font(Fonts.properties(font), NEXT, .None)
-        Fonts.forget_words(font)
+        Ink.forget_font(font)
         Fonts.close(font)
     }
 }
 
 priv fn own_font(face: Face, size: f32) -> Option<Font> needs { Fonts } {
     let bytes = 0u64
-    let data = Fonts.own(match face { .Regular => 0, .Medium => 1, .Semibold => 2, .Display => 3 }, mut bytes)
+    let data = Fonts.own(match face { .Regular => 13, .Medium => 14, .Semibold => 15, .Display => 16 }, mut bytes)
     let font = Fonts.open_own(Fonts.stream(data, bytes) ?? return .None, true, size) ?? return .None
     Fonts.hinting(font, LIGHT_SUBPIXEL)
     .Some(font)

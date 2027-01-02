@@ -108,15 +108,15 @@ fn Cover.curve(mut c: Cover, spots: [Spot], pen: f32, wash: f32) {
 fn Cover.pixels(c: Cover) -> Vec<u32> { [(v * 255.0 + 0.5).to_u32() << 24 | 0xFFFFFF for v in c.of] }
 
 // Takes the new picture. `shows` names what it was made from, so nothing is worked out twice.
-fn Graph.set(mut g: Graph, r: Renderer, c: Cover, move shows: str) needs { Host } {
+fn Graph.set(mut g: Graph, r: Renderer, c: Cover, move shows: str) needs { Host, Ink } {
     if g.w != c.w || g.h != c.h || g.sheet is .None {
-        if g.sheet is .Some(old) { Host.free_texture(old) }
+        if g.sheet is .Some(old) { Ink.free_texture(old) }
         g.sheet = Host.sheet(r, ARGB, 0, c.w, c.h)
         g.w = c.w
         g.h = c.h
     }
     let .Some(t) = g.sheet else { return }
-    let _ = Host.opaque(t, 1)
+    let _ = Host.set_blending(t, 1)
     let _ = Host.upload(t, .None, c.pixels(), c.w * 4)
     g.shows = shows
     g.version += 1
@@ -124,7 +124,7 @@ fn Graph.set(mut g: Graph, r: Renderer, c: Cover, move shows: str) needs { Host 
 
 fn Graph.fits(g: Graph, w: i32, h: i32, shows: str) -> bool { g.sheet is .Some(_) && g.w == w && g.h == h && g.shows == shows }
 
-fn Graph.paint(g: Graph, c: Canvas, b: Rect, rgb: u32) needs { Host } {
+fn Graph.paint(g: Graph, c: Canvas, b: Rect, rgb: u32) needs { Ink } {
     // While its tile moves the picture is stretched, and it is worked out at its new size once the tile rests.
-    if g.sheet is .Some(t) { Host.tint(c.r, t, b.x, b.y, b.w, b.h, g.version, rgb) }
+    if g.sheet is .Some(t) { Ink.tint(t, b, g.version, rgb) }
 }

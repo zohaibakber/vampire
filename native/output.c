@@ -13,7 +13,7 @@
 #include "session.h"
 
 typedef struct {
-    bool connected, on, stale, painted;
+    bool connected, on, stale, painted, fresh;
     Connector plug;
     int w, h;
     struct drm_mode_modeinfo mode;
@@ -58,6 +58,54 @@ bool out_start(SDL_Window *window, SDL_Renderer *renderer) {
         SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
     }
     return true;
+}
+
+static int64_t size(SDL_Rect r) { return (int64_t)r.w * r.h; }
+
+// What is left of a box around a hole, in at most four pieces.
+static int around(SDL_Rect b, SDL_Rect hole, SDL_Rect out[4]) {
+    SDL_Rect in;
+    if (!SDL_GetRectIntersection(&b, &hole, &in)) { out[0] = b; return 1; }
+    SDL_Rect rest[4] = {{b.x, b.y, b.w, in.y - b.y},
+                        {b.x, in.y + in.h, b.w, b.y + b.h - in.y - in.h},
+                        {b.x, in.y, in.x - b.x, in.h},
+                        {in.x + in.w, in.y, b.x + b.w - in.x - in.w, in.h}};
+    int n = 0;
+    for (int i = 0; i < 4; i++) if (rest[i].w > 0 && rest[i].h > 0) out[n++] = rest[i];
+    return n;
+}
+
+// Boxes that overlap become one, unless that box would hold much that neither of them has.
+#define WASTE (64 * 64)
+static void area_add(Area *a, SDL_Rect r) {
+    if (r.w <= 0 || r.h <= 0) return;
+    for (int i = 0; i < a->count;) {
+        SDL_Rect both;
+        if (!SDL_HasRectIntersection(&a->rects[i], &r)) { i++; continue; }
+        SDL_GetRectUnion(&a->rects[i], &r, &both);
+        if (a->count + 4 <= AREA_RECTS && size(both) > size(a->rects[i]) + size(r) + WASTE) {
+            SDL_Rect rest[4];
+            int n = around(r, a->rects[i], rest);
+            for (int k = 0; k < n; k++) area_add(a, rest[k]);
+            return;
+        }
+        r = both;
+        a->rects[i] = a->rects[--a->count];
+        i = 0;
+    }
+    if (a->count < AREA_RECTS) { a->rects[a->count++] = r; return; }
+    int best = 0;
+    int64_t least = INT64_MAX;
+    for (int i = 0; i < a->count; i++) {
+        SDL_Rect both;
+        SDL_GetRectUnion(&a->rects[i], &r, &both);
+        if (size(both) - size(a->rects[i]) >= least) continue;
+        least = size(both) - size(a->rects[i]);
+        best = i;
+    }
+    SDL_GetRectUnion(&a->rects[best], &r, &r);
+    a->rects[best] = a->rects[--a->count];
+    area_add(a, r);
 }
 
 static void release(Screen *s);
@@ -248,7 +296,7 @@ bool out_enable(int slot, int mode, int x, int y) {
         return false;
     }
     for (int i = 0; s->head && i < 2; i++) area_add(&s->head->buffers[i].stale, (SDL_Rect){0, 0, w, h});
-    scene_forget(slot);
+    s->fresh = true;
     s->plug.failed = false;
     return s->on = true;
 }
@@ -399,16 +447,21 @@ static void compose(Screen *s) {
     if (!h->flipping) s->landed = out_now();
 }
 
-static bool show_direct(Screen *s) {
-    int slot = s - out.screens, w, h;
-    const Image *i = scene_only();
-    if (i && !i->buffer) i = NULL;
-    if (s->prefers && (i ? i->id != s->prefers : !scene_covered_by(s->prefers))) {
+uint64_t out_prefers(int slot) { return at(slot) ? at(slot)->prefers : 0; }
+
+// `only` is the picture that fills the screen, if it has a buffer of its own, and `covered` says whether the one it last preferred
+// still does.
+bool out_direct(int slot, const Image *only, bool covered) {
+    Screen *s = at(slot);
+    if (!s || !s->on || out.kind != KMS) return false;
+    const Image *i = only->buffer ? only : NULL;
+    if (s->prefers && (i ? i->id != s->prefers : !covered)) {
         vp_prefer(s->prefers, -1);
         s->prefers = 0;
     }
     if (!i) return false;
     if (!s->prefers) vp_prefer(s->prefers = i->id, slot);
+    int w, h;
     dmabuf_size(i->buffer, &w, &h);
     if (w != s->w || h != s->h || i->from.x || i->from.y || i->from.w != w || i->from.h != h ||
         !s->pointed || s->head->modeset || !session_active()) return false;
@@ -430,22 +483,31 @@ static bool show_direct(Screen *s) {
     s->version = i->version;
     s->drawn = 0;
     out.cursor_dirty[slot] = false;
-    scene_skip();
     return true;
 }
 
-bool out_begin(int slot) {
+// `fresh` says that the screen's picture holds nothing of the frame before.
+bool out_begin(int slot, bool *fresh) {
     Screen *s = at(slot);
     if (!s || !s->on) return false;
     out.painting = slot;
     if (out.kind != KMS) s->landed = out_now();
     s->pointed = s->head && point(s);
     if (!SDL_SetRenderTarget(out.renderer, s->frame)) return false;
-    scene_begin(out.renderer, slot, s->w, s->h);
+    *fresh = s->fresh;
+    s->fresh = false;
     return true;
 }
 
 int out_painting(void) { return out.painting; }
+
+// A client's pointer is part of the frame where no plane of the screen shows it.
+bool out_draws_cursor(int slot) {
+    Screen *s = at(slot);
+    if (!s || !s->on || out.kind == KMS || out.cursor != CURSOR_CLIENT || slot != out.cursor_slot) return false;
+    vp_show_cursor(slot, out.cursor_x, out.cursor_y);
+    return true;
+}
 
 static bool show_window(Screen *s) {
     SDL_Renderer *r = out.renderer;
@@ -462,16 +524,12 @@ static bool show_window(Screen *s) {
     return ok;
 }
 
-bool out_end(int slot) {
+bool out_end(int slot, bool direct, const SDL_Rect *changed, int count) {
     Screen *s = at(slot);
     if (!s || !s->on) return true;
-    if (out.kind != KMS && out.cursor == CURSOR_CLIENT && slot == out.cursor_slot)
-        vp_draw_cursor(slot, out.cursor_x, out.cursor_y);
-    bool direct = out.kind == KMS && show_direct(s);
-    const Area *changed = scene_end();
-    for (int i = 0; s->head && i < changed->count; i++)
-        for (int k = 0; k < 2; k++) area_add(&s->head->buffers[k].stale, changed->rects[i]);
-    bool news = changed->count || !s->painted;
+    for (int i = 0; s->head && i < count; i++)
+        for (int k = 0; k < 2; k++) area_add(&s->head->buffers[k].stale, changed[i]);
+    bool news = count || !s->painted;
     s->stale = false;
     s->painted = true;
     if (direct) SDL_SetRenderTarget(out.renderer, NULL);

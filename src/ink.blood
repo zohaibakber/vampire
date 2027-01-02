@@ -1,0 +1,61 @@
+namespace vampire
+
+// Where everything is drawn. The marks of a frame are kept in one place, so that the next one can be told apart from it.
+
+service Ink {
+    fn open(r: Renderer, engine: Engine)
+    fn close()
+    fn begin(screen: i32, w: i32, h: i32)
+    fn end() -> Vec<Rect>
+    fn skip()
+    fn forget(screen: i32)
+    fn forget_font(font: Font)
+    fn free_texture(t: Texture)
+    fn clip(part: Option<Rect>)
+    fn opacity(level: u32)
+    fn dim(by: u32)
+    fn fill(b: Rect, argb: u32)
+    fn round(b: Rect, radius: i32, argb: u32)
+    fn shadow(b: Rect, radius: i32, spread: i32, argb: u32)
+    fn rim(b: Rect, radius: i32, thick: i32, reach: i32, top: u32, low: u32)
+    fn slope(b: Rect, radius: i32, top: u32, low: u32)
+    fn symbol(x: i32, y: i32, side: i32, path: [u8], rgb: u32)
+    fn badge(which: Picture, x: i32, y: i32, side: i32, rgb: u32)
+    fn tint(mask: Texture, b: Rect, version: u64, rgb: u32)
+    fn words(font: Font, words: str, x: i32, y: i32, rgb: u32)
+    fn picture(t: Texture, from: BoxF, to: BoxF, radius: i32)
+    fn show(t: Texture, shown: Shown)
+    fn only() -> Option<Shown>
+    fn covered_by(id: u64) -> bool
+}
+
+layer Ink.Live: Ink needs { Host, std.sys.Env } {
+    let held: std.sync.Mutex<Scene> = std.sync.Mutex.new(Scene.closed())
+    fn open(r: Renderer, engine: Engine) { held.with { s => s = Scene.open(r, engine, std.sys.Env.var("VAMPIRE_CHECK_FRAMES") is .Some(_)) } }
+    fn close() { held.with { s => s.close() } }
+    fn begin(screen: i32, w: i32, h: i32) { held.with { s => s.begin(screen, w, h) } }
+    fn end() -> Vec<Rect> { held.with { s => s.end() } }
+    fn skip() { held.with { s => s.skip() } }
+    fn forget(screen: i32) { held.with { s => s.forget(screen) } }
+    fn forget_font(font: Font) { held.with { s => s.forget_font(font) } }
+    fn free_texture(t: Texture) {
+        Host.destroy_texture(t)
+        held.with { s => s.forget(-1) }
+    }
+    fn clip(part: Option<Rect>) { held.with { s => s.keep_to(part) } }
+    fn opacity(level: u32) { held.with { s => s.fade(level) } }
+    fn dim(by: u32) { held.with { s => s.dim(by) } }
+    fn fill(b: Rect, argb: u32) { held.with { s => s.fill(b, argb) } }
+    fn round(b: Rect, radius: i32, argb: u32) { held.with { s => s.round(b, radius, argb) } }
+    fn shadow(b: Rect, radius: i32, spread: i32, argb: u32) { held.with { s => s.shadow(b, radius, spread, argb) } }
+    fn rim(b: Rect, radius: i32, thick: i32, reach: i32, top: u32, low: u32) { held.with { s => s.rim(b, radius, thick, reach, top, low) } }
+    fn slope(b: Rect, radius: i32, top: u32, low: u32) { held.with { s => s.slope(b, radius, top, low) } }
+    fn symbol(x: i32, y: i32, side: i32, path: [u8], rgb: u32) { held.with { s => s.symbol(x, y, side, path, rgb) } }
+    fn badge(which: Picture, x: i32, y: i32, side: i32, rgb: u32) { held.with { s => s.badge(which, x, y, side, rgb) } }
+    fn tint(mask: Texture, b: Rect, version: u64, rgb: u32) { held.with { s => s.tint(mask, b, version, rgb) } }
+    fn words(font: Font, words: str, x: i32, y: i32, rgb: u32) { held.with { s => s.write(font, words, x, y, rgb) } }
+    fn picture(t: Texture, from: BoxF, to: BoxF, radius: i32) { held.with { s => s.picture(t, from, to, radius) } }
+    fn show(t: Texture, shown: Shown) { held.with { s => s.show(t, shown) } }
+    fn only() -> Option<Shown> { held.with { s => s.only() } }
+    fn covered_by(id: u64) -> bool { held.with { s => s.covered_by(id) } }
+}

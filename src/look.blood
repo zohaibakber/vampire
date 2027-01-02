@@ -29,7 +29,7 @@ priv const CLOCK: f32 = 138.0
 
 fn points(size: i32, at: f32) -> f32 { size.to_f32() * at / 14.0 }
 
-fn Canvas.close_styles(mut c: Canvas) needs { Fonts } {
+fn Canvas.close_styles(mut c: Canvas) needs { Ink, Fonts } {
     for f in [c.heading, c.small, c.strong, c.lead, c.caps, c.page, c.figure, c.sum, c.big] { if f is .Some(font) { font.close() } }
     c.heading = .None
     c.small = .None
@@ -42,7 +42,7 @@ fn Canvas.close_styles(mut c: Canvas) needs { Fonts } {
     c.big = .None
 }
 
-fn Canvas.styles(mut c: Canvas, family: str) needs { Fonts } {
+fn Canvas.styles(mut c: Canvas, family: str) needs { Ink, Fonts } {
     c.close_styles()
     c.heading = open_font(family, points(c.size, TITLE), .Semibold)
     c.strong = open_font(family, points(c.size, LABEL), .Medium)
@@ -67,7 +67,7 @@ fn Canvas.firm(c: Canvas) -> Canvas { Canvas { font: c.strong ?? c.font, ..c } }
 fn Canvas.caption(c: Canvas) -> Canvas { Canvas { font: c.small ?? c.font, ..c } }
 fn Canvas.keycaps(c: Canvas) -> Canvas { Canvas { font: c.caps ?? c.font, ..c } }
 
-fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, Fonts, Pictures, std.sys.Fs } {
+fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, Ink, Fonts, Pictures, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
         let .Some(font) = open_font(cfg.font, points(cfg.font_size, TEXT), .Regular) else { return false }
@@ -93,7 +93,7 @@ fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, Fonts, Pictures, s
         if next is .None { return false }
     }
     s.trim([])
-    if s.wallpaper != FOLDS && s.canvas.wallpaper is .Some(old) { Host.free_texture(old) }
+    if s.wallpaper != FOLDS && s.canvas.wallpaper is .Some(old) { Ink.free_texture(old) }
     s.canvas.wallpaper = next
     s.wallpaper = cfg.wallpaper.clone()
     true
@@ -111,11 +111,11 @@ fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
     if s.canvas.wallpaper is .Some(t) { s.sheets.push((w, h, t)) }
 }
 
-fn Look.trim(mut s: Look, screens: [Screen]) needs { Host } {
+fn Look.trim(mut s: Look, screens: [Screen]) needs { Ink } {
     let kept: Vec<(i32, i32, Texture)> = []
     for sheet in s.sheets {
         if screens.find_index({ x => x.w == sheet.0 && x.h == sheet.1 }) is .Some(_) { kept.push((sheet.0, sheet.1, sheet.2)) }
-        else { Host.free_texture(sheet.2) }
+        else { Ink.free_texture(sheet.2) }
     }
     s.sheets = kept
 }

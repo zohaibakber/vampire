@@ -10,6 +10,7 @@ int out_painting(void);
 int out_window_slot(SDL_WindowID window);
 typedef enum { CURSOR_ARROW, CURSOR_HIDDEN, CURSOR_CLIENT } CursorLook;
 SDL_Rect vp_draw_cursor(int slot, int x, int y);
+void vp_show_cursor(int slot, int x, int y);
 SDL_Rect vp_cursor_box(void);
 void vp_cursor_moved(int old, int slot);
 void out_cursor_look(CursorLook look);

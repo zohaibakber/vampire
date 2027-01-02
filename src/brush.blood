@@ -1,0 +1,328 @@
+namespace vampire
+
+// Puts marks on the screen through SDL. The renderer's clip keeps each to the pixels it is for.
+
+@repr(transparent) @derive(Copy) struct Text { priv raw: u64 }
+@repr(C) @derive(Copy) struct Vertex { x: f32, y: f32, red: f32, green: f32, blue: f32, alpha: f32, u: f32 = 0.0, v: f32 = 0.0 }
+
+// Where and how a picture is shown. Wayland's side fills these in too, so their layout is shared with native/scene.h.
+@repr(C) @derive(Copy)
+struct Shown {
+    from: BoxF
+    to: BoxF
+    id: u64
+    version: u64 = 0
+    // The version that `changed` tells of: what of the picture is different since.
+    since: u64 = 0
+    changed: BoxF = BoxF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    solid: BoxF = BoxF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    buffer: u64 = 0
+    // The tile it is cut to, with rounded corners. An empty one cuts nothing.
+    tile: Rect = NOWHERE
+    radius: i32 = 0
+}
+
+fn Shown.nothing() -> Shown { Shown { from: boxed(NOWHERE), to: boxed(NOWHERE), id: 0 } }
+
+@derive(Copy)
+enum Stroke {
+    Fill { color: u32 }
+    Words { text: Text, x: i32, y: i32, color: u32 }
+    Picture { texture: Texture, shown: Shown, light: u32 }
+    Round { at: Rect, radius: i32, color: u32 }
+    Stamp { mask: Texture, from: BoxF, to: BoxF, color: u32 }
+    Shadow { at: Rect, radius: i32, spread: i32, color: u32 }
+    Slope { at: Rect, radius: i32, top: u32, low: u32 }
+}
+
+priv const LARGEST_MASK: i32 = 256
+priv const AS_IT_IS: u32 = 0
+priv const BLENDED: u32 = 1
+priv const DIMMED_BY_ALPHA: u32 = 0x10
+priv const NEAREST: i32 = 0
+
+// The spots along each rounded corner, and around the whole outline.
+priv const ARC: u64 = 10
+priv const OUTLINE: u64 = 4 * (ARC + 1)
+
+// One of the program's own pictures, made by assets/icons/draw.py.
+priv fn own_picture(which: Picture) -> Option<Photo> needs { Host } {
+    let size = 0u64
+    let from = Host.asset(which.to_i32(), mut size)
+    let bytes = Vec.filled(size, 0u8)
+    let _ = Host.copy_bytes(mut bytes[..], from, size)
+    read_png(bytes)
+}
+
+// A spot on an outline: where it is, and how solid the picture is there.
+@derive(Copy) priv struct Corner { x: f32, y: f32, a: f32 }
+
+struct Brush {
+    r: Renderer
+    // By radius, and how thick a ring is or, below nought, how far a shadow spreads.
+    priv masks: Map<(i32, i32), Option<Texture>> = Map.new()
+    priv symbols: Map<u64, Option<Texture>> = Map.new()
+    priv inside: Vec<Corner> = []
+    priv outside: Vec<Corner> = []
+    priv cut: Vec<Corner> = []
+    priv vertices: Vec<Vertex> = []
+    priv order: Vec<i32> = []
+}
+
+fn Brush.close(mut b: Brush) needs { Host } {
+    for t in b.masks.values() { if t is .Some(mask) { Host.destroy_texture(mask) } }
+    for t in b.symbols.values() { if t is .Some(mask) { Host.destroy_texture(mask) } }
+    b.masks.clear()
+    b.symbols.clear()
+}
+
+fn Brush.within(b: Brush, part: Rect) needs { Host } { let _ = Host.clip(b.r, part) }
+
+priv fn Brush.ink(b: Brush, color: u32) needs { Host } {
+    let _ = Host.blend(b.r, if color >> 24 == 255 { AS_IT_IS } else { BLENDED })
+    let _ = Host.color(b.r, (color >> 16 & 255).to_u8(), (color >> 8 & 255).to_u8(), (color & 255).to_u8(), (color >> 24).to_u8())
+}
+
+priv fn Brush.box(b: Brush, x: i32, y: i32, w: i32, h: i32) needs { Host } {
+    if w > 0 && h > 0 { let _ = Host.fill(b.r, boxed(Rect { x, y, w, h })) }
+}
+
+fn boxed(r: Rect) -> BoxF { BoxF { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32() } }
+
+fn Brush.fill(b: Brush, at: Rect, color: u32) needs { Host } {
+    b.ink(color)
+    b.box(at.x, at.y, at.w, at.h)
+}
+
+fn Brush.draw(mut b: Brush, mark: Stroke, at: Rect) needs { Host } {
+    match mark {
+        .Fill { color } => b.fill(at, color),
+        .Words { text, x, y, color } => {
+            let _ = Host.text_color(text, (color >> 16 & 255).to_u8(), (color >> 8 & 255).to_u8(), (color & 255).to_u8(), (color >> 24).to_u8())
+            let _ = Host.draw_text(text, x.to_f32(), y.to_f32())
+        },
+        .Picture { texture, shown, light } => b.picture(texture, shown, light),
+        .Round { at, radius, color } => b.round(at, radius, color),
+        .Stamp { mask, from, to, color } => b.stamp(mask, from, to, color),
+        .Shadow { at, radius, spread, color } => b.shadow(at, radius, spread, color),
+        .Slope { at, radius, top, low } => b.slope(at, radius, top, low),
+    }
+}
+
+priv fn tinted(mask: Texture, color: u32) needs { Host } {
+    let _ = Host.texture_color(mask, (color >> 16 & 255).to_u8(), (color >> 8 & 255).to_u8(), (color & 255).to_u8())
+    let _ = Host.texture_alpha(mask, (color >> 24).to_u8())
+}
+
+priv fn Brush.stamp(b: Brush, mask: Texture, from: BoxF, to: BoxF, color: u32) needs { Host } {
+    tinted(mask, color)
+    let _ = Host.show(b.r, mask, from, to)
+}
+
+priv fn Brush.mask(mut b: Brush, radius: i32, depth: i32) -> Option<Texture> needs { Host } {
+    if radius < 1 || radius > LARGEST_MASK { return .None }
+    if (try b.masks.get((radius, depth))).ok() is .Some(kept) { return kept }
+    let mask = (if depth < 0 { shadow_mask(radius, -depth) } else { disc_mask(radius, depth) }).texture(b.r)
+    b.masks.insert((radius, depth), mask)
+    mask
+}
+
+// A quarter of a disc or a ring. `right` and `low` say which.
+fn Brush.ring(mut b: Brush, radius: i32, thick: i32) -> Option<Texture> needs { Host } { b.mask(radius, thick) }
+
+fn Brush.symbol(mut b: Brush, side: i32, path: [u8], key: u64) -> Option<Texture> needs { Host } {
+    if (try b.symbols.get(key)).ok() is .Some(kept) { return kept }
+    let mask = symbol_mask(side, path).texture(b.r)
+    b.symbols.insert(key, mask)
+    mask
+}
+
+fn Brush.badge(mut b: Brush, which: Picture, side: i32, key: u64) -> Option<Texture> needs { Host } {
+    if (try b.symbols.get(key)).ok() is .Some(kept) { return kept }
+    let picture: Option<Texture> = if own_picture(which) is .Some(p) { p.averaged(side.to_u64(), side.to_u64()).texture(b.r) } else { .None }
+    b.symbols.insert(key, picture)
+    picture
+}
+
+priv fn Brush.round(mut b: Brush, at: Rect, radius: i32, color: u32) needs { Host } {
+    let .Some(mask) = b.mask(radius, 0) else {
+        b.slope(at, radius, color, color)
+        return
+    }
+    b.ink(color)
+    b.box(at.x, at.y + radius, at.w, at.h - 2 * radius)
+    b.box(at.x + radius, at.y, at.w - 2 * radius, radius)
+    b.box(at.x + radius, at.y + at.h - radius, at.w - 2 * radius, radius)
+    tinted(mask, color)
+    let n = radius.to_f32()
+    let to = boxed(at)
+    for (right, low) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let _ = Host.show(b.r, mask, BoxF { x: right * n, y: low * n, w: n, h: n },
+            BoxF { x: to.x + right * (to.w - n), y: to.y + low * (to.h - n), w: n, h: n })
+    }
+}
+
+// Eight stretched pieces of one mask. The middle is left out, because what casts the shadow covers it.
+priv fn Brush.shadow(mut b: Brush, at: Rect, radius: i32, spread: i32, color: u32) needs { Host } {
+    let mask = b.mask(radius, -spread) ?? return
+    tinted(mask, color)
+    let by = softness(spread)
+    let c = ((radius + 2 * spread + by - 1) / by).to_f32()
+    let side = c * by.to_f32()
+    let all = boxed(inset(at, -spread))
+    let w = std.f32.min(side, all.w / 2.0)
+    let h = std.f32.min(side, all.h / 2.0)
+    let fw = w / side * c
+    let fh = h / side * c
+    let across = [(all.x, w, 0.0f32, fw), (all.x + w, all.w - 2.0 * w, c - 0.5, 1.0), (all.x + all.w - w, w, 2.0 * c - fw, fw)]
+    let down = [(all.y, h, 0.0f32, fh), (all.y + h, all.h - 2.0 * h, c - 0.5, 1.0), (all.y + all.h - h, h, 2.0 * c - fh, fh)]
+    for j in 0..3u64 {
+        let (y, tall, v, high) = down[j]
+        for i in 0..3u64 {
+            let (x, wide, u, broad) = across[i]
+            if (i == 1 && j == 1) || wide <= 0.0 || tall <= 0.0 { continue }
+            let _ = Host.show(b.r, mask, BoxF { x: u, y: v, w: broad, h: high }, BoxF { x, y, w: wide, h: tall })
+        }
+    }
+}
+
+// Walks the outline twice, half a pixel inside and half a pixel outside, so straight edges stay sharp and only the arcs are
+// softened.
+priv fn Brush.outline(mut b: Brush, at: Rect, radius: i32) {
+    b.inside.clear()
+    b.outside.clear()
+    let n = radius.to_f32()
+    let box = boxed(at)
+    for quarter in 0..4u64 {
+        let cx = if quarter is 0 | 3 { box.x + n } else { box.x + box.w - n }
+        let cy = if quarter < 2 { box.y + n } else { box.y + box.h - n }
+        for i in 0..=ARC {
+            let (s, c) = std.f32.sin_cos(i.to_f32() * std.f32.PI / 2.0 / ARC.to_f32())
+            let (dx, dy) = match quarter { 0 => (-c, -s), 1 => (s, -c), 2 => (c, s), _ => (-s, c) }
+            b.inside.push(Corner { x: cx + dx * (n - 0.5), y: cy + dy * (n - 0.5), a: 1.0 })
+            b.outside.push(Corner { x: cx + dx * (n + 0.5), y: cy + dy * (n + 0.5), a: 0.0 })
+        }
+    }
+}
+
+priv fn Brush.geometry(mut b: Brush, t: Option<Texture>) needs { Host } {
+    if b.order.is_empty() { return }
+    let _ = Host.geometry(b.r, t, b.vertices[..], b.vertices.len().to_i32(), b.order[..], b.order.len().to_i32())
+}
+
+// A rounded box that runs from one colour at its top to another at its foot.
+priv fn Brush.slope(mut b: Brush, at: Rect, radius: i32, top: u32, low: u32) needs { Host } {
+    let _ = Host.blend(b.r, BLENDED)
+    b.vertices.clear()
+    b.order.clear()
+    if radius == 0 {
+        let box = boxed(at)
+        for (x, y) in [(0.0f32, 0.0f32), (box.w, 0.0), (box.w, box.h), (0.0, box.h)] {
+            b.vertices.push(shaded(at, top, low, Corner { x: box.x + x, y: box.y + y, a: 1.0 }))
+        }
+        for i in [0i32, 1, 2, 0, 2, 3] { b.order.push(i) }
+        b.geometry(.None)
+        return
+    }
+    b.outline(at, radius)
+    for spot in b.inside { b.vertices.push(shaded(at, top, low, spot)) }
+    for spot in b.outside { b.vertices.push(shaded(at, top, low, spot)) }
+    let out = OUTLINE.to_i32()
+    for i in 0..out {
+        let n = (i + 1) % out
+        for at in [0i32, i, n, i, n, out + n, i, out + n, out + i] { b.order.push(at) }
+    }
+    b.geometry(.None)
+}
+
+priv fn shaded(at: Rect, top: u32, low: u32, spot: Corner) -> Vertex {
+    let down = std.f32.clamp((spot.y - at.y.to_f32()) / at.h.to_f32(), 0.0, 1.0)
+    let level = [0.0f32; 4]
+    for i in 0..4u64 {
+        let by = (24 - 8 * i).to_u32()
+        let (a, b) = ((top >> by & 255).to_f32(), (low >> by & 255).to_f32())
+        level[i] = (a + (b - a) * down) / 255.0
+    }
+    Vertex { x: spot.x, y: spot.y, red: level[1], green: level[2], blue: level[3], alpha: level[0] * spot.a }
+}
+
+fn whole_pixels(b: BoxF) -> bool {
+    b.x == std.f32.floor(b.x) && b.y == std.f32.floor(b.y) && b.w == std.f32.floor(b.w) && b.h == std.f32.floor(b.h)
+}
+
+priv fn Brush.picture(mut b: Brush, t: Texture, i: Shown, light: u32) needs { Host } {
+    // A picture shown at its own size needs one of its pixels for each of the screen's, not a mix of four.
+    let exact = i.from.w == i.to.w && i.from.h == i.to.h && whole_pixels(i.from) && whole_pixels(i.to)
+    let usual = NEAREST
+    if exact {
+        let _ = Host.scaling(t, mut usual)
+        let _ = Host.set_scaling(t, NEAREST)
+    }
+    if i.radius > 0 { b.rounded(t, i, light.to_f32() / 255.0) }
+    else {
+        let level = light.to_u8()
+        let _ = Host.texture_color(t, level, level, level)
+        let _ = Host.show(b.r, t, i.from, i.to)
+        let _ = Host.texture_color(t, 255, 255, 255)
+    }
+    if exact { let _ = Host.set_scaling(t, usual) }
+}
+
+// A client's picture cut to its tile's rounded corners.
+priv fn Brush.rounded(mut b: Brush, t: Texture, i: Shown, light: f32) needs { Host } {
+    b.outline(i.tile, i.radius)
+    let blending = AS_IT_IS
+    let _ = Host.blending(t, mut blending)
+    let dimmed = blending != BLENDED
+    let (wide, tall) = (0.0f32, 0.0f32)
+    let _ = Host.texture_size(t, mut wide, mut tall)
+    let size = (wide, tall)
+    b.vertices.clear()
+    b.order.clear()
+    b.piece(i, light, dimmed, size, b.inside.clone())
+    b.geometry(.Some(t))
+    if blending == AS_IT_IS { let _ = Host.set_blending(t, DIMMED_BY_ALPHA) }
+    b.vertices.clear()
+    b.order.clear()
+    for at in 0..OUTLINE {
+        let n = (at + 1) % OUTLINE
+        b.piece(i, light, dimmed, size, [b.inside[at], b.inside[n], b.outside[n], b.outside[at]])
+    }
+    b.geometry(.Some(t))
+    if blending == AS_IT_IS { let _ = Host.set_blending(t, blending) }
+}
+
+// Cuts a shape to where the picture is, and adds it to what is drawn next.
+priv fn Brush.piece(mut b: Brush, i: Shown, light: f32, dimmed: bool, size: (f32, f32), move shape: Vec<Corner>) {
+    let to = i.to
+    for (down, at, keep_less) in [(false, to.x, false), (false, to.x + to.w, true), (true, to.y, false), (true, to.y + to.h, true)] {
+        b.cut.clear()
+        for k in 0..shape.len() { cut_edge(shape[k], shape[(k + 1) % shape.len()], down, at, keep_less, mut b.cut) }
+        std.mem.swap(mut shape, mut b.cut)
+    }
+    if shape.len() < 3 { return }
+    let first = b.vertices.len().to_i32()
+    for k in 0..shape.len() {
+        let spot = shape[k]
+        let ink = if dimmed { light * spot.a } else { light }
+        b.vertices.push(Vertex {
+            x: spot.x, y: spot.y, red: ink, green: ink, blue: ink, alpha: spot.a
+            u: (i.from.x + (spot.x - to.x) / to.w * i.from.w) / size.0
+            v: (i.from.y + (spot.y - to.y) / to.h * i.from.h) / size.1
+        })
+        if k > 1 {
+            b.order.push(first)
+            b.order.push(first + k.to_i32() - 1)
+            b.order.push(first + k.to_i32())
+        }
+    }
+}
+
+priv fn cut_edge(p: Corner, q: Corner, down: bool, at: f32, keep_less: bool, mut out: Vec<Corner>) {
+    let (a, b) = if down { (p.y - at, q.y - at) } else { (p.x - at, q.x - at) }
+    let (a, b) = if keep_less { (-a, -b) } else { (a, b) }
+    if a >= 0.0 { out.push(p) }
+    if (a < 0.0) == (b < 0.0) { return }
+    let t = a / (a - b)
+    out.push(Corner { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, a: p.a + (q.a - p.a) * t })
+}

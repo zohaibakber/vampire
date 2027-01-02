@@ -144,7 +144,7 @@ fn Desktop.monitor_at(d: Desktop, at: u64) -> Option<Rect> {
 }
 
 // Works the graph out again when there is a new second of it.
-fn Monitor.draw(mut m: Monitor, c: Canvas, area: Rect) needs { Host } {
+fn Monitor.draw(mut m: Monitor, c: Canvas, area: Rect) needs { Host, Ink } {
     let box = monitor_plan(c, area).graph
     if box.w < 8 || box.h < 8 { return }
     let shows = "${m.beats}"
@@ -161,7 +161,7 @@ fn Monitor.draw(mut m: Monitor, c: Canvas, area: Rect) needs { Host } {
     m.graph.set(c.r, cover, shows)
 }
 
-priv fn says(c: Canvas, line: Rect, name: str, about: str, figure: str) needs { Host } {
+priv fn says(c: Canvas, line: Rect, name: str, about: str, figure: str) needs { Host, Ink } {
     let t = c.t
     let bold = c.title()
     bold.words(line, t.text, name)
@@ -173,7 +173,7 @@ priv fn says(c: Canvas, line: Rect, name: str, about: str, figure: str) needs { 
 
 priv const SHADES: [u32; 3] = [255, 175, 105]
 
-fn Monitor.paint(m: Monitor, c: Canvas, area: Rect, d: Desktop) needs { Host } {
+fn Monitor.paint(m: Monitor, c: Canvas, area: Rect, d: Desktop) needs { Host, Ink } {
     let t = c.t
     let plan = monitor_plan(c, area)
     if area.w < c.px(160) || area.h < c.px(90) { return }
@@ -183,7 +183,7 @@ fn Monitor.paint(m: Monitor, c: Canvas, area: Rect, d: Desktop) needs { Host } {
     let box = plan.graph
     if box.h >= c.px(24) {
         c.well(box, 9)
-        for i in 1..4i32 { Host.fill(c.r, box.x + 1, box.y + box.h * i / 4, box.w - 2, c.hair(), t.veil(10, 14)) }
+        for i in 1..4i32 { Ink.fill(Rect { x: box.x + 1, y: box.y + box.h * i / 4, w: box.w - 2, h: c.hair() }, t.veil(10, 14)) }
         m.graph.paint(c, box, t.ink())
     }
     let y = box.y + box.h + c.px(14)
@@ -209,7 +209,7 @@ fn Monitor.paint(m: Monitor, c: Canvas, area: Rect, d: Desktop) needs { Host } {
 }
 
 // The two apps with the most memory, and everything else together.
-priv fn Monitor.paint_memory(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs { Host } {
+priv fn Monitor.paint_memory(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs { Host, Ink } {
     let t = c.t
     c.well(b, 6)
     if m.total == 0 { return }
@@ -246,7 +246,7 @@ priv fn Monitor.paint_memory(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs {
     }
 }
 
-priv fn Monitor.paint_busiest(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs { Host } {
+priv fn Monitor.paint_busiest(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs { Host, Ink } {
     let t = c.t
     c.title().words(Rect { h: c.px(24), ..b }, t.text, "Busiest")
     let step = c.px(30)

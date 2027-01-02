@@ -5,26 +5,29 @@ linear struct Sockets {
     queue: Queue
     control: Control
     bus: SystemBus
+    session: SessionBus
     priv devices: Option<DeviceNews>
     priv password: Option<PasswordCheck> = .None
     device_news: u32 = 0
     verdict: Option<Verdict> = .None
 }
 
-// Without a control folder nobody outside can command the desktop; without a bus path there is no system bus.
-fn Sockets.open(dir: str, bus: str) -> Sockets
+// An empty folder or path leaves that socket closed: the login screen takes no commands and the preview talks to no bus.
+fn Sockets.open(dir: str, bus: str, session: str) -> Sockets
     needs { Linux, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys, std.os.Libc } fails { std.os.Errno }
 {
     let queue = Queue.open()?
     let control = Control.open(dir, queue)
     let devices: Option<DeviceNews> = (try DeviceNews.open(queue)).ok()
     let system = if bus.is_empty() { SystemBus.closed() } else { SystemBus.open(bus, queue) }
-    Sockets { queue: move queue, control: move control, bus: move system, devices: move devices }
+    let user = if session.is_empty() { SessionBus.closed() } else { SessionBus.open(session, queue) }
+    Sockets { queue: move queue, control: move control, bus: move system, session: move user, devices: move devices }
 }
 
 fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.os.Libc } {
-    let Sockets { queue, control, bus, devices, password, .. } = move s
+    let Sockets { queue, control, bus, session, devices, password, .. } = move s
     SystemBus.close(move bus)
+    SessionBus.close(move session)
     if move password is .Some(check) { let _ = PasswordCheck.finish(move check) }
     if move devices is .Some(open) { DeviceNews.close(move open) }
     Control.close(move control)
@@ -36,10 +39,19 @@ fn Sockets.hear(mut s: Sockets, now: u64) needs { std.sys.Unix, std.sys.Net, std
     for fd in heard {
         s.control.hear(fd, s.queue)
         s.bus.hear(fd, now, s.queue)
+        s.session.hear(fd, s.queue)
         if s.devices is .Some(devices) { s.device_news |= devices.hear(fd) }
     }
     s.bus.hear(-1, now, s.queue)
     if s.password is .Some(check) && check.over(now, heard) { s.end_check() }
+}
+
+// Apps may ask for notifications and the portal as soon as the desktop is up, so its names come first, for a second at most.
+fn Sockets.settle(mut s: Sockets) needs { std.sys.Net, std.os.EpollSys } {
+    for _ in 0..20 {
+        if !s.session.naming() { return }
+        for fd in s.queue.news(50) { s.session.hear(fd, s.queue) }
+    }
 }
 
 // A newer question takes the place of an older one.

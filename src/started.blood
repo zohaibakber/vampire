@@ -31,12 +31,18 @@ fn app_environment(inherited: Vec<(str, str)>, wayland: str, x: str, gpu: bool) 
 }
 
 // The programs started here and still running. They are left running when the desktop ends.
-linear struct Started { priv running: Vec<std.sys.IoChild> }
+linear struct Started {
+    priv running: Vec<std.sys.IoChild>
+    priv hushed: Vec<u32> = []
+}
 
 fn Started.new() -> Started { Started { running: Vec.new_linear() } }
 
+// A helper of the desktop's own, whose errors are nobody's news.
+fn Started.hush(mut a: Started, pid: u32) { a.hushed.push(pid) }
+
 fn Started.close(move a: Started) needs { std.sys.Process } {
-    let Started { running } = move a
+    let Started { running, .. } = move a
     Vec.drain_with(move running) { move child =>
         // Only Windows refuses.
         match move (std.sys.IoChild.detach(move child)) {
@@ -77,7 +83,10 @@ fn Started.ended_badly(mut a: Started) -> bool needs { std.sys.Process } {
             i += 1
             continue
         }
-        if exit is .Some(.Code(code)) && code != 0 { bad = true }
+        let pid = a.running[i].pid()
+        let hushed = a.hushed.find_index({ p => p == pid })
+        if hushed is .Some(at) { let _ = a.hushed.remove(at) ?? 0 }
+        else if exit is .Some(.Code(code)) && code != 0 { bad = true }
         let child = a.running.swap_remove(i) ?? break
         let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
     }

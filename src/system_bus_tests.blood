@@ -1,20 +1,20 @@
 namespace vampire
 
 // The far end of the bus, played by the test itself.
-linear struct Daemon { listener: std.os.Fd, peer: Option<std.os.Fd> = .None, heard: std.bytes.Bytes, serial: u32 = 100 }
+linear struct Daemon { listener: std.os.Fd, peer: Option<std.os.Fd> = .None, heard: std.bytes.Bytes, serial: u32 = 100, begun: bool = false }
 
-priv fn daemon(dir: str) -> (Daemon, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+fn daemon(dir: str) -> (Daemon, str) needs { std.sys.Unix } fails { std.sys.IoError } {
     let path = std.path.join(dir, "bus")
     (Daemon { listener: std.sys.Unix.listen_with_mode(path, 1, 0o600)?, heard: std.bytes.Bytes.new() }, path)
 }
 
-priv fn Daemon.close(move d: Daemon) needs { std.sys.Net } {
+fn Daemon.close(move d: Daemon) needs { std.sys.Net } {
     let Daemon { listener, peer, .. } = move d
     if move peer is .Some(fd) { std.sys.Net.close_quiet(move fd) }
     std.sys.Net.close_quiet(move listener)
 }
 
-priv fn Daemon.read(mut d: Daemon) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+fn Daemon.read(mut d: Daemon) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
     if d.peer is .None {
         let fd = std.sys.Unix.accept(d.listener)?
         std.sys.Net.set_nonblocking(fd, true) ?? ()
@@ -25,10 +25,14 @@ priv fn Daemon.read(mut d: Daemon) needs { std.sys.Unix, std.sys.Net } fails { s
 }
 
 // The messages heard since the sign-in.
-priv fn Daemon.messages(mut d: Daemon) -> Vec<Message> fails { std.Malformed } {
-    let text = d.heard.view_of()
-    let begin = text.find_byte(0, text.len(), 'B')
-    if begin < text.len() && (d.heard.to_str_range(begin, begin + 7) ?? "") == "BEGIN\r\n" { d.heard.consume(begin + 7) }
+fn Daemon.messages(mut d: Daemon) -> Vec<Message> fails { std.Malformed } {
+    if !d.begun {
+        let text = d.heard.view_of()
+        let begin = text.find_byte(0, text.len(), 'B')
+        if (d.heard.to_str_range(begin, std.num.min(begin + 7, text.len())) ?? "") != "BEGIN\r\n" { return [] }
+        d.heard.consume(begin + 7)
+        d.begun = true
+    }
     let out: Vec<Message> = []
     while message_size(d.heard.view_of())? is .Some(size) && d.heard.len() >= size {
         out.push(Message.decode(d.heard.view_of()[..size])?)
@@ -37,13 +41,13 @@ priv fn Daemon.messages(mut d: Daemon) -> Vec<Message> fails { std.Malformed } {
     out
 }
 
-priv fn Daemon.say(mut d: Daemon, m: Message) needs { std.sys.Net } fails { std.sys.IoError } {
+fn Daemon.say(mut d: Daemon, m: Message) needs { std.sys.Net } fails { std.sys.IoError } {
     d.serial += 1
     let .Some(fd) = d.peer else { return }
     std.sys.Net.send(fd, m.encode(d.serial).view_of())?
 }
 
-priv fn Daemon.write(d: Daemon, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+fn Daemon.write(d: Daemon, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
     let .Some(fd) = d.peer else { return }
     std.sys.Net.send(fd, text)?
 }
@@ -53,7 +57,7 @@ priv fn turn(mut b: SystemBus, mut q: Queue, now: u64) needs { std.sys.Net, std.
     b.hear(-1, now, q)
 }
 
-priv fn strings(signature: str, tokens: Vec<str>) -> Vec<u8> {
+fn strings(signature: str, tokens: Vec<str>) -> Vec<u8> {
     let body = std.bytes.Bytes.new()
     write_body(mut body, signature, tokens) ?? ()
     body.view_of().to_vec()

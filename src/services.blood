@@ -33,29 +33,27 @@ struct Services {
     blue: Bluetooth = Bluetooth {}
     status: Status = Status {}
     notices: Notices = Notices {}
+    look: Appearance = Appearance {}
+    look_changed: bool = false
 }
 
-fn Services.start(mut v: Services) needs { Host, Wayland, Sound, Notify, Portal, std.sys.Fs, std.sys.Env } {
+fn Services.start(mut v: Services) needs { Host, Wayland, Sound, std.sys.Fs, std.sys.Env } {
     v.live = true
     v.net.start()
     v.blue.start()
     v.status.start(Host.ticks())
-    v.notices.start(Wayland.event_loop())
-    let _ = Portal.start(Wayland.event_loop())
 }
 
-fn Services.stop(mut v: Services) needs { Sound, Notify, Portal } {
+fn Services.stop(mut v: Services) needs { Sound } {
     if !v.live { return }
     v.status.stop()
-    v.notices.stop()
-    Portal.stop()
 }
 
-fn Services.appearance(v: Services, cfg: Config) needs { Wayland, Portal } {
+fn Services.appearance(mut v: Services, cfg: Config) needs { Wayland } {
     if !v.live { return }
-    let dark = cfg.prefer_dark()
-    Portal.publish(dark, cfg.theme.accent, cfg.reduce_motion)
-    Wayland.appearance(dark)
+    v.look = Appearance { dark: cfg.prefer_dark(), accent: cfg.theme.accent, reduce: cfg.reduce_motion }
+    v.look_changed = true
+    Wayland.appearance(v.look.dark)
 }
 
 fn Services.event(mut v: Services, mut d: Desktop, id: u32, ok: bool, text: str) -> bool needs { std.sys.Fs } {
@@ -78,7 +76,7 @@ fn Services.unsent(mut v: Services, id: u32) {
     if id >= 100 && id < 200 { v.net.unsent(id) } else if id < STATUS_BUS_START { v.blue.unsent(id) }
 }
 
-fn Services.turn(mut v: Services, mut d: Desktop, now: u64) -> bool needs { Sound, Notify, std.sys.Fs } {
+fn Services.turn(mut v: Services, mut d: Desktop, now: u64) -> bool needs { Sound, std.sys.Fs } {
     if !v.live { return false }
     v.notices.hidden = d.overlay.secure()
     let changed = v.status.turn(now)
@@ -168,7 +166,7 @@ fn Services.leave(mut v: Services, overlay: Overlay)  {
     }
 }
 
-fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs { Host, Sound, Notify } {
+fn Services.run(mut v: Services, mut d: Desktop, action: Action) -> bool needs { Host, Sound } {
     let now = Host.ticks()
     match action {
         .Volume { delta } => v.status.volume(delta, now),

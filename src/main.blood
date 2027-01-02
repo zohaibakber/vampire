@@ -34,7 +34,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
 }
 
 // What the running desktop may reach. Settings and the small commands get less.
-layer Machine = { Host, Outputs, Wayland, Linux, Shots, Sound, Notify, Portal, std.sys.Host, std.os.EpollSys, std.os.Libc }
+layer Machine = { Host, Outputs, Wayland, Linux, Shots, Sound, std.sys.Host, std.os.EpollSys, std.os.Libc }
 
 @derive(Copy, Eq)
 enum Mode { Desktop, Greeter, Preview }
@@ -149,12 +149,14 @@ priv fn run(mode: Mode) -> u8
     let sockets = Sockets.open(
         if mode == .Desktop { std.sys.Env.var("XDG_RUNTIME_DIR") ?? "" } else { "" }
         if mode == .Preview { "" } else { system_bus_path(std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? "") }
+        if mode == .Desktop { session_bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") } else { "" }
     ) catch {
         std.os.Errno { code } => {
             std.sys.Stdio.eprintln("Vampire: cannot listen to sockets (error $code).")
             return 1
         },
     }
+    sockets.settle()
     if mode == .Preview {
         d.open(1)
         d.open(2)

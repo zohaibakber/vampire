@@ -8,7 +8,6 @@ struct BusReply { id: u32, ok: bool, text: str }
 priv const AGENT_PATH: str = "/org/vampire/agent"
 priv const AGENT: str = "org.bluez.Agent1"
 priv const CALL_PATIENCE_MS: u64 = 120_000
-priv const INTERNAL: u32 = 0xFFFF_FFFF
 
 // A signal rule as the bus reads it. Matched here again, so that each watch gets only its own signals.
 @derive(Eq, Show)
@@ -83,55 +82,34 @@ priv fn unescape_address(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+@derive(Copy)
 priv struct Waiting { serial: u32, id: u32, until: u64 }
 
-// Closed until `open` reaches the bus, and closed again if the bus goes away.
+// The system bus as the desktop uses it: calls by id, watched signals, and Bluetooth's pairing questions.
 linear struct SystemBus {
-    priv fd: Option<std.os.Fd>
-    priv greeted: bool = false
-    priv heard: std.bytes.Bytes
-    priv unsent: std.bytes.Bytes
-    priv sent: u64 = 0
-    priv later: std.bytes.Bytes
-    priv serial: u32 = 0
+    priv link: BusLink
     priv waiting: Vec<Waiting> = []
     priv watches: Vec<(u32, BusRule)> = []
     priv question: Option<Message> = .None
     replies: Vec<BusReply> = []
 }
 
-fn SystemBus.closed() -> SystemBus {
-    SystemBus { fd: .None, heard: std.bytes.Bytes.new(), unsent: std.bytes.Bytes.new(), later: std.bytes.Bytes.new() }
-}
+fn SystemBus.closed() -> SystemBus { SystemBus { link: BusLink.closed() } }
 
 fn SystemBus.open(path: str, q: Queue) -> SystemBus needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
-    let .Some(fd) = (try std.sys.Unix.connect(path)).ok() else { return SystemBus.closed() }
-    std.sys.Net.set_nonblocking(fd, true) ?? ()
-    q.listen(fd.borrow().raw_fd())
-    let uid = "${std.os.current_euid() ?? 0}"
-    let digits: [u8] = uid
-    let sign_in = std.bytes.Bytes.new()
-    sign_in.push_byte(0)
-    sign_in.push_str("AUTH EXTERNAL ${std.text.to_hex(digits.to_vec())}\r\n")
-    let b = SystemBus { fd: .Some(move fd), unsent: sign_in, heard: std.bytes.Bytes.new(), later: std.bytes.Bytes.new() }
-    b.ask(INTERNAL, Message {
-        kind: MESSAGE_CALL, destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "Hello"
-    }, 0, q)
-    b
+    SystemBus { link: BusLink.open(path, q) }
 }
 
-fn SystemBus.live(b: SystemBus) -> bool { b.fd is .Some(_) }
+fn SystemBus.live(b: SystemBus) -> bool { b.link.live() }
 
 fn SystemBus.close(move b: SystemBus) needs { std.sys.Net } {
-    let SystemBus { fd, unsent, later, .. } = move b
-    unsent.zeroize()
-    later.zeroize()
-    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+    let SystemBus { link, .. } = move b
+    BusLink.close(move link)
 }
 
 // A method call from fields ended by zero bytes: service, path, interface, method, signature, then one token per value.
 fn SystemBus.call(mut b: SystemBus, id: u32, fields: [u8], now: u64, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
-    if !b.live() || fields.is_empty() || fields[fields.len() - 1] != 0 { return false }
+    if !b.link.live() || fields.is_empty() || fields[fields.len() - 1] != 0 { return false }
     let tokens = std.text.from_utf8_lossy(fields[..fields.len() - 1]).split("\0")
     if tokens.len() < 5 { return false }
     let body = std.bytes.Bytes.new()
@@ -145,14 +123,11 @@ fn SystemBus.call(mut b: SystemBus, id: u32, fields: [u8], now: u64, q: Queue) -
 }
 
 fn SystemBus.watch(mut b: SystemBus, id: u32, rule: str, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
-    if !b.live() { return false }
+    if !b.link.live() { return false }
     b.watches.push((id, BusRule.parse(rule)))
     let body = std.bytes.Bytes.new()
     put_text(mut body, rule)
-    b.ask(INTERNAL, Message {
-        kind: MESSAGE_CALL, destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus"
-        member: "AddMatch", signature: "s", body: body.view_of().to_vec()
-    }, 0, q)
+    let _ = b.link.send(daemon_call("AddMatch", "s", body.view_of().to_vec()), q)
     true
 }
 
@@ -173,95 +148,31 @@ fn SystemBus.answer(mut b: SystemBus, accept: bool, value: str, q: Queue) needs 
         },
         _ => "",
     }
-    let _ = b.send(Message { kind: MESSAGE_RETURN, reply_to: question.serial, destination: question.sender.clone(), signature, body: body.view_of().to_vec(), wants_reply: false }, q)
+    let _ = b.link.send(Message { kind: MESSAGE_RETURN, reply_to: question.serial, destination: question.sender.clone(), signature, body: body.view_of().to_vec(), wants_reply: false }, q)
 }
 
 priv fn SystemBus.ask(mut b: SystemBus, id: u32, m: Message, now: u64, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let serial = b.send(m, q)
-    if id != INTERNAL { b.waiting.push(Waiting { serial, id, until: now + CALL_PATIENCE_MS }) }
+    let serial = b.link.send(m, q)
+    b.waiting.push(Waiting { serial, id, until: now + CALL_PATIENCE_MS })
 }
 
 priv fn SystemBus.refuse(mut b: SystemBus, question: Message, name: str, text: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
     let body = std.bytes.Bytes.new()
     put_text(mut body, text)
-    let _ = b.send(Message {
+    let _ = b.link.send(Message {
         kind: MESSAGE_ERROR, reply_to: question.serial, destination: question.sender.clone(), error: name.clone(), signature: "s"
         body: body.view_of().to_vec(), wants_reply: false
     }, q)
 }
 
-// Messages wait until the bus has taken the sign-in.
-priv fn SystemBus.send(mut b: SystemBus, m: Message, q: Queue) -> u32 needs { std.sys.Net, std.os.EpollSys } {
-    b.serial += 1
-    let bytes = m.encode(b.serial)
-    if b.greeted { b.unsent.push_bytes(bytes.view_of()) } else { b.later.push_bytes(bytes.view_of()) }
-    bytes.zeroize()
-    b.flush(q)
-    b.serial
-}
-
-priv fn SystemBus.flush(mut b: SystemBus, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let .Some(fd) = b.fd else { return }
-    while b.sent < b.unsent.len() {
-        let took = std.sys.Net.send_from(fd, b.unsent, b.sent) catch {
-            std.sys.IoError { kind, .. } => {
-                if kind != .WouldBlock { b.lose() }
-                break
-            },
-        }
-        if took == 0 { break }
-        b.sent += took
-    }
-    if b.sent == b.unsent.len() && b.sent > 0 {
-        b.unsent.zeroize()
-        b.sent = 0
-    }
-    if b.fd is .Some(open) { q.expect(open.borrow().raw_fd(), b.sent < b.unsent.len()) }
-}
-
 fn SystemBus.hear(mut b: SystemBus, fd: i32, now: u64, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
     b.expire(now)
-    let .Some(open) = b.fd else { return }
-    if fd != open.borrow().raw_fd() { return }
-    loop {
-        let got = std.sys.Net.recv_upto(open, mut b.heard, 65536) catch {
-            std.sys.IoError { kind, .. } => {
-                if kind != .WouldBlock { b.lose() }
-                break
-            },
-        }
-        if got == 0 {
-            b.lose()
-            break
-        }
+    for m in b.link.hear(fd, q) { b.take(m, q) }
+    // Every call still waiting fails, so nothing stays busy for an answer that cannot come.
+    if b.link.dropped() {
+        for w in std.mem.take(mut b.waiting) { b.replies.push(BusReply { id: w.id, ok: false, text: "The system bus went away" }) }
+        b.question = .None
     }
-    if !b.greeted && !b.greet(q) { return }
-    loop {
-        let size = message_size(b.heard.view_of()) catch { std.Malformed { .. } => return b.lose() }
-        let .Some(length) = size else { break }
-        if b.heard.len() < length { break }
-        let m = Message.decode(b.heard.view_of()[..length]) catch { std.Malformed { .. } => return b.lose() }
-        b.heard.consume(length)
-        b.take(m, q)
-    }
-    b.flush(q)
-}
-
-priv fn SystemBus.greet(mut b: SystemBus, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
-    let text = b.heard.view_of()
-    let end = text.find_byte(0, text.len(), '\n')
-    if end == text.len() { return false }
-    if !(b.heard.to_str_range(0, end) ?? "").starts_with("OK ") {
-        b.lose()
-        return false
-    }
-    b.heard.consume(end + 1)
-    b.greeted = true
-    b.unsent.push_str("BEGIN\r\n")
-    b.unsent.push_bytes(b.later.view_of())
-    b.later.zeroize()
-    b.flush(q)
-    true
 }
 
 priv fn SystemBus.take(mut b: SystemBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
@@ -281,7 +192,7 @@ priv fn SystemBus.take(mut b: SystemBus, m: Message, q: Queue) needs { std.sys.N
         },
         MESSAGE_CALL if m.path == AGENT_PATH && m.interface == AGENT => b.agent(m, q),
         MESSAGE_CALL if m.interface == "org.freedesktop.DBus.Peer" && m.member == "Ping" => {
-            let _ = b.send(Message { kind: MESSAGE_RETURN, reply_to: m.serial, destination: m.sender.clone(), wants_reply: false }, q)
+            let _ = b.link.send(Message { kind: MESSAGE_RETURN, reply_to: m.serial, destination: m.sender.clone(), wants_reply: false }, q)
         },
         MESSAGE_CALL if m.wants_reply => b.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "No such method here", q),
         _ => {},
@@ -296,7 +207,7 @@ priv fn SystemBus.agent(mut b: SystemBus, m: Message, q: Queue) needs { std.sys.
     }
     b.replies.push(BusReply { id: 0, ok: true, text: (try m.json()).ok() ?? "" })
     if ask { b.question = .Some(m.clone()) }
-    else { let _ = b.send(Message { kind: MESSAGE_RETURN, reply_to: m.serial, destination: m.sender.clone(), wants_reply: false }, q) }
+    else { let _ = b.link.send(Message { kind: MESSAGE_RETURN, reply_to: m.serial, destination: m.sender.clone(), wants_reply: false }, q) }
 }
 
 priv fn SystemBus.expire(mut b: SystemBus, now: u64) {
@@ -306,14 +217,4 @@ priv fn SystemBus.expire(mut b: SystemBus, now: u64) {
         let gone = b.waiting.remove(i) ?? break
         b.replies.push(BusReply { id: gone.id, ok: false, text: "The system did not answer in time" })
     }
-}
-
-// Every call still waiting fails, so nothing stays busy for an answer that cannot come.
-priv fn SystemBus.lose(mut b: SystemBus) needs { std.sys.Net } {
-    if move (std.mem.take(mut b.fd)) is .Some(open) { std.sys.Net.close_quiet(move open) }
-    for w in std.mem.take(mut b.waiting) { b.replies.push(BusReply { id: w.id, ok: false, text: "The system bus went away" }) }
-    b.unsent.zeroize()
-    b.later.zeroize()
-    b.sent = 0
-    b.question = .None
 }

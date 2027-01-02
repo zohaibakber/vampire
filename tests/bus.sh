@@ -46,7 +46,7 @@ done
 grep -q READY "$TMP/fake.out" || { cat "$TMP/fake.err" >&2; exit 1; }
 
 mkdir -p "$TMP/pkg/src"
-cp "$ROOT"/src/{rows,bus,network,wifi,bluetooth,wire,system_bus,queue}.blood "$TMP/pkg/src/"
+cp "$ROOT"/src/{rows,bus,network,wifi,bluetooth,wire,bus_link,system_bus,queue}.blood "$TMP/pkg/src/"
 
 cat > "$TMP/pkg/package.blood" <<'EOF'
 Package {

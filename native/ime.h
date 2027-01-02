@@ -22,6 +22,7 @@ bool ime_grabbed(void);
 void ime_grab_key(uint32_t evdev, bool down, uint32_t depressed, uint32_t latched,
                   uint32_t locked, uint32_t group, bool mods_changed);
 void ime_grab_modifiers(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);
+void ime_grab_keymap(void);
 void ime_grab_release_keys(void);
 
 bool ime_popup_active(const ImePopup *p);

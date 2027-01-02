@@ -141,6 +141,10 @@ static void send_grab_modifiers(KeyboardGrab *g, uint32_t dep, uint32_t lat, uin
     zwp_input_method_keyboard_grab_v2_send_modifiers(g->resource, seat_next_serial(), dep, lat, lock, grp);
 }
 
+void ime_grab_keymap(void) {
+    if (ime.im && ime.im->grab) send_grab_keymap(ime.im->grab->resource);
+}
+
 void ime_grab_release_keys(void) {
     if (!ime.im || !ime.im->grab) return;
     KeyboardGrab *g = ime.im->grab;

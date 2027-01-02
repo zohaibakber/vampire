@@ -279,7 +279,7 @@ priv fn Loop.touched(l: Loop, slot: i32) -> u64 {
 }
 
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { Linux, Host, Outputs, Wayland, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if Outputs.changed() { l.plug() }
     let local = local_now()
@@ -724,7 +724,7 @@ priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
 }
 
 priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
-    needs { Host, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Linux, Host, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let path = user_config_path()
     let (text, stamp, issue) = read_user_config(path)
@@ -745,7 +745,7 @@ priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
     }
 }
 
-priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Linux, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let paths = config_paths()
     l.look.stamp = config_stamp(paths)
     let (loaded, failed) = load_config(paths, if l.d.standalone { SUPER } else { ALT })
@@ -762,7 +762,8 @@ priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, std.sys.Fs, std
         if l.serve { Wayland.scale(cfg.scale()) }
         Wayland.repeat(cfg.repeat_rate, cfg.repeat_delay)
         if cfg.layout != l.d.cfg.layout || cfg.variant != l.d.cfg.variant || cfg.options != l.d.cfg.options {
-            problems.push("a new keyboard layout, variant or options apply after you log in again")
+            keyboard_environment(cfg)
+            Host.change_keyboard()
         }
         l.d.configure(cfg.clone())
         l.services.appearance(l.d.cfg)

@@ -31,6 +31,15 @@ priv fn InstallerWindow.cut_off(mut app: InstallerWindow) {
     if app.x.stage != .Done && app.x.stage != .Failed { app.x.hear(.Trouble { step: "installer", reason: "the system stopped answering" }) }
 }
 
+// The desktop on the stick changes over too, so that the password is typed on the keyboard it will be typed on later.
+priv fn use_keyboard(layout: str) needs { Ctl, std.sys.Fs, std.sys.Env } {
+    let path = user_config_path()
+    let (text, stamp, _) = read_user_config(path)
+    if save_changes(path, text, stamp, [.SetText { at: TomlKey { section: "keyboard", key: "layout" }, value: layout.clone() }]) is .Saved { .. } {
+        let _ = Ctl.ask("reload") ?? ""
+    }
+}
+
 priv fn restart() needs { std.sys.Process } {
     let command = std.sys.command("systemctl")
     command.args.push("reboot")
@@ -38,7 +47,7 @@ priv fn restart() needs { std.sys.Process } {
 }
 
 fn install_app(args: Vec<str>) -> u8
-    needs { Host, Linux, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net }
+    needs { Host, Linux, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net }
 {
     let path = if args.len() > 1 { args[1].clone() } else { INSTALLER_SOCKET }
     let fd = std.sys.Unix.connect(path) catch {
@@ -60,7 +69,7 @@ fn install_app(args: Vec<str>) -> u8
     let _ = Host.watch(fd.borrow().raw_fd())
     u.focus = app.first_field()
     u.wake = INSTALLER_WAIT_MS
-    let keyboard = std.sys.Env.var("XKB_DEFAULT_LAYOUT") ?? ""
+    let keyboard = "us"
     let waiting = std.bytes.Bytes.new()
     while u.next() {
         if app.hear(fd, mut waiting) { u.refresh() }
@@ -68,8 +77,7 @@ fn install_app(args: Vec<str>) -> u8
         u.end()
         if app.x.xkb_layout() != keyboard {
             keyboard = app.x.xkb_layout()
-            set_variable("XKB_DEFAULT_LAYOUT", keyboard)
-            Host.relayout()
+            use_keyboard(keyboard)
         }
         match std.mem.replace(mut app.wish, .None) {
             .None => {},

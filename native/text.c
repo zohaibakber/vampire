@@ -6,6 +6,8 @@
 #include <string.h>
 #include <xkbcommon/xkbcommon.h>
 #include <xkbcommon/xkbcommon-compose.h>
+#include "seat.h"
+#include "session.h"
 
 static struct xkb_context *context;
 static struct xkb_keymap *keymap;
@@ -66,7 +68,7 @@ void text_reset(void) {
     if (compose) xkb_compose_state_reset(compose);
 }
 
-// The keyboard is read from the environment again at the next key.
+// Takes the keyboard from the environment again, for the shortcuts, for what is typed here and for the apps.
 void text_relayout(void) {
     xkb_compose_state_unref(compose);
     xkb_state_unref(state);
@@ -74,6 +76,8 @@ void text_relayout(void) {
     compose = NULL;
     state = NULL;
     keymap = NULL;
+    session_relayout();
+    seat_relayout();
 }
 
 bool text_copy(const char *text, size_t len) { return len && !text[len - 1] && SDL_SetClipboardText(text); }

@@ -66,7 +66,7 @@ extern service Host {
     fn typed(code: u32, down: bool) -> std.ffi.CStr = "text_key"
     fn caps() -> bool = "text_caps"
     fn forget_keys() = "text_reset"
-    fn relayout() = "text_relayout"
+    fn change_keyboard() = "text_relayout"
 
     fn picture(data: [u8], w: i32, h: i32, turn: u32) -> Option<Surface> = "picture_decode"
     fn free_picture(s: Surface) = "SDL_DestroySurface"

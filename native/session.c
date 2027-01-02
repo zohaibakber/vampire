@@ -41,7 +41,7 @@
 
 static struct {
     bool started, direct;
-    atomic_bool controlled, active, stop, release, remodeset, stale, lid_closed;
+    atomic_bool controlled, active, stop, release, remodeset, stale, lid_closed, relayout;
     atomic_int width, height, touch_count;
     atomic_uint flips, flip[32], sequence[32];
     atomic_ullong flipped[32];
@@ -501,6 +501,18 @@ static void deafen(bool deaf) {
     if (deaf) fputs("Vampire: input devices will not reopen. Ctrl+Alt+F2 reaches a console.\n", stderr);
 }
 
+// The keyboard as the environment has it now, or the American one when there is no such keyboard.
+static void load_keyboard(void) {
+    if (!s.xkb) return;
+    struct xkb_keymap *keymap = xkb_keymap_new_from_names(s.xkb, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (!keymap && !s.keymap && s.us) keymap = xkb_keymap_ref(s.us);
+    if (!keymap) return;
+    xkb_state_unref(s.state);
+    xkb_keymap_unref(s.keymap);
+    s.keymap = keymap;
+    s.state = xkb_state_new(keymap);
+}
+
 static bool resume_input(void) {
     static int before;
     if (!s.failures) before = keyboards();
@@ -569,10 +581,8 @@ static bool take_control(void) {
         return false;
     }
     s.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    if (s.xkb) s.keymap = xkb_keymap_new_from_names(s.xkb, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
     if (s.xkb) s.us = xkb_keymap_new_from_names(s.xkb, &(struct xkb_rule_names){.layout = "us"}, 0);
-    if (!s.keymap && s.us) s.keymap = xkb_keymap_ref(s.us);
-    if (s.keymap) s.state = xkb_state_new(s.keymap);
+    load_keyboard();
     s.udev = udev_new();
     if (s.udev) s.input = libinput_udev_create_context(&input_interface, NULL, s.udev);
     if (!s.state || !s.input || libinput_udev_assign_seat(s.input, s.seat)) {
@@ -669,6 +679,7 @@ static int run(void *data) {
             apply_active();
             continue;
         }
+        if (atomic_exchange(&s.relayout, false)) load_keyboard();
         if (s.release_at && (atomic_load(&s.release) || now_ms() >= s.release_at)) uninhibit();
         for (int i = 0; i < CARDS; i++) {
             int fd = atomic_load(&s.cards[i]);
@@ -715,6 +726,11 @@ static int run(void *data) {
 static void poke(void) {
     uint64_t one = 1;
     if (s.wake >= 0 && write(s.wake, &one, sizeof one) < 0) {}
+}
+
+void session_relayout(void) {
+    atomic_store(&s.relayout, true);
+    poke();
 }
 
 static void finish(void) {

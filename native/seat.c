@@ -627,6 +627,33 @@ static void bind_seat(struct wl_client *client, void *data, uint32_t version, ui
     if (version >= WL_SEAT_NAME_SINCE_VERSION) wl_seat_send_name(r, "seat0");
 }
 
+// The keyboard as the environment has it now. Apps hear of it with their next key.
+bool seat_relayout(void) {
+    struct xkb_keymap *keymap = seat.context
+        ? xkb_keymap_new_from_names(seat.context, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+    struct xkb_state *state = keymap ? xkb_state_new(keymap) : NULL;
+    char *text = state ? xkb_keymap_get_as_string(keymap, XKB_KEYMAP_FORMAT_TEXT_V1) : NULL;
+    if (!text) {
+        xkb_state_unref(state);
+        xkb_keymap_unref(keymap);
+        return false;
+    }
+    if (seat.state) {
+        uint32_t locked = xkb_state_serialize_mods(seat.state, XKB_STATE_MODS_LOCKED);
+        xkb_state_update_mask(state, 0, 0, locked, 0, 0, 0);
+    }
+    free(seat.keymap_text);
+    xkb_state_unref(seat.state);
+    xkb_keymap_unref(seat.keymap);
+    seat.keymap = keymap;
+    seat.state = state;
+    seat.keymap_text = text;
+    seat.keymap_size = strlen(text) + 1;
+    seat.keymap_id = (seat.keymap_id ? seat.keymap_id : UINT64_C(1) << 32) + 1; // virtual keyboards count from 3
+    ime_grab_keymap();
+    return true;
+}
+
 bool seat_init(struct wl_display *display) {
     seat.display = display;
     wl_list_init(&seat.seats);
@@ -634,15 +661,7 @@ bool seat_init(struct wl_display *display) {
     wl_list_init(&seat.pointers);
     wl_list_init(&seat.touches);
     seat.context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    if (seat.context)
-        seat.keymap = xkb_keymap_new_from_names(seat.context, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    if (seat.keymap) {
-        seat.state = xkb_state_new(seat.keymap);
-        seat.keymap_text = xkb_keymap_get_as_string(seat.keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
-        seat.keymap_size = seat.keymap_text ? strlen(seat.keymap_text) + 1 : 0;
-        seat.keymap_id = 1;
-    }
-    if (seat.state && seat.keymap_text)
+    if (seat_relayout())
         seat.global = wl_global_create(display, &wl_seat_interface, 5, NULL, bind_seat);
     if (!seat.global) { seat_finish(); return false; }
     return true;

@@ -6,6 +6,7 @@
 #define SEAT_TOUCH_LIMIT 16
 
 bool seat_init(struct wl_display *display);
+bool seat_relayout(void);
 void seat_finish(void);
 
 void seat_focus(struct wl_resource *surface);

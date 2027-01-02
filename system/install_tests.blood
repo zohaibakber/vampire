@@ -72,8 +72,8 @@ pub layer Pretend(move computer: Computer): Machine needs { Diary } {
     fn make_dir(path: str) fails { Failed } {}
     fn call(socket: str, method: str, parameters: str, heard: |str| -> ()) fails { Failed } {
         Diary.add("$method $parameters")
-        heard(r#"{"continues":true,"parameters":{"phase":"copying-partition","progress":40}}"#)
-        heard(r#"{"continues":true,"parameters":{"phase":"writing-table"}}"#)
+        heard(r#"{"continues":true,"parameters":{"phase":"copying_partition","progress":40}}"#)
+        heard(r#"{"continues":true,"parameters":{"phase":"writing_table"}}"#)
     }
     fn id() -> str {
         let index = std.sync.Shared.with_mutex<u64, u64>(next_id, |mut n: u64| -> u64 {

@@ -121,7 +121,7 @@ fn copied(message: str) -> Option<u64> {
     let told: Option<std.json.Cursor> = try doc.field("parameters")
     let .Some(parameters) = told else { return .None }
     let phase = parameters.opt_str("phase") ?? .None
-    if phase != .Some("copying-partition") { return .None }
+    if phase != .Some("copying_partition") { return .None }
     parameters.opt_u64("progress") ?? .None
 }
 

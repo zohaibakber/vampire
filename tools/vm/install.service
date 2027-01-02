@@ -6,13 +6,15 @@ After=graphical.target
 Type=exec
 StandardOutput=file:/dev/ttyS0
 StandardError=file:/dev/ttyS0
-ExecStart=/bin/sh -ec '\
-    until pgrep -f "[v]ampire install" >/dev/null; do sleep 1; done; \
-    sleep 3; \
-    echo vm: asking; \
-    until mountpoint -q /run/vampire/target; do sleep 1; done; \
-    while mountpoint -q /run/vampire/target; do sleep 1; done; \
-    lsblk --output NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME /dev/vda; \
-    echo vm: done'
-ExecStopPost=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic -n 60
+# Each wait has an end, so that a test that stands still says where.
+ExecStart=/bin/bash -c '\
+    within() { for i in $$(seq $$1); do "$${@:2}" && return; sleep 1; done; echo "vm: gave up on $${*:2}"; return 1; }; \
+    busy() { mountpoint --quiet /run/vampire/target; }; \
+    idle() { ! busy; }; \
+    vampire-system disks; \
+    within 60 pgrep --full "[v]ampire install" && sleep 3 && echo vm: asking && \
+    within 120 busy && within 60 idle && \
+    lsblk --output NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME /dev/vda && echo vm: done'
+ExecStopPost=/usr/bin/ps -eo pid,user,args --sort=start_time
+ExecStopPost=/usr/bin/journalctl -b --no-pager -o short-monotonic -n 120
 ExecStopPost=/usr/bin/echo vm: over

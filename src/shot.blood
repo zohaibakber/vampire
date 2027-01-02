@@ -114,17 +114,21 @@ fn Desktop.paint_framing(d: Desktop, c: Canvas, w: i32, h: i32) needs { Host, Sh
     Host.fill(c.r, r.x + r.w, r.y, w - r.x - r.w, r.h, shade)
     let line = std.num.max(1, c.px(3) / 2)
     c.ring(Rect { x: r.x - line, y: r.y - line, w: r.w + 2 * line, h: r.h + 2 * line }, 0, line, 0xFFFFFFFF)
-    let small = c.keycaps()
-    let size = "${r.w} × ${r.h}"
-    let wide = small.width(size) + d.px(16)
-    let y = if r.y >= d.px(34) { r.y - d.px(28) } else { r.y + d.px(8) }
-    let tag = Rect { x: std.num.clamp(r.x, 0, std.num.max(0, w - wide)), y, w: wide, h: d.px(22) }
-    c.round(tag, 11, c.t.background)
-    small.words_mid(tag, c.t.text, size)
+    if d.framing.area() is .Some(_) {
+        let small = c.keycaps()
+        let size = "${r.w} × ${r.h}"
+        let wide = small.width(size) + d.px(16)
+        let y = if r.y >= d.px(34) { r.y - d.px(28) } else { r.y + d.px(8) }
+        let tag = Rect { x: std.num.clamp(r.x, 0, std.num.max(0, w - wide)), y, w: wide, h: d.px(22) }
+        c.card(tag, 7)
+        small.words_mid(tag, c.t.text, size)
+    }
 
-    let does = "Drag over what to keep, or click a window"
-    let room = std.num.min(w - d.px(24), c.firm().width(does) + d.px(330))
-    let foot = Rect { x: (w - room) / 2, y: h - d.px(76), w: room, h: d.px(FOOTER) }
-    c.card(foot, R_CARD)
-    c.footer(foot, .Camera, does, [("Whole screen", "Return"), ("Cancel", "Esc")])
+    let does = "Drag over what to keep, or click a window. Return keeps the whole screen."
+    let words = c.firm()
+    let room = std.num.min(w - d.px(24), words.width(does) + d.px(62))
+    let foot = Rect { x: (w - room) / 2, y: h - d.px(76), w: room, h: d.px(42) }
+    c.card(foot, 14)
+    c.icon(Rect { x: foot.x + d.px(14), w: d.px(18), ..foot }, 17, c.t.body(), .Camera)
+    words.words(Rect { x: foot.x + d.px(42), w: room - d.px(54), ..foot }, c.t.text, does)
 }

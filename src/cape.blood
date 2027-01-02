@@ -1,0 +1,241 @@
+namespace vampire
+
+// Vampire's own wallpaper: a black cape that falls in pleats and is lit from the upper left, with one fold turned to show
+// its red lining. In the light look it is the same cloth in bone. It is worked out once for each screen size, so showing it
+// costs one copy.
+
+priv const PLEATS: f32 = 46.0
+priv const LINED: i32 = 2
+// More pleats than there are on either side of the middle one.
+priv const PAST_ZERO: i32 = 1024
+// The long face of a pleat takes this much of it, and the return to the next one the rest.
+priv const FACE: f32 = 0.8
+// Where the cape hangs from, in screen heights from the screen's middle and top.
+priv const HANG_X: f32 = 0.32
+priv const HANG_Y: f32 = -0.55
+priv const GRID: i32 = 8
+priv const STEPS: u64 = 1024
+
+// The unevenness of the cloth, in hundredths. Each list starts at the place beside it.
+priv const LARGE: [i8; 14] = [10, 46, 35, 58, -89, -67, 77, 37, 73, -89, 4, -98, -68, -91]
+priv const LARGE_FROM: i32 = -8
+priv const MIDDLE: [i8; 28] = [
+    88, -16, 39, -92, -93, -47, -51, 20, -9, -52, -54, -40, 13, 42, 94, 38, 14, -17, -43, 47, 100, 86, 100, -39, 49, -44, -79, 95,
+]
+priv const MIDDLE_FROM: i32 = -16
+priv const FINE: [i8; 56] = [
+    -71, -15, -32, 40, 11, 72, 13, 84, 14, -54, 66, 83, -84, -9, 34, -13, -6, 5, 6, 71, -58, -18, 41, -93, -37, -82, 72, 40, 59,
+    -94, -38, 74, -27, -37, 60, -24, 67, -65, 22, 61, 88, 18, -72, 22, -67, -98, 70, 81, 88, 11, -66, 82, -6, 51, 82, 73,
+]
+priv const FINE_FROM: i32 = -32
+priv const SWAY: [i8; 25] = [88, -77, 22, 71, -67, -17, -41, 87, 21, 81, 97, 13, 60, 1, -16, 95, -26, -23, -32, -56, -31, -45, 73, 50, 12]
+priv const SWAY_FROM: i32 = -12
+priv const SHAKE: [i8; 50] = [
+    90, -80, -73, -60, -61, 82, -27, -61, -96, 54, -47, 28, 25, 49, -84, -61, 41, 89, -78, -19, -20, 1, 72, -45, -64, -46, 92, -64,
+    -59, 99, -88, 61, 62, 81, -16, -2, 84, 97, 35, -64, -39, 68, -98, -15, -79, 97, 89, 76, -20, -94,
+]
+priv const SHAKE_FROM: i32 = -24
+// How far each pleat stands out.
+priv const DEPTH: [i8; 42] = [
+    61, 89, 58, 98, 108, 51, 43, 102, 42, 63, 60, 89, 48, 70, 102, 104, 106, 80, 104, 52, 105, 80, 68, 106, 101, 49, 50, 63, 84, 61,
+    70, 50, 48, 70, 95, 83, 56, 104, 96, 48, 92, 53,
+]
+priv const DEPTH_FROM: i64 = -24
+
+// Counts round and round a list, from either end.
+priv fn around(at: i64, n: i64) -> u64 { ((at % n + n) % n).to_u64() }
+
+priv fn uneven(marks: [i8], from: i32, x: f32) -> f32 {
+    let low = std.f32.floor(x)
+    let part = x - low
+    let ease = part * part * (3.0 - 2.0 * part)
+    let n = marks.len().to_i64()
+    let at = around(low.to_i64() - from.to_i64(), n)
+    let next = if at + 1 == marks.len() { 0 } else { at + 1 }
+    (marks[at].to_f32() * (1.0 - ease) + marks[next].to_f32() * ease) / 100.0
+}
+
+// Which pleat is at x, y and how far across it, as one number. x and y are in screen heights from where the cape hangs.
+priv fn pleat(x: f32, y: f32) -> f32 {
+    let far = std.f32.hypot(x, y)
+    let turn = std.f32.atan2(x, y)
+    turn += 0.10 * std.f32.sin(far * 2.1 + 0.6) + 0.05 * std.f32.sin(far * 4.3 + turn * 3.0 + 1.1) * (far - 0.4)
+    let s = turn * PLEATS / std.f32.PI
+    let a = s * 0.33
+    s += 0.55 * (uneven(LARGE, LARGE_FROM, a) + uneven(MIDDLE, MIDDLE_FROM, 2.0 * a) / 2.0 + uneven(FINE, FINE_FROM, 4.0 * a) / 4.0)
+    let b = s * 0.5 + far * 1.3
+    s + 0.10 * (uneven(SWAY, SWAY_FROM, b) + uneven(SHAKE, SHAKE_FROM, 2.0 * b) / 2.0)
+}
+
+// How high the cloth stands at each place across a pleat: a long gentle face and a short steep return.
+priv fn profile(part: f32) -> f32 {
+    if part < FACE { std.f32.pow(std.f32.sin(part / FACE * std.f32.HALF_PI), 1.25) }
+    else { std.f32.pow(std.f32.max(0.0, std.f32.cos((part - FACE) / (1.0 - FACE) * std.f32.HALF_PI)), 1.5) }
+}
+
+priv fn table(of: |f32| -> f32 from {}) -> Vec<f32> { [of(i.to_f32() / STEPS.to_f32()) for i in 0..=STEPS] }
+priv fn look_up(t: [f32], at: f32) -> f32 { t[(std.f32.clamp(at, 0.0, 1.0) * STEPS.to_f32()).to_u64()] }
+
+// Interleaved noise, so long slopes show no bands.
+priv fn grain(x: i32, y: i32) -> f32 { after_point(52.982918 * after_point(0.06711056 * x.to_f32() + 0.00583715 * y.to_f32())) - 0.5 }
+// For a number above zero, and much faster than rounding it down.
+priv fn after_point(v: f32) -> f32 { v - v.to_i32().to_f32() }
+
+priv fn bump(u: f32, v: f32, x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let a = (u - x) / w
+    let b = (v - y) / h
+    std.f32.exp(-(a * a + b * b))
+}
+
+@derive(Copy)
+struct Knot { s: f32, across: f32, down: f32, light: f32 }
+
+priv fn knots(w: i32, h: i32, light: bool) -> (Vec<Knot>, i32) {
+    let tall = h.to_f32()
+    let wide = w.to_f32() / tall
+    let columns = w / GRID + 2
+    let out: Vec<Knot> = []
+    out.reserve((columns * (h / GRID + 2)).to_u64())
+    let step = 1.0f32 / tall
+    for row in 0..h / GRID + 2 {
+        for column in 0..columns {
+            let u = ((column * GRID).to_f32() + 0.5) / tall
+            let v = ((row * GRID).to_f32() + 0.5) / tall
+            let x = u - wide / 2.0 - HANG_X
+            let y = v - HANG_Y
+            let steep = (if light { 0.0468f32 } else { 0.052 }) * std.f32.pow(std.f32.hypot(x, y), 0.85)
+            out.push(Knot {
+                s: pleat(x, y)
+                across: -(pleat(x + step, y) - pleat(x - step, y)) / (2.0 * step) * steep
+                down: -(pleat(x, y + step) - pleat(x, y - step)) / (2.0 * step) * steep
+                light: if light { bump(u / wide, v, 0.48, 0.38, 0.52, 0.72) } else { bump(u / wide, v, 0.50, 0.40, 0.44, 0.62) }
+            })
+        }
+    }
+    (out, columns)
+}
+
+priv fn mix_knots(a: Knot, b: Knot, t: f32) -> Knot {
+    Knot {
+        s: a.s + (b.s - a.s) * t, across: a.across + (b.across - a.across) * t
+        down: a.down + (b.down - a.down) * t, light: a.light + (b.light - a.light) * t
+    }
+}
+
+priv fn channel(v: f32, noise: f32) -> u32 { std.f32.clamp(v * 255.0 + 0.5 + noise, 0.0, 255.0).to_u32() }
+priv fn rgb(r: f32, g: f32, b: f32, noise: f32) -> u32 {
+    0xFF000000 | channel(r, noise) << 16 | channel(g, noise) << 8 | channel(b, noise)
+}
+
+// Each place becomes the average of its neighbours in a row, or of a column when `stride` is a row long.
+priv fn soften(from: [f32], mut to: [f32], lines: u64, line: u64, count: u64, stride: u64, reach: u64) {
+    let share = 1.0f32 / (2 * reach + 1).to_f32()
+    for l in 0..lines {
+        let at = l * line
+        let sum = from[at] * reach.to_f32()
+        for i in 0..=reach { sum += from[at + std.num.min(i, count - 1) * stride] }
+        for i in 0..count {
+            to[at + i * stride] = sum * share
+            sum += from[at + std.num.min(i + reach + 1, count - 1) * stride] - from[at + i.saturating_sub(reach) * stride]
+        }
+    }
+}
+
+priv fn softer(from: [f32], w: u64, h: u64, reach: u64) -> Vec<f32> {
+    let a = from.to_vec()
+    let b = from.to_vec()
+    for _ in 0..2 {
+        soften(a, mut b, h, w, w, 1, reach)
+        soften(b, mut a, w, 1, h, w, reach)
+    }
+    a
+}
+
+// The picture, row by row, one number to a pixel.
+fn cape(w: i32, h: i32, light: bool) -> Vec<u32> {
+    let (grid, columns) = knots(w, h, light)
+    let height = table({ x => profile(x) })
+    let slope: Vec<f32> = []
+    for i in 0..=STEPS {
+        let (a, b) = (i.saturating_sub(1), std.num.min(i + 1, STEPS))
+        slope.push((height[b] - height[a]) * STEPS.to_f32() / (b - a).to_f32())
+    }
+    let under = table({ x => 1.0 - std.f32.exp(-x * 10.0) })
+    let lining = table({ x => std.f32.pow(std.f32.sin(x * std.f32.PI), 1.3) })
+    let face = table({ x => std.f32.pow(x, if light { 0.9f32 } else { 1.7 }) })
+    let shine = table({ x => std.f32.pow(x, if light { 30.0f32 } else { 38.0 }) })
+    let edge = table({ x => std.f32.pow(1.0 - x, 2.2) })
+    let out: Vec<u32> = []
+    let count = (w * h).to_u64()
+    out.reserve(count)
+    // The light look is finished in a second pass, because its folds throw light on each other.
+    let tone: Vec<f32> = []
+    let rest: Vec<(f32, f32)> = []
+    if light { tone.reserve(count); rest.reserve(count) }
+    for y in 0..h {
+        let row = (y / GRID * columns).to_u64()
+        let down = (y % GRID).to_f32() / GRID.to_f32()
+        for x in 0..w {
+            let at = row + (x / GRID).to_u64()
+            let right = (x % GRID).to_f32() / GRID.to_f32()
+            let n = columns.to_u64()
+            let k = mix_knots(mix_knots(grid[at], grid[at + 1], right), mix_knots(grid[at + n], grid[at + n + 1], right), down)
+            let fold = (k.s + PAST_ZERO.to_f32()).to_i32() - PAST_ZERO
+            let part = k.s - fold.to_f32()
+            let stands = DEPTH[around(fold.to_i64() - DEPTH_FROM, DEPTH.len.to_i64())].to_f32() / 100.0
+            let rise = look_up(slope, part) * stands
+            let nx = rise * k.across
+            let ny = rise * k.down
+            let flat = 1.0 / std.f32.sqrt(1.0 + nx * nx + ny * ny)
+            let lit = look_up(face, (nx * -0.7241 + ny * -0.3270 + 0.6073) * flat)
+            let glint = look_up(shine, (nx * -0.4038 + ny * -0.1824 + 0.8965) * flat)
+            let open = 0.25 + 0.75 * std.f32.min(1.0, look_up(height, part) * stands)
+            let clear = look_up(under, part)
+            let turned = if fold == LINED && part > FACE { look_up(lining, (part - FACE) / (1.0 - FACE)) } else { 0.0f32 }
+            if light {
+                tone.push(lit * (0.30 + 0.70 * open) * (0.45 + 0.55 * clear))
+                rest.push((k.light, if turned > 0.0 { -turned } else { glint }))
+                continue
+            }
+            let base = 0.018 + lit * open * (0.25 + 0.75 * clear) * (0.035 + 0.30 * k.light) + glint * 0.16 * k.light * clear + look_up(edge, flat) * 0.02
+            let red = turned * (0.35 + 0.75 * k.light)
+            out.push(rgb(base * 0.955 + red * 0.40, base * 0.985 + 0.001 + red * 0.022, base * 1.055 + 0.003 + red * 0.055, grain(x, y) * 1.6))
+        }
+    }
+    if !light { return out }
+    for t in mut tone { t = 1.0 - std.f32.pow(1.0 - std.f32.clamp(t, 0.0, 1.0), 1.55) }
+    let near = softer(tone, w.to_u64(), h.to_u64(), std.num.max(1, h / 180).to_u64())
+    let wide = softer(near, w.to_u64(), h.to_u64(), std.num.max(1, h / 34).to_u64())
+    for i in 0..tone.len() {
+        let t = 0.30 * tone[i] + 0.45 * near[i] + 0.25 * wide[i]
+        let (fall, extra) = rest[i]
+        let base = 0.615 + 0.335 * t + 0.07 * fall * t + std.f32.max(0.0, extra) * 0.035 * fall - 0.055 * (1.0 - fall)
+        let shade = std.f32.clamp((0.93 - base) / 0.45, 0.0, 1.0)
+        let r = base * (1.0 - 0.045 * shade)
+        let g = base * 0.998 * (1.0 - 0.030 * shade)
+        let b = base * 1.002
+        if extra < 0.0 {
+            let m = -extra * 0.95
+            let red = (0.45 + 0.75 * base) * m
+            r = r * (1.0 - m) + 0.60 * red
+            g = g * (1.0 - m) + 0.07 * red
+            b = b * (1.0 - m) + 0.12 * red
+        }
+        out.push(rgb(r, g, b, grain((i % w.to_u64()).to_i32(), (i / w.to_u64()).to_i32()) * 1.2))
+    }
+    out
+}
+
+priv const XRGB: u32 = 0x16161804
+const ARGB: u32 = 0x16362004
+
+// A sharp screen gets half the pixels and the picture is stretched over it: the cloth has no detail that small.
+fn hang_cape(r: Renderer, w: i32, h: i32, light: bool) -> Option<Texture> needs { Host } {
+    if w < 1 || h < 1 { return .None }
+    let by = if w > 2000 { 2 } else { 1 }
+    let (tw, th) = ((w + by - 1) / by, (h + by - 1) / by)
+    let t = Host.sheet(r, XRGB, 0, tw, th)?
+    let _ = Host.opaque(t, 0)
+    let _ = Host.upload(t, .None, cape(tw, th, light), tw * 4)
+    .Some(t)
+}

@@ -1,0 +1,77 @@
+namespace vampire
+
+// Which apps use the processor and the memory, from what the system tells about each process.
+
+@derive(Copy, Eq, Show)
+struct Share { used: u64, resident: u64 }
+
+@derive(Eq, Show)
+struct Process { id: u64, parent: u64, name: str, ticks: u64, resident: u64 }
+
+// What an app used: thousandths of the whole computer's time, and its own memory in KiB.
+@derive(Eq, Show)
+struct Busy { name: str, part: u64, memory: u64 }
+
+struct Processes {
+    before: Map<u64, u64> = Map.new()
+    total: u64 = 0
+    list: Vec<Busy> = []
+}
+
+// A process's name stands in brackets and may hold spaces and brackets of its own.
+fn parse_process(text: str) -> Option<Process> {
+    let open = text.find("(") ?? return .None
+    let shut = text.rfind(")") ?? return .None
+    if shut < open { return .None }
+    let rest = text[shut + 1..].split_whitespace()
+    if rest.len() < 22 { return .None }
+    .Some(Process {
+        id: std.num.parse_u64(text[..open].trim()) ?? return .None
+        parent: std.num.parse_u64(rest[1]) ?? 0
+        name: text[open + 1..shut].clone()
+        ticks: (std.num.parse_u64(rest[11]) ?? 0) + (std.num.parse_u64(rest[12]) ?? 0)
+        resident: (std.num.parse_u64(rest[21]) ?? 0) * 4
+    })
+}
+
+// A browser's helpers carry names of their own. They count as the browser that started them.
+priv fn group_name(all: [Process], p: Process) -> str {
+    let at = p.parent
+    for _ in 0..3u64 {
+        let .Some(i) = all.find_index({ q => q.id == at }) else { break }
+        if picture_named(std.text.lower(all[i].name)) == .Some(.Web) { return all[i].name.clone() }
+        at = all[i].parent
+    }
+    p.name.clone()
+}
+
+fn Processes.count(mut x: Processes, all: [Process], total: u64) {
+    let spent = total.saturating_sub(x.total)
+    let now: Map<u64, u64> = Map.new()
+    let list: Vec<Busy> = []
+    for p in all {
+        let _ = now.insert(p.id, p.ticks)
+        let was = x.before.get(p.id) ?? p.ticks
+        // The system's own threads have no memory, and only matter when they work.
+        if p.resident == 0 && p.ticks == was { continue }
+        let part = if spent == 0 || x.total == 0 { 0u64 } else { p.ticks.saturating_sub(was) * 1000 / spent }
+        let name = group_name(all, p)
+        if list.find_index({ b => b.name == name }) is .Some(i) {
+            list[i].part += part
+            list[i].memory += p.resident
+        } else { list.push(Busy { name, part, memory: p.resident }) }
+    }
+    list.sort_by { a, b => if a.part != b.part { b.part.cmp(a.part) } else { b.memory.cmp(a.memory) } }
+    x.before = now
+    x.total = total
+    x.list = list
+}
+
+fn read_processes() -> Vec<Process> needs { std.sys.Fs } {
+    let out: Vec<Process> = []
+    for e in (std.sys.Fs.list("/proc") ?? Vec.new()) {
+        if e.name.is_empty() || e.name[0..1] < "0" || e.name[0..1] > "9" { continue }
+        if parse_process(std.sys.Fs.read_text("/proc/${e.name}/stat") ?? "") is .Some(p) { out.push(p) }
+    }
+    out
+}

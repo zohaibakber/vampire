@@ -1,7 +1,14 @@
 namespace vampire
 
 // The bar has no ground of its own: it is words and icons on the wallpaper.
-const BAR_HEIGHT: i32 = 36
+const BAR_HEIGHT: i32 = 34
+// A workspace is shown as a small map of its tiles.
+priv const MAP_W: i32 = 26
+priv const MAP_H: i32 = 17
+priv const MAP_STEP: i32 = 41
+priv const MAPS_FROM: i32 = 42
+// Every button in the bar is this tall.
+priv const BAR_BUTTON: i32 = 26
 
 struct Bar {
     desks: u64 = 0
@@ -19,12 +26,14 @@ struct BarItem {
     quiet: bool = false
 }
 
-fn Desktop.apps_button(d: Desktop) -> Rect { Rect { x: d.px(6), y: d.px(5), w: d.px(30), h: d.px(28) } }
+fn Desktop.in_bar(d: Desktop, x: i32, w: i32) -> Rect { Rect { x, y: d.px((BAR_HEIGHT - BAR_BUTTON) / 2 + 1), w, h: d.px(BAR_BUTTON) } }
+
+fn Desktop.apps_button(d: Desktop) -> Rect { d.in_bar(d.px(6), d.px(32)) }
 
 fn Desktop.desk_button(d: Desktop, i: u64, w: i32) -> Rect {
-    let x = d.px(44) + i.to_i32() * d.px(29)
-    let visible = x + d.px(29) <= d.bar_end(w)
-    Rect { x, y: d.px(8), w: if visible { d.px(26) } else { 0 }, h: d.px(22) }
+    let x = d.px(MAPS_FROM) + i.to_i32() * d.px(MAP_STEP)
+    let visible = x + d.px(MAP_STEP) <= d.bar_end(w)
+    d.in_bar(x, if visible { d.px(MAP_W + 10) } else { 0 })
 }
 
 // Where the status icons end and the date and time begin.
@@ -32,9 +41,9 @@ fn Desktop.bar_end(d: Desktop, w: i32) -> i32 { d.clock(w).x - d.px(4) }
 
 // The date and the time open the power menu.
 fn Desktop.clock(d: Desktop, w: i32) -> Rect {
-    let date = if w >= d.px(760) { d.bar.widths[1] + d.px(14) } else { 0 }
+    let date = if w >= d.px(760) { d.bar.widths[1] + d.px(9) } else { 0 }
     let wide = d.bar.widths[0] + date + d.px(16)
-    Rect { x: w - d.px(11) - wide, y: d.px(6), w: wide, h: d.px(26) }
+    d.in_bar(w - d.px(8) - wide, wide)
 }
 
 fn Desktop.measure_bar(mut d: Desktop, c: Canvas, at: u64) needs { Host } {
@@ -48,7 +57,7 @@ fn Desktop.measure_bar(mut d: Desktop, c: Canvas, at: u64) needs { Host } {
     for i in 0..labels.len {
         if changed || d.bar.labels[i] != labels[i] {
             pack = true
-            d.bar.widths[i] = c.firm().width(labels[i])
+            d.bar.widths[i] = if i == 0 { c.title().width(labels[i]) } else { c.firm().width(labels[i]) }
             d.bar.labels[i] = labels[i].to_owned()
         }
     }
@@ -73,22 +82,23 @@ fn Desktop.bar_items(d: Desktop, w: i32) -> Vec<BarItem> {
     let left = d.desk_button(d.desks.len(), w).x + d.px(4)
     let right = d.bar_end(w)
     if !g.battery.is_empty() {
-        let wide = d.bar.widths[2] + d.px(48)
-        if right - wide >= left { items.push(BarItem { at: Rect { x: right - wide, y: d.px(6), w: wide, h: d.px(26) }, panel: .Quick }) }
+        // The figure stands close to the battery and well away from the speaker beside it.
+        let wide = d.px(12) + d.bar.widths[2] + d.px(41)
+        if right - wide >= left { items.push(BarItem { at: d.in_bar(right - wide, wide), panel: .Quick }) }
         right -= wide
     }
     let radio_off = g.bluetooth == "Bluetooth off" || g.bluetooth == "Bluetooth blocked"
-    let offered = [
-        (!g.sound.is_empty(), BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Quick, icon: if g.muted || g.volume == 0 { .Mute } else { .Sound } }),
-        (g.brightness >= 0, BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Quick, icon: .Sun }),
-        (!g.network.is_empty(), BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Network, icon: .Network, quiet: g.network == "Offline" }),
-        (!g.bluetooth.is_empty(), BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Bluetooth, icon: .Bluetooth, quiet: radio_off }),
-        (true, BarItem { at: Rect { x: 0, y: 0, w: 0, h: 0 }, panel: .Notices, icon: .Bell, quiet: g.quiet }),
+    let offered: [(bool, Overlay, Icon, bool); 5] = [
+        (!g.sound.is_empty(), .Quick, if g.muted || g.volume == 0 { .Mute } else { .Sound }, false),
+        (g.brightness >= 0, .Quick, .Sun, false),
+        (!g.network.is_empty(), .Network, .Network, g.network == "Offline"),
+        (!g.bluetooth.is_empty(), .Bluetooth, .Bluetooth, radio_off),
+        (true, .Notices, .Bell, g.quiet),
     ]
-    for (there, item) in offered {
-        let wide = d.px(32)
+    for (there, panel, icon, quiet) in offered {
+        let wide = d.px(30)
         if !there || right - wide < left { continue }
-        items.push(BarItem { at: Rect { x: right - wide, y: d.px(6), w: wide, h: d.px(26) }, panel: item.panel, icon: item.icon, quiet: item.quiet })
+        items.push(BarItem { at: d.in_bar(right - wide, wide), panel, icon, quiet })
         right -= wide
     }
     items
@@ -96,16 +106,17 @@ fn Desktop.bar_items(d: Desktop, w: i32) -> Vec<BarItem> {
 
 fn BarItem.battery(i: BarItem) -> bool { i.panel == .Quick && i.icon == .Bell }
 
-// The name of what has the keyboard. Pressing it fills the screen with that window or puts it back, and the space
-// after it closes the window.
+// The name of what has the keyboard, and what is open in it. Pressing it fills the screen with that window or puts it
+// back, and the space after it closes the window.
 fn Desktop.window_name(d: Desktop, at: u64) -> Option<Rect> {
     let screen = d.screens[at]
     if d.desks[screen.desk].windows.is_empty() || screen.name_w == 0 { return .None }
-    let start = d.desk_button(d.desks.len(), screen.w).x + d.px(4)
+    let start = d.desk_button(d.desks.len(), screen.w).x + d.px(6)
     let end = if screen.items.is_empty() { d.bar_end(screen.w) } else { screen.items[screen.items.len() - 1].at.x }
-    let wide = std.num.min(screen.name_w + d.px(38), end - start - d.px(34))
+    let about = if screen.about_w > 0 { screen.about_w + d.px(8) } else { 0 }
+    let wide = std.num.min(screen.name_w + about + d.px(42), end - start - d.px(34))
     if wide < d.px(40) { return .None }
-    .Some(Rect { x: start, y: d.px(6), w: wide, h: d.px(26) })
+    .Some(d.in_bar(start, wide))
 }
 
 fn Desktop.close_button(d: Desktop, name: Rect) -> Rect { Rect { x: name.x + name.w, w: d.px(26), ..name } }
@@ -115,17 +126,27 @@ fn Desktop.name_window(mut d: Desktop, c: Canvas, at: u64, serve: bool) needs { 
     if id == 0 { return }
     let owner = d.focused_owner(id, serve)
     if owner == d.screens[at].owner && d.screens[at].name_size == c.size { return }
-    d.screens[at].name_w = std.num.min(c.firm().width(owner.name), c.px(260)) + 1
+    d.screens[at].name_w = std.num.min(c.title().width(owner.name), c.px(260)) + 1
+    d.screens[at].about_w = if owner.about.is_empty() { 0 } else { std.num.min(c.firm().width(owner.about), c.px(320)) + 1 }
     d.screens[at].name_size = c.size
     d.screens[at].owner = owner
+}
+
+// What a title says beyond the name of its app: "notes.md" out of "notes.md - Editor".
+fn document(title: str, app: str) -> str {
+    for mark in [" - ", " — ", " – "] {
+        let (after, before) = ("$mark$app", "$app$mark")
+        if title.ends_with(after) { return title[..title.len() - after.len()].clone() }
+        if title.starts_with(before) { return title[before.len()..].clone() }
+    }
+    if std.text.eq_ignore_ascii_case(title, app) { "" } else { title.clone() }
 }
 
 fn Canvas.feedback(c: Canvas, d: Desktop, b: Rect, action: Action, active: bool) needs { Host } {
     let reachable = d.overlay == .None || (popover(d.overlay) && action is .Show { overlay } && popover(overlay))
     let over = reachable && d.hover == action && action != .Ignore
-    if !over && !active { return }
-    let t = c.t
-    c.film(b, R_CONTROL, if over && d.pressed == action { t.veil(46, 34) } else if active { t.veil(36, 23) } else { t.veil(20, 14) })
+    if active { c.key(b, R_CONTROL) }
+    else if over { c.film(b, R_CONTROL, if d.pressed == action { c.t.veil(44, 34) } else { c.t.veil(22, 16) }) }
 }
 
 fn first_line(s: str) -> str {
@@ -141,30 +162,49 @@ priv fn Desktop.focused_owner(d: Desktop, id: u64, serve: bool) -> Owner needs {
     d.owner(Wayland.app(id).to_str() ?? "", first_line(Wayland.title(id).to_str() ?? ""))
 }
 
+// A workspace's tiles as they lie, the one in use brightest.
+priv fn Desktop.map(d: Desktop, c: Canvas, at: u64, i: u64, b: Rect, showing: bool) needs { Host } {
+    let t = c.t
+    let (w, h) = (c.px(MAP_W), c.px(MAP_H))
+    let box = Rect { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h }
+    let ws = d.desks[i]
+    if ws.windows.is_empty() {
+        c.ring(Rect { x: box.x + c.px(2), y: box.y + c.px(2), w: w - 2 * c.px(2), h: h - 2 * c.px(2) }, c.px(3), c.hair(), (if showing { 160u32 } else { 105 }) << 24 | t.muted)
+        return
+    }
+    let area = d.area(d.screens[at])
+    if area.w < 1 || area.h < 1 { return }
+    let seam = std.num.max(1, c.px(3) / 2)
+    for k in 0..ws.windows.len() {
+        let .Some(r) = ws.bounds(area, k) else { continue }
+        let left = (r.x - area.x) * (w + seam) / area.w
+        let top = (r.y - area.y) * (h + seam) / area.h
+        let right = (r.x - area.x + r.w) * (w + seam) / area.w - seam
+        let low = (r.y - area.y + r.h) * (h + seam) / area.h - seam
+        let ink = if !showing { 125u32 << 24 | t.muted } else if k == ws.focus { 0xFF000000 | t.ink() } else { 105u32 << 24 | t.ink() }
+        c.film(Rect { x: box.x + left, y: box.y + top, w: std.num.max(1, right - left), h: std.num.max(1, low - top) }, 2, ink)
+    }
+}
+
 fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } {
     let here = at == d.on
     let t = c.t
     let screen = d.screens[at]
     let w = screen.w
     let ws = d.desks[screen.desk]
-    // On a picture of one's own the words need a little help.
-    if d.cfg.wallpaper != FOLDS {
-        let ground = if t.light() { 0xFFFFFFu32 } else { 0u32 }
-        Host.slope(c.r, 0, 0, w, c.px(BAR_HEIGHT + 24), 0, 0x90000000 | ground, ground)
-    }
-    let status = blend(t.muted, t.text, 128)
+    // The words need an even ground. On a picture of one's own they need more of it.
+    let ground = if t.light() { 0xF4F4F6u32 } else { 0u32 }
+    let strength = if d.cfg.wallpaper == FOLDS { if t.light() { 0xB8u32 } else { 0x8C } } else { 0xC0 }
+    Host.slope(c.r, 0, 0, w, c.px(BAR_HEIGHT + 56), 0, strength << 24 | ground, ground)
     let mark = d.apps_button()
     if here { c.feedback(d, mark, .Apps, false) }
-    c.icon(mark, 18, t.text, .Mark)
-    let words = c.firm()
+    c.icon(mark, 17, t.text, .Mark)
     for i in 0..d.desks.len() {
         let b = d.desk_button(i, w)
         if b.w == 0 { break }
-        let showing = screen.desk == i
-        let over = here && d.overlay == .None && d.hover == (.Select { desk: i, send: false })
-        if showing { c.pill(b, t.veil(41, 26)) } else if over { c.pill(b, t.veil(18, 13)) }
-        let busy = !d.desks[i].windows.is_empty()
-        words.words_mid(b, if showing { t.title() } else if busy { t.muted } else { t.faint() }, "${i + 1}")
+        let action = Action.Select { desk: i, send: false }
+        if here || screen.desk == i { c.feedback(d, b, action, screen.desk == i) }
+        d.map(c, at, i, b, screen.desk == i)
     }
     // The volume, brightness and battery open one panel, so they light up as one.
     let quick: Option<Rect> = .None
@@ -175,35 +215,42 @@ fn top_bar(c: Canvas, d: Desktop, at: u64, serve: bool) needs { Host, Wayland } 
     if here && quick is .Some(b) { c.feedback(d, b, .Show { overlay: .Quick }, d.overlay == .Quick) }
     let clock = d.clock(w)
     if here { c.feedback(d, clock, .Show { overlay: .Power }, d.overlay == .Power) }
-    words.words_right(Rect { w: clock.w - c.px(8), ..clock }, t.text, d.bar.labels[0])
-    if w >= d.px(760) { words.words_right(Rect { w: clock.w - c.px(22) - d.bar.widths[0], ..clock }, t.muted, d.bar.labels[1]) }
+    let words = c.firm()
+    c.title().words_right(Rect { w: clock.w - c.px(8), ..clock }, t.text, d.bar.labels[0])
+    if w >= d.px(760) { words.words_right(Rect { w: clock.w - c.px(17) - d.bar.widths[0], ..clock }, t.body(), d.bar.labels[1]) }
     for item in screen.items {
         let b = item.at
         if here && item.panel != .Quick { c.feedback(d, b, .Show { overlay: item.panel }, d.overlay == item.panel) }
         if item.battery() {
-            c.battery(b.x + b.w - c.px(32), b, d.gauges.charge, d.gauges.charging, status)
-            words.words(Rect { x: b.x + c.px(8), w: b.w - c.px(40), ..b }, status, d.bar.labels[2])
+            c.battery(b.x + b.w - c.px(35), b, d.gauges.charge, d.gauges.charging, t.body())
+            words.words(Rect { x: b.x + c.px(12), w: d.bar.widths[2] + 1, ..b }, t.body(), d.bar.labels[2])
             continue
         }
-        c.icon(b, 16, if item.quiet { t.faint() } else { status }, item.icon)
+        c.icon(b, 17, if item.quiet { t.faint() } else { t.body() }, item.icon)
         if item.icon == .Bell && d.gauges.unread {
             let dot = c.px(6)
-            c.pill(Rect { x: b.x + b.w / 2 + c.px(4), y: b.y + c.px(5), w: dot, h: dot }, 0xFF000000 | t.accent)
+            c.pill(Rect { x: b.x + b.w / 2 + c.px(3), y: b.y + c.px(5), w: dot, h: dot }, 0xFF000000 | t.accent)
         }
     }
-    if d.window_name(at) is .Some(b) {
-        let close = d.close_button(b)
-        let action = if d.hover == .Close { Action.Close } else { Action.Zoom }
-        if here {
-            c.feedback(d, b, .Zoom, ws.zoom)
-            c.feedback(d, close, .Close, false)
-        }
-        let mark = Rect { x: b.x + c.px(6), w: c.px(18), ..b }
-        let side = c.px(16)
-        if screen.owner.icon.is_empty() || !Host.app_icon(c.r, screen.owner.icon, mark.x + (mark.w - side) / 2, mark.y + (mark.h - side) / 2, side) {
-            c.badge(mark, 16, screen.owner.badge, screen.owner.name)
-        }
-        words.words(Rect { x: b.x + c.px(30), w: b.w - c.px(38), ..b }, t.text, screen.owner.name)
-        if here && d.overlay == .None && d.hover == action { c.icon(close, 13, if action == .Close { t.text } else { t.muted }, .Close) }
+    if d.window_name(at) is .Some(b) { d.named_window(c, at, b, ws.zoom) }
+}
+
+priv fn Desktop.named_window(d: Desktop, c: Canvas, at: u64, b: Rect, zoomed: bool) needs { Host } {
+    let t = c.t
+    let here = at == d.on
+    let owner = d.screens[at].owner
+    let close = d.close_button(b)
+    if here {
+        c.feedback(d, b, .Zoom, zoomed)
+        c.feedback(d, close, .Close, false)
     }
+    let mark = Rect { x: b.x + c.px(7), w: c.px(18), ..b }
+    c.owner_icon(mark, 18, owner)
+    let x = b.x + c.px(33)
+    let room = b.x + b.w - c.px(8) - x
+    let wide = std.num.min(room, d.screens[at].name_w)
+    c.title().words(Rect { x, w: wide, ..b }, t.text, owner.name)
+    let left = room - wide - c.px(8)
+    if left > c.px(24) { c.firm().words(Rect { x: x + wide + c.px(8), w: left, ..b }, t.muted, owner.about) }
+    if here && d.overlay == .None && (d.hover == .Close || d.hover == .Zoom) { c.icon(close, 13, if d.hover == .Close { t.text } else { t.muted }, .Close) }
 }

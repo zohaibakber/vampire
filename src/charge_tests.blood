@@ -1,0 +1,37 @@
+namespace vampire
+
+test "the battery's day is kept as the changes in its level, for one day" {
+    let log = ChargeLog {}
+    assert !log.note(5000, -1) && log.marks.is_empty()
+    assert log.note(5000, 80) && !log.note(5010, 80)
+    // It rested at 80 until the minute before it fell.
+    assert log.note(5030, 79)
+    assert log.marks == [Mark { minute: 5000, percent: 80 }, Mark { minute: 5029, percent: 80 }, Mark { minute: 5030, percent: 79 }]
+    // A long sleep is a slope and not a step.
+    assert log.note(5430, 60) && log.marks.len() == 4
+    assert ChargeLog.read(log.text(), 5430) == log.marks
+    assert log.note(6470, 50) && log.marks.len() == 2
+}
+
+test "a kept day that makes no sense is left out line by line" {
+    let now = 10_000i64
+    assert ChargeLog.read("9000 50\n9100 101\nhello\n9050 x\n8900 40\n9200 48\n99999 20\n100 10\n", now)
+        == [Mark { minute: 9000, percent: 50 }, Mark { minute: 9200, percent: 48 }]
+}
+
+test "a smooth line passes through its spots and never swings past them" {
+    let spots = [Spot { x: 0.0, y: 10.0 }, Spot { x: 20.0, y: 10.0 }, Spot { x: 30.0, y: 90.0 }, Spot { x: 50.0, y: 90.0 }]
+    let line = smooth(spots)
+    for p in line { assert p.y >= 9.999 && p.y <= 90.001 }
+    assert line[0].x == 0.0 && line[line.len() - 1].x == 50.0
+    for i in 1..line.len() { assert line[i].x > line[i - 1].x }
+    assert smooth([]).is_empty() && smooth([spots[0]]).len() == 1
+}
+
+test "a drawn day stays inside its picture" {
+    let cover = Cover.blank(40, 20)
+    cover.curve([Spot { x: -10.0, y: -5.0 }, Spot { x: 60.0, y: 30.0 }], 1.5, 0.2)
+    cover.dashes(Spot { x: 0.0, y: 0.0 }, Spot { x: 90.0, y: 60.0 }, 1.5, 3.0, 3.0, 0.5)
+    let pixels = cover.pixels()
+    assert pixels.len() == 800 && pixels.find_index({ p => p >> 24 > 200 }) is .Some(_)
+}

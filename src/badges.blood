@@ -38,9 +38,9 @@ fn app_badge(app: App) -> Badge {
     .Initials
 }
 
-// What a window belongs to, from the name its program gives itself.
+// What a window belongs to, from the name its program gives itself, and what is open in it.
 @derive(Eq)
-struct Owner { name: str, badge: Badge, icon: str = "" }
+struct Owner { name: str, badge: Badge, icon: str = "", about: str = "" }
 
 // A desktop ID wins over a class or a friendly name claimed by another app.
 priv fn Desktop.app_index(d: Desktop, app: str, short: str) -> Option<u64> {
@@ -64,13 +64,20 @@ fn Desktop.owner(d: Desktop, app: str, title: str) -> Owner {
     let short = std.text.lower(parts[parts.len() - 1])
     if !short.is_empty() && d.app_index(id, short) is .Some(i) {
         let known = d.apps[i]
-        return Owner { name: known.name.clone(), badge: app_badge(known), icon: known.icon.clone() }
+        return Owner { name: known.name.clone(), badge: app_badge(known), icon: known.icon.clone(), about: document(title, known.name) }
     }
-    if id == "vampire-settings" { return Owner { name: "Settings", badge: .Picture { of: .Settings } } }
-    let name = if !title.is_empty() { title.clone() } else if !app.is_empty() { app.clone() } else { "Window" }
+    if id == "vampire-settings" { return Owner { name: "Settings", badge: .Picture { of: .Settings }, about: document(title, "Settings") } }
     let badge: Badge = if picture_named(short.split("-")[0]) is .Some(of) { .Picture { of } } else { .Initials }
-    if badge == (.Picture { of: .Terminal }) { name = "Terminal" }
-    Owner { name, badge }
+    if badge == (.Picture { of: .Terminal }) { return Owner { name: "Terminal", badge, about: document(title, "Terminal") } }
+    Owner { name: if !title.is_empty() { title.clone() } else if !app.is_empty() { app.clone() } else { "Window" }, badge }
+}
+
+// The icon the app brought with it, or Vampire's own picture for its kind.
+fn Canvas.owner_icon(c: Canvas, b: Rect, size: i32, owner: Owner) needs { Host } {
+    let side = c.px(size)
+    if owner.icon.is_empty() || !Host.app_icon(c.r, owner.icon, b.x + (b.w - side) / 2, b.y + (b.h - side) / 2, side) {
+        c.badge(b, size, owner.badge, owner.name)
+    }
 }
 
 fn Canvas.badge(c: Canvas, b: Rect, size: i32, badge: Badge, name: str) needs { Host } {

@@ -1,0 +1,130 @@
+namespace vampire
+
+// A line over time. It is worked out as a white picture when what it shows has changed, and only tinted when it is drawn.
+struct Graph {
+    sheet: Option<Texture> = .None
+    w: i32 = 0
+    h: i32 = 0
+    version: u64 = 0
+    shows: str = ""
+}
+
+@derive(Copy, Show)
+struct Spot { x: f32, y: f32 }
+
+// How much of each pixel is covered, row by row.
+struct Cover { w: i32, h: i32, of: Vec<f32> }
+
+fn Cover.blank(w: i32, h: i32) -> Cover { Cover { w, h, of: Vec.filled((w * h).to_u64(), 0.0f32) } }
+
+priv fn Cover.raise(mut c: Cover, x: i32, y: i32, by: f32) {
+    if x < 0 || y < 0 || x >= c.w || y >= c.h || by <= 0.0 { return }
+    let at = (y * c.w + x).to_u64()
+    c.of[at] = std.f32.max(c.of[at], std.f32.min(by, 1.0))
+}
+
+priv fn to_segment(x: f32, y: f32, a: Spot, b: Spot) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let long = std.f32.max(0.0001, dx * dx + dy * dy)
+    let t = std.f32.clamp(((x - a.x) * dx + (y - a.y) * dy) / long, 0.0, 1.0)
+    std.f32.hypot(x - a.x - dx * t, y - a.y - dy * t)
+}
+
+fn Cover.stroke(mut c: Cover, a: Spot, b: Spot, pen: f32, ink: f32) {
+    let reach = pen / 2.0 + 1.0
+    let left = (std.f32.min(a.x, b.x) - reach).to_i32()
+    let right = (std.f32.max(a.x, b.x) + reach).to_i32()
+    let top = (std.f32.min(a.y, b.y) - reach).to_i32()
+    let low = (std.f32.max(a.y, b.y) + reach).to_i32()
+    for y in top..=low {
+        for x in left..=right {
+            let far = to_segment(x.to_f32() + 0.5, y.to_f32() + 0.5, a, b)
+            c.raise(x, y, std.f32.clamp(pen / 2.0 + 0.5 - far, 0.0, 1.0) * ink)
+        }
+    }
+}
+
+fn Cover.dashes(mut c: Cover, a: Spot, b: Spot, pen: f32, on: f32, off: f32, ink: f32) {
+    let long = std.f32.hypot(b.x - a.x, b.y - a.y)
+    let at = off
+    while at < long && a.x + (b.x - a.x) * at / long < c.w.to_f32() {
+        let (from, to) = (at / long, std.f32.min(at + on, long) / long)
+        c.stroke(Spot { x: a.x + (b.x - a.x) * from, y: a.y + (b.y - a.y) * from }, Spot { x: a.x + (b.x - a.x) * to, y: a.y + (b.y - a.y) * to }, pen, ink)
+        at += on + off
+    }
+}
+
+// The height of a smooth line through the spots at each whole x from the first to the last. It never swings past a spot,
+// so a level that rests at its top stays there.
+fn smooth(spots: [Spot]) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    if spots.is_empty() { return out }
+    let n = spots.len()
+    let rise: Vec<f32> = []
+    for i in 1..n { rise.push((spots[i].y - spots[i - 1].y) / std.f32.max(0.001, spots[i].x - spots[i - 1].x)) }
+    let lean: Vec<f32> = []
+    for i in 0..n {
+        lean.push(if n == 1 { 0.0 } else if i == 0 { rise[0] } else if i + 1 == n { rise[n - 2] }
+            else if rise[i - 1] * rise[i] <= 0.0 { 0.0 }
+            else { 2.0 * rise[i - 1] * rise[i] / (rise[i - 1] + rise[i]) })
+    }
+    for i in 1..n {
+        let (a, b) = (spots[i - 1], spots[i])
+        let wide = std.f32.max(0.001, b.x - a.x)
+        let steps = std.num.max(1, std.f32.ceil(wide).to_i32())
+        for k in 0..steps {
+            let t = k.to_f32() / steps.to_f32()
+            let s = 1.0 - t
+            out.push(Spot {
+                x: a.x + wide * t
+                y: a.y * (1.0 + 2.0 * t) * s * s + lean[i - 1] * wide * t * s * s + b.y * t * t * (3.0 - 2.0 * t) - lean[i] * wide * t * t * s
+            })
+        }
+    }
+    out.push(spots[n - 1])
+    out
+}
+
+// The line, and under it a wash that fades to nothing at the foot.
+fn Cover.curve(mut c: Cover, spots: [Spot], pen: f32, wash: f32) {
+    let line = smooth(spots)
+    if line.is_empty() { return }
+    let at = 0u64
+    for x in 0..c.w {
+        let here = x.to_f32() + 0.5
+        if here < line[0].x || here > line[line.len() - 1].x { continue }
+        while at + 1 < line.len() && line[at + 1].x < here { at += 1 }
+        let next = line[std.num.min(at + 1, line.len() - 1)]
+        let part = if next.x > line[at].x { (here - line[at].x) / (next.x - line[at].x) } else { 0.0 }
+        let y = line[at].y + (next.y - line[at].y) * part
+        for down in std.num.max(0, y.to_i32())..c.h {
+            let inside = std.f32.clamp(down.to_f32() + 1.0 - y, 0.0, 1.0)
+            c.raise(x, down, wash * inside * (1.0 - down.to_f32() / c.h.to_f32()))
+        }
+    }
+    for i in 1..line.len() { c.stroke(line[i - 1], line[i], pen, 1.0) }
+}
+
+fn Cover.pixels(c: Cover) -> Vec<u32> { [(v * 255.0 + 0.5).to_u32() << 24 | 0xFFFFFF for v in c.of] }
+
+// Takes the new picture. `shows` names what it was made from, so nothing is worked out twice.
+fn Graph.set(mut g: Graph, r: Renderer, c: Cover, move shows: str) needs { Host } {
+    if g.w != c.w || g.h != c.h || g.sheet is .None {
+        if g.sheet is .Some(old) { Host.free_texture(old) }
+        g.sheet = Host.sheet(r, ARGB, 0, c.w, c.h)
+        g.w = c.w
+        g.h = c.h
+    }
+    let .Some(t) = g.sheet else { return }
+    let _ = Host.opaque(t, 1)
+    let _ = Host.upload(t, .None, c.pixels(), c.w * 4)
+    g.shows = shows
+    g.version += 1
+}
+
+fn Graph.fits(g: Graph, w: i32, h: i32, shows: str) -> bool { g.sheet is .Some(_) && g.w == w && g.h == h && g.shows == shows }
+
+fn Graph.paint(g: Graph, c: Canvas, b: Rect, rgb: u32) needs { Host } {
+    // While its tile moves the picture is stretched, and it is worked out at its new size once the tile rests.
+    if g.sheet is .Some(t) { Host.tint(c.r, t, b.x, b.y, b.w, b.h, g.version, rgb) }
+}

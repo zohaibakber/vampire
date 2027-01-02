@@ -80,7 +80,7 @@ test "clicks focus the whole tile but ignore gaps" {
     assert click(d, area, 520, 60) == .Ignore
     assert click(d, area, 490, 60) == .Focus { index: 0 }
     assert click(d, area, 490, 110) == .Focus { index: 0 }
-    assert click(d, area, 80, 20) == .Select { desk: 1, send: false }
+    assert click(d, area, 100, 20) == .Select { desk: 1, send: false }
 }
 
 test "short outputs keep the focused window reachable" {

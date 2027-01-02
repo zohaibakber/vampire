@@ -18,7 +18,7 @@ test "automatic scaling keeps a usable workspace on small high-density screens" 
     let d = Desktop { screens: [Screen { w: 1366, h: 768 }] }
     d.configure(Config { font_size: size })
     let edge = d.cfg.gap
-    let top = d.px(BAR_HEIGHT + 2)
+    let top = d.px(BAR_HEIGHT + 4)
     assert d.content(d.work()) == Rect { x: edge, y: top, w: 1366 - 2 * edge, h: 768 - top - edge }
     assert physical_size(768, 1366, 140, 260) == 14
     assert physical_size(1920, 1080, 260, 146) == 19
@@ -48,12 +48,21 @@ test "scaled controls fit their panels and their centres select the drawn action
             assert p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h
             let rows = d.visible_rows(p)
             assert (rows >= 1 || overlay == .Quick) && rows <= 8
+            if overlay == .Quick {
+                for placed in d.parts(p) {
+                    let b = placed.at
+                    assert p.contains(b.x, b.y) && p.contains(b.x + b.w - 1, b.y + b.h - 1)
+                    let action = overlay_click(d, area, b.x + b.w / 2, b.y + b.h / 2, 272)
+                    if placed.part is .Dial { .. } { assert action is .SetVolume { .. } || action is .SetBrightness { .. } }
+                    else { assert action == placed.part.action() }
+                }
+            }
             if d.lines() > 0 { d.choice = d.lines() - 1 }
             for i in 0..rows {
                 let b = d.row_at(p, i)
                 assert p.contains(b.x, b.y) && p.contains(b.x + b.w - 1, b.y + b.h - 1)
                 assert b.y + b.h <= p.y + p.h - d.footing()
-                assert overlay_click(d, area, b.x + b.w / 2, b.y + b.h / 2, 272) == d.pick(d.above() + d.first_row(p) + i)
+                assert overlay_click(d, area, b.x + b.w / 2, b.y + b.h / 2, 272) == d.pick(d.first_row(p) + i)
             }
         }
         d.show(.Ask { act: .Logout })

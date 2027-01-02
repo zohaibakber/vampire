@@ -299,12 +299,12 @@ fn SettingsApp.draw_display_revert(mut app: SettingsApp, mut u: Ui) needs { Host
 priv fn SettingsApp.draw_display(app: SettingsApp, u: Ui, r: Rect, d: DisplayInfo, chosen: bool, focused: bool) needs { Host } {
     let t = u.theme()
     u.round(r, 8, t.far())
-    if app.minis[if t.light() { 1u64 } else { 0 }].0 is .Some(tex) { draw_filling(u, tex, r, 8) }
+    if app.capes[if t.light() { 1u64 } else { 0 }] is .Some(tex) { draw_filling(u, tex, r, 8) }
     u.ring(r, 8, 1, t.veil(if u.over(r) { 60 } else { 28 }, if u.over(r) { 60 } else { 28 }))
-    if chosen || focused { u.ring(inset(r, -3), 11, 2, if chosen { 0xFF000000 | t.accent } else { t.veil(90, 80) }) }
+    if chosen { u.ring(inset(r, -3), 11, 2, 0xFF000000 | t.ink()) } else if focused { u.focus_ring(r, 8) }
     let two_lines = r.h >= 56
     let y = r.y + (r.h - if two_lines { 38 } else { 20 }) / 2
-    u.firm_mid(Rect { x: r.x + 6, y, w: r.w - 12, h: 20 }, t.title(), d.name)
+    u.firm_mid(Rect { x: r.x + 6, y, w: r.w - 12, h: 20 }, t.text, d.name)
     if two_lines { u.caption_mid(Rect { x: r.x + 6, y: y + 19, w: r.w - 12, h: 18 }, t.muted, "${d.w} × ${d.h}") }
 }
 
@@ -315,11 +315,11 @@ priv fn SettingsApp.commit_order(mut app: SettingsApp, from_slot: u64, to_slot: 
 }
 
 priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
-    c.gap(4)
-    let .Some(canvas) = c.row(176) else { return }
-    c.gap(12)
+    let .Some(canvas) = c.row(190) else { return }
+    c.gap(14)
     let t = u.theme()
-    u.film(canvas, 14, t.veil(9, 7))
+    u.well(canvas, R_TRAY)
+    let _ = app.ground(u, t.light())
     let tiles = layout_display_tiles(app.displays, canvas)
     if tiles.is_empty() {
         u.caption_mid(Rect { y: canvas.y + 76, h: 24, ..canvas }, t.muted, "Every display is off")
@@ -361,7 +361,7 @@ priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Col
         let shifted = layout_display_tiles(preview, canvas)
         for i in 0..shifted.len() {
             if i == target {
-                u.round(shifted[i].r, 8, t.chip())
+                u.round(shifted[i].r, 8, t.tray())
             } else {
                 let d = preview[shifted[i].index]
                 app.draw_display(u, shifted[i].r, d, false, false)
@@ -423,14 +423,14 @@ priv fn SettingsApp.draw_selected_display(mut app: SettingsApp, mut u: Ui, mut c
             names.push(app.displays[i].name.clone())
         }
         let said = if d.about.is_empty() || d.about == d.name { d.name.clone() } else { "${d.about} (${d.name})" }
-        if names.len() < 2 { u.caption_right(Rect { x: r.x + 100, w: r.w - 100, ..r }, t.muted, said) }
+        if names.len() < 2 { u.label_line(Rect { x: r.x + 100, w: r.w - 100, ..r }, t.muted, said) }
         else if menu_choice(mut u, 3020, r, names, now, said) is .Some(i) { app.selected_display = names[i].clone() }
     }
     let off_at = TomlKey { section: section.clone(), key: "off" }
     if app.displays.len() > 1 {
         if app.line(mut u, mut c, "In use", off_at, 3040) is .Some(r) {
             let on = d.on
-            if d.on && !can_turn_off(app.displays, d.name) { u.caption_right(r, t.muted, "The only one that is on") }
+            if d.on && !can_turn_off(app.displays, d.name) { u.label_line(r, t.muted, "The only one that is on") }
             else if u.toggle(3040, r, mut on) {
                 if on { app.due.append_move(move plan_display_turn_on(app.base_cfg, app.user_has(off_at), d.name)) }
                 else if plan_display_turn_off(app.displays, d.name) is .Some(edits) {
@@ -462,7 +462,7 @@ priv fn SettingsApp.draw_selected_display(mut app: SettingsApp, mut u: Ui, mut c
             if res.w == d.w && res.h == d.h { now = i }
             names.push("${res.w} × ${res.h}${if res.preferred { ", its own" } else { "" }}")
         }
-        if names.len() < 2 { u.caption_right(r, t.muted, "${d.w} × ${d.h}") }
+        if names.len() < 2 { u.label_line(r, t.muted, "${d.w} × ${d.h}") }
         else if menu_choice(mut u, 3042, r, names, now, "${d.w} × ${d.h}") is .Some(i) {
             let res = resolutions[i]
             if (res.w != d.w || res.h != d.h) && pick_rate_for_resolution(d.modes, res.w, res.h, d.mhz) is .Some(mhz) {
@@ -478,7 +478,7 @@ priv fn SettingsApp.draw_selected_display(mut app: SettingsApp, mut u: Ui, mut c
             if hz_centi(rates[i]) == hz_centi(d.mhz) { now = i }
             names.push(format_hz(rates[i]))
         }
-        if names.len() < 2 { u.caption_right(r, t.muted, if d.mhz > 0 { format_hz(d.mhz) } else { "Set by the display" }) }
+        if names.len() < 2 { u.label_line(r, t.muted, if d.mhz > 0 { format_hz(d.mhz) } else { "Set by the display" }) }
         else if menu_choice(mut u, 3044, r, names, now, format_hz(d.mhz)) is .Some(i) && hz_centi(rates[i]) != hz_centi(d.mhz) {
             app.due.append_move(move plan_display_mode(d.name, d.w, d.h, rates[i]))
             app.confirm_next = .Some("${format_hz(rates[i])} on ${d.name}.")
@@ -486,7 +486,7 @@ priv fn SettingsApp.draw_selected_display(mut app: SettingsApp, mut u: Ui, mut c
     }
     if d.mm_w > 0 && d.mm_h > 0 && app.line(mut u, mut c, "Size", none, 0) is .Some(r) {
         let across = std.f64.sqrt((d.mm_w * d.mm_w + d.mm_h * d.mm_h).to_f64()) / 25.4
-        u.caption_right(r, t.muted, "${tenths(across)} inches")
+        u.label_line(r, t.muted, "${tenths(across)} inches")
     }
 }
 
@@ -500,37 +500,36 @@ priv fn SettingsApp.draw_brightness(mut app: SettingsApp, mut u: Ui, mut c: Colu
     let none = TomlKey { section: "", key: "" }
     let .Some(r) = app.line(mut u, mut c, "Brightness", none, 3050) else { return }
     if !app.backlight.present {
-        u.caption_right(r, u.theme().muted, "This computer has no control for it")
+        u.label_line(r, u.theme().muted, "This computer has no control for it")
         return
     }
     let now = app.backlight.percent
-    let long = std.num.min(130, r.w * 38 / 100)
-    if u.slider(3050, Rect { x: r.x + r.w - 58 - long - 12, y: r.y, w: long + 24, h: r.h }, mut now, 1, 100, 1) {
+    let long = std.num.min(150, r.w * 38 / 100)
+    if u.slider(3050, Rect { x: r.x + r.w - 66 - long - 8, y: r.y, w: long + 16, h: r.h }, mut now, 1, 100, 1) {
         app.backlight.percent = now
         if Ctl.send("brightness $now") != 0 {
             app.status = "The brightness could not be changed."
             app.status_error = true
         }
     }
-    u.caption_right(r, u.theme().muted, "$now%")
+    u.label_line(r, u.theme().muted, "$now%")
 }
 
 fn SettingsApp.draw_displays(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ctl } {
     if !app.displays_connected || app.displays.is_empty() {
-        c.gap(4)
         remark(u, mut c, if app.displays_connected { "There is no display to show here." } else { "Displays can be changed from inside a Vampire desktop." })
         return
     }
     app.sync_selected_display()
     app.draw_arrangement(mut u, mut c)
+    app.open_tray(u, mut c)
     if app.displays.find_index({ d => d.name == app.selected_display }) is .Some(i) {
         let chosen = app.displays[i].clone()
         app.draw_selected_display(mut u, mut c, chosen)
     }
     app.draw_brightness(mut u, mut c)
-    u.rule(c.x, c.y, c.w)
+    app.shut_tray(mut u, mut c)
     if lit_display_count(app.displays) > 1 {
-        c.gap(6)
         remark(u, mut c, "Drag a display to where it stands on your desk.")
     }
 }

@@ -68,56 +68,16 @@ fn Desktop.acts(d: Desktop) -> Vec<Act> { if d.greeter { GREETER_ACTS.to_vec() }
 fn Desktop.pick(d: Desktop, row: u64) -> Action {
     match d.overlay {
         .Power => if row < d.acts().len() { .Power { act: d.acts()[row] } } else { .Ignore },
-        .Quick => {
-            let dials = d.dials().len()
-            if row >= dials && row - dials < d.rows.len() { .Choose { row: row - dials } } else { .Ignore }
-        },
+        .Quick => d.part(panel(d, d.work()), row).action(),
         .Network | .Bluetooth | .Notices => if row < d.rows.len() { .Choose { row } } else { .Ignore },
         _ => .Ignore,
-    }
-}
-
-// The sliders of the quick panel. The keyboard reaches them as if they were rows above the others.
-@derive(Copy, Eq, Show)
-enum Dial { Brightness, Volume }
-
-fn Desktop.dials(d: Desktop) -> Vec<Dial> {
-    let out: Vec<Dial> = []
-    if d.gauges.brightness >= 0 { out.push(.Brightness) }
-    if d.gauges.volume >= 0 { out.push(.Volume) }
-    out
-}
-
-fn Dial.set(dial: Dial, percent: i32) -> Action {
-    match dial { .Brightness => .SetBrightness { percent }, .Volume => .SetVolume { percent } }
-}
-
-// True when a press landed on a slider, which it then holds on to.
-fn Desktop.slides(mut d: Desktop, action: Action) -> bool {
-    let dial = if action is .SetVolume { .. } { Dial.Volume } else if action is .SetBrightness { .. } { Dial.Brightness } else { return false }
-    d.choice = d.dials().find_index({ k => k == dial }) ?? 0
-    true
-}
-
-fn Desktop.slid(d: Desktop, p: Rect, x: i32) -> Action {
-    let dials = d.dials()
-    if d.choice < dials.len() { dials[d.choice].set(slider_percent(d.dial_track(p, d.choice), x)) } else { .Ignore }
-}
-
-// The slider the arrow keys move: the chosen one, or the last when a row below them is chosen.
-priv fn Desktop.turned(d: Desktop, up: bool) -> Action {
-    let dials = d.dials()
-    if dials.is_empty() { return .Ignore }
-    match dials[std.num.min(d.choice, dials.len() - 1)] {
-        .Brightness => .Brightness { delta: if up { BRIGHTNESS_STEP } else { -BRIGHTNESS_STEP } },
-        .Volume => .Volume { delta: if up { VOLUME_STEP } else { -VOLUME_STEP } },
     }
 }
 
 fn Desktop.lines(d: Desktop) -> u64 {
     match d.overlay {
         .Power => d.acts().len(),
-        .Quick => d.dials().len() + d.rows.len(),
+        .Quick => d.parts(panel(d, d.work())).len(),
         .Network | .Bluetooth | .Notices => d.rows.len(),
         _ => 0,
     }
@@ -188,9 +148,16 @@ fn overlay_key(mut d: Desktop, key: i32, typed: str) -> Action {
         KEY_DELETE if d.overlay == .Network || d.overlay == .Bluetooth => {
             return if d.choice < rows { .Forget { row: d.choice } } else { .Ignore }
         },
-        KEY_ARROW_UP if rows > 0 => { d.choice = (d.choice + rows - 1) % rows },
-        KEY_ARROW_DOWN | KEY_TAB if rows > 0 => { d.choice = (d.choice + 1) % rows },
-        KEY_ARROW_LEFT | KEY_ARROW_RIGHT if d.overlay == .Quick => return d.turned(key == KEY_ARROW_RIGHT),
+        KEY_ARROW_UP | KEY_ARROW_DOWN | KEY_TAB if rows > 0 => {
+            // The first key in the quick panel only shows where the keyboard is.
+            let first = d.overlay == .Quick && !d.walking
+            d.walking = true
+            if !first { d.choice = (d.choice + if key == KEY_ARROW_UP { rows - 1 } else { 1 }) % rows }
+        },
+        KEY_ARROW_LEFT | KEY_ARROW_RIGHT if d.overlay == .Quick => {
+            let p = panel(d, d.work())
+            return d.turned(p, key == KEY_ARROW_RIGHT)
+        },
         'm' if d.overlay == .Quick => return .Mute,
         _ => return .Ignore,
     }
@@ -329,8 +296,10 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
             if p.contains(x, y) { .Ignore } else { .Show { overlay: d.resting() } }
         },
         _ => {
-            if d.prompt is .Some(_) {
-                return if panel(d, area).contains(x, y) { .Ignore } else { .Respond { accept: false } }
+            if d.prompt is .Some(ask) {
+                let p = panel(d, area)
+                if d.ask_button(p, 1).contains(x, y) { return if ask.entry && d.entry.is_empty() { .Ignore } else { .Respond { accept: true } } }
+                return if p.contains(x, y) && !d.ask_button(p, 0).contains(x, y) { .Ignore } else { .Respond { accept: false } }
             }
             let p = panel(d, area)
             if popover(d.overlay) && !p.contains(x, y) && d.cfg.bar && !d.screens[d.on].fullscreen {
@@ -340,18 +309,10 @@ fn overlay_click(d: Desktop, area: Rect, x: i32, y: i32, code: u32) -> Action {
                     }
                 }
             }
-            if d.overlay == .Quick {
-                let dials = d.dials()
-                for i in 0..dials.len() {
-                    let bar = d.dial_track(p, i)
-                    if inset(bar, -d.px(12)).contains(x, y) { return dials[i].set(slider_percent(bar, x)) }
-                    if dials[i] == .Volume && d.dial_icon(p, i).contains(x, y) { return .Mute }
-                }
-            }
-            if d.footer_button(p) is .Some((b, action)) { if b.contains(x, y) { return action } }
+            if d.overlay == .Quick { return d.quick_click(p, x, y) }
             let first = d.first_row(p)
             for i in 0..d.visible_rows(p) {
-                if d.row_at(p, i).contains(x, y) { return d.pick(d.above() + first + i) }
+                if d.row_at(p, i).contains(x, y) { return d.pick(first + i) }
             }
             if p.contains(x, y) { .Ignore } else { .Show { overlay: d.resting() } }
         },

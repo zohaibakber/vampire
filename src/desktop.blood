@@ -72,6 +72,10 @@ struct Desktop {
     notice: str = ""
     hints: str = ""
     clock_face: ClockFace = ClockFace {}
+    charges: ChargeLog = ChargeLog {}
+    day: Graph = Graph {}
+    // The keyboard is moving through the open panel, so it shows where it is.
+    walking: bool = false
     cfg: Config = Config {}
     rows: Vec<Row> = []
     prompt: Option<Prompt> = .None
@@ -134,7 +138,7 @@ fn Desktop.area(d: Desktop, s: Screen) -> Rect {
     let w = s.w
     let h = s.h
     let half = d.half_gap()
-    let top = std.num.max(if d.cfg.bar { d.px(BAR_HEIGHT + 2) - half } else { half }, e.y + half)
+    let top = std.num.max(if d.cfg.bar { d.px(BAR_HEIGHT + 4) - half } else { half }, e.y + half)
     let bottom = std.num.max(if d.show_hints(h) { d.px(40) } else { half }, e.h + half)
     Rect { x: half + e.x, y: top, w: w - 2 * half - e.x - e.w, h: h - top - bottom }
 }
@@ -202,6 +206,7 @@ fn Desktop.show(mut d: Desktop, overlay: Overlay) {
     d.fade = Fade {}
     d.overlay = overlay
     d.choice = 0
+    d.walking = false
     d.prompt = .None
     d.entry = ""
     d.login.reset()

@@ -1,0 +1,79 @@
+namespace vampire
+
+// A small desktop at the head of the pages that change how the desktop looks. It is drawn from the settings as they stand,
+// with the tiles laid out the way the real desktop lays them out, so every change on the page shows in it at once.
+
+priv const ACROSS: i32 = 1040
+
+// The wallpaper as it is now. The cape is worked out once for each look.
+fn SettingsApp.ground(mut app: SettingsApp, u: Ui, light: bool) -> Option<Texture> needs { Host } {
+    let i = if light { 1u64 } else { 0 }
+    let c = u.s.canvas
+    if app.capes[i] is .None { app.capes[i] = hang_cape(c.r, c.px(660), c.px(412), light) }
+    app.capes[i]
+}
+
+fn SettingsApp.backdrop(mut app: SettingsApp, u: Ui, wants: std.sync.Channel<str>) -> Option<Texture> needs { Host } {
+    let path = app.cfg.wallpaper.clone()
+    if path == FOLDS { return app.ground(u, u.theme().light()) }
+    let i = app.thumbs.find_index({ th => th.path == path })?
+    app.ask_for(i, wants)
+    app.thumbs[i].tex
+}
+
+fn SettingsApp.ask_for(mut app: SettingsApp, i: u64, wants: std.sync.Channel<str>) {
+    if app.thumbs[i].step != .Unseen { return }
+    app.thumbs[i].step = .Asked
+    let _ = wants.try_send(app.thumbs[i].path.clone())
+}
+
+fn SettingsApp.draw_preview(mut app: SettingsApp, mut u: Ui, mut column: Column, wants: std.sync.Channel<str>) needs { Host } {
+    let shown = column.row(column.w * 50 / 100)
+    column.gap(16)
+    let .Some(r) = shown else { return }
+    let t = u.theme()
+    let c = u.s.canvas
+    let b = u.screen(r)
+    c.shadow(b, 10, 4, 16, if t.light() { 31 } else { 100 })
+    u.round(r, 10, t.canvas())
+    if app.backdrop(u, wants) is .Some(tex) { draw_filling(u, tex, r, 10) }
+    let bar = if app.cfg.bar { BAR_HEIGHT * r.w / ACROSS } else { 0 }
+    if bar > 0 { mini_bar(u, Rect { h: bar, ..r }) }
+    let gap = app.cfg.gap * r.w / ACROSS
+    let area = Rect { x: r.x + gap / 2, y: r.y + bar + if bar > 0 { 4 * r.w / ACROSS - gap / 2 } else { gap / 2 }, w: r.w - gap, h: 0 }
+    area.h = r.y + r.h - area.y - gap / 2
+    let apps: [(Picture, str); 3] = [(.Terminal, "Terminal"), (.Web, "Browser"), (.Music, "Music")]
+    for i in 0..apps.len {
+        let at = inset(tile(area, 3, i, app.cfg.split), gap / 2)
+        let on = u.screen(at)
+        if i == 0 { c.shadow(on, 7, 3, 12, if t.light() { 36 } else { 120 }) }
+        c.round(on, 7, if i == 0 { t.background } else { t.far() })
+        Host.rim(c.r, on.x, on.y, on.w, on.h, c.px(7), c.hair(), c.px(9), if i == 0 { t.veil(60, 24) } else { t.veil(11, 14) }, t.veil(if i == 0 { 18 } else { 11 }, if i == 0 { 30 } else { 14 }))
+        if at.h < 44 || at.w < 44 { continue }
+        let named = at.h >= 74
+        u.picture(Rect { y: at.y + (at.h - if named { 54 } else { 32 }) / 2, h: 32, ..at }, 32, apps[i].0)
+        if named { u.caption_mid(Rect { y: at.y + (at.h - 54) / 2 + 36, h: 18, ..at }, if i == 0 { t.body() } else { t.muted }, apps[i].1) }
+    }
+    c.ring(b, c.px(10), c.hair(), t.veil(28, 30))
+}
+
+priv fn mini_bar(u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let c = u.s.canvas
+    let b = u.screen(r)
+    Host.slope(c.r, b.x + c.px(4), b.y, b.w - c.px(8), b.h * 2, 0, if t.light() { 0x80F4F4F6 } else { 0x80000000 }, if t.light() { 0x00F4F4F6 } else { 0 })
+    u.icon(Rect { x: r.x + 8, w: 12, ..r }, 10, t.text, .Mark)
+    let y = r.y + r.h / 2 - 4
+    for i in 0..3i32 {
+        let ink = if i == 0 { 0xFF000000 | t.ink() } else { 110u32 << 24 | t.muted }
+        let x = r.x + 27 + i * 19
+        u.film(Rect { x, y, w: 6, h: 9 }, 1, ink)
+        u.film(Rect { x: x + 7, y, w: 6, h: 4 }, 1, if i == 0 { 110u32 << 24 | t.ink() } else { ink })
+        u.film(Rect { x: x + 7, y: y + 5, w: 6, h: 4 }, 1, if i == 0 { 110u32 << 24 | t.ink() } else { ink })
+    }
+    let right = r.x + r.w - 10
+    for (i, icon) in [(0i32, Icon.Sound), (1, .Sun), (2, .Network), (3, .Bell)] {
+        u.icon(Rect { x: right - 30 - i * 16, w: 12, ..r }, 10, t.body(), icon)
+    }
+    u.film(Rect { x: right - 13, y: r.y + r.h / 2 - 3, w: 13, h: 7 }, 2, 200u32 << 24 | t.body())
+}

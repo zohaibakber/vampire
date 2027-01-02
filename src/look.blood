@@ -15,27 +15,31 @@ struct Look {
     sheets: Vec<(i32, i32, Texture)> = []
 }
 
-// The type scale. Text is 13.5, what sits beside it 12.5 and 12, titles 14.5 and what you type 18.5.
+// The type scale. Most words are 13.5, what stands beside them 13 or 12, and the title of a page 21.
 const TEXT: f32 = 13.5
-priv const LABEL: f32 = 12.5
+priv const LABEL: f32 = 13.0
 priv const SMALL: f32 = 12.0
-priv const KEY: f32 = 11.0
-priv const TITLE: f32 = 14.5
-priv const TYPED: f32 = 18.5
-priv const FIGURES: f32 = 52.0
-priv const CLOCK: f32 = 124.0
+priv const KEY: f32 = 10.5
+priv const TITLE: f32 = 13.5
+priv const TYPED: f32 = 17.0
+priv const PAGE: f32 = 21.0
+priv const FIGURE: f32 = 30.0
+priv const SUM: f32 = 44.0
+priv const CLOCK: f32 = 138.0
 
 fn points(size: i32, at: f32) -> f32 { size.to_f32() * at / 14.0 }
 
 fn Canvas.close_styles(mut c: Canvas) needs { Host } {
-    for f in [c.heading, c.small, c.strong, c.lead, c.caps, c.big, c.light] { if f is .Some(font) { Host.close_font(font) } }
+    for f in [c.heading, c.small, c.strong, c.lead, c.caps, c.page, c.figure, c.sum, c.big] { if f is .Some(font) { Host.close_font(font) } }
     c.heading = .None
     c.small = .None
     c.strong = .None
     c.lead = .None
     c.caps = .None
+    c.page = .None
+    c.figure = .None
+    c.sum = .None
     c.big = .None
-    c.light = .None
 }
 
 fn Canvas.styles(mut c: Canvas, family: str) needs { Host } {
@@ -45,14 +49,18 @@ fn Canvas.styles(mut c: Canvas, family: str) needs { Host } {
     c.lead = Host.font("$family\0", points(c.size, TYPED), true)
     c.small = Host.font("$family\0", points(c.size, SMALL), true)
     c.caps = Host.keycaps("$family\0", points(c.size, KEY))
+    c.page = Host.display("$family\0", points(c.size, PAGE), true)
 }
 
 // Large figures are only opened where they are shown, by the desktop.
 fn Canvas.large(mut c: Canvas, family: str) needs { Host } {
-    c.big = Host.display("$family\0", points(c.size, CLOCK))
-    c.light = Host.figures("$family\0", points(c.size, FIGURES))
+    c.figure = Host.display("$family\0", points(c.size, FIGURE), false)
+    c.sum = Host.display("$family\0", points(c.size, SUM), false)
+    c.big = Host.display("$family\0", points(c.size, CLOCK), false)
 }
 
+fn Canvas.page_title(c: Canvas) -> Canvas { Canvas { font: c.page ?? c.font, ..c } }
+fn Canvas.figure(c: Canvas) -> Canvas { Canvas { font: c.figure ?? c.font, ..c } }
 fn Canvas.title(c: Canvas) -> Canvas { Canvas { font: c.heading ?? c.font, ..c } }
 fn Canvas.search(c: Canvas) -> Canvas { Canvas { font: c.lead ?? c.font, ..c } }
 fn Canvas.firm(c: Canvas) -> Canvas { Canvas { font: c.strong ?? c.font, ..c } }
@@ -100,7 +108,7 @@ fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
             return
         }
     }
-    s.canvas.wallpaper = Host.folds(s.canvas.r, w, h, s.light)
+    s.canvas.wallpaper = hang_cape(s.canvas.r, w, h, s.light)
     if s.canvas.wallpaper is .Some(t) { s.sheets.push((w, h, t)) }
 }
 

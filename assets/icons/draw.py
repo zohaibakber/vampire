@@ -9,7 +9,6 @@ import skia
 
 SIDE = 128
 OUT = pathlib.Path(__file__).parent
-FONTS = OUT.parent / "fonts"
 
 
 def colour(c, alpha=1.0):
@@ -202,35 +201,13 @@ def app(k):
     k.body(0x6A6C73, 0x3E4045)
 
 
-def folder(k):
-    x, y = -10, -7.6
-    k.round(x, y, 9.5, 6, 1.8, 0x3E7BD8)
-    k.round(x, y + 2, 20, 13.4, 2.1, k.down(y, y + 14, 0x4F8DEA, 0x3B78DB))
-    k.round(x, y + 4.4, 20, 11, 2.1, k.down(y + 4, y + 15, 0x7EB1FB, 0x558FEE))
-    k.round(x + 1.6, y + 4.5, 16.8, .5, .2, (0xFFFFFF, .35))
-
-
-def page(tag, c):
-    def draw(k):
-        x, y = -7, -9
-        k.c.drawPath(lines(f"M{x + 2} {y}h7.2l4.8 4.8v11.2a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-14a2 2 0 0 1 2-2z"), k.down(y, y + 18, 0xF7F7F9, 0xDCDDE1))
-        k.c.drawPath(lines(f"M{x + 9.2} {y}v4.8h4.8z"), k.paint(0xBFC1C8))
-        if tag == "lines":
-            for i in range(4):
-                k.round(x + 2.6, y + 7.4 + i * 2.1, 8.6 if i < 3 else 5, .85, .3, 0x9A9CA5)
-        elif tag:
-            k.round(x + 1.4, y + 9.9, 11.2, 5.4, 1.1, c)
-            font = skia.Font(skia.Typeface.MakeFromFile(str(FONTS / "Inter-SemiBold.otf")), 4.3)
-            font.setSubpixel(True)
-            wide = font.measureText(tag)
-            k.c.drawString(tag, -wide / 2, y + 12.6 + 1.56, font, k.paint(0xFFFFFF))
-    return draw
+def mark(k):
+    """Vampire's own sign: two fangs that make a V. It is white, and takes its colour where it is drawn."""
+    k.c.drawPath(lines("M-9.4 -8L-2.700 -8C-2.500 -3 -1.600 1 0 4.200C1.600 1 2.500 -3 2.700 -8L9.400 -8C8.800 -.500 5.200 5.500 0 9.400C-5.200 5.500 -8.800 -.500 -9.400 -8z"), k.paint(0xFFFFFF))
 
 
 ICONS = dict(files=files, terminal=terminal, settings=settings, monitor=monitor, calculator=calculator, notes=notes, web=web,
-             mail=mail, music=music, photos=photos, video=video, app=app, folder=folder, page=page("", 0), text=page("lines", 0),
-             pdf=page("PDF", 0xE0564A), archive=page("ZIP", 0x8E9096), code=page("</>", 0x4A86E0), sound=page("MP3", 0xE5476B),
-             movie=page("MP4", 0x7257DE), picture=page("IMG", 0x3FA27A), sheet=page("CSV", 0x3C9C5A))
+             mail=mail, music=music, photos=photos, video=video, app=app, mark=mark)
 
 if __name__ == "__main__":
     for name, draw in ICONS.items():

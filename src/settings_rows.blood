@@ -1,9 +1,16 @@
 namespace vampire
 
-// The rows a settings page is made of: a hairline, what it is on the left and its control on the right.
+// What a settings page is made of: trays of rows, each with what it is on the left and its control on the right.
 
+// The page as it is laid out from the top down. `rows` counts those in the open tray, which began at `from`.
 @derive(Copy)
-struct Column { view: Rect, x: i32, y: i32, w: i32, top: i32 }
+struct Column { view: Rect, x: i32, y: i32, w: i32, top: i32, rows: i32 = 0, tray: u64 = 0, from: i32 = 0 }
+
+const LINE_ROW: i32 = 46
+const CHOICE_ROW: i32 = 36
+const PAGE_HEAD: i32 = 62
+priv const TRAY_PAD: i32 = 16
+priv const RESET_FROM: u64 = 100000
 
 fn Column.row(mut c: Column, h: i32) -> Option<Rect> {
     let r = Rect { x: c.x, y: c.y, w: c.w, h }
@@ -11,34 +18,56 @@ fn Column.row(mut c: Column, h: i32) -> Option<Rect> {
     if r.y + r.h >= c.view.y && r.y <= c.view.y + c.view.h { .Some(r) } else { .None }
 }
 
-fn Column.gap(mut c: Column, h: i32) { c.y += h }
-fn Column.height(c: Column) -> i32 { c.y - c.top + 16 }
-
-const LINE_ROW: i32 = 36
-priv const RESET_FROM: u64 = 100000
-
-fn page_heading(u: Ui, mut c: Column, text: str) needs { Host } {
-    if c.row(34) is .Some(r) { u.title(Rect { h: 28, ..r }, u.theme().title(), text) }
+// A row of the open tray, with the line that parts it from the one above.
+fn Column.line(mut c: Column, u: Ui, h: i32) -> Option<Rect> needs { Host } {
+    let first = c.rows == 0
+    c.rows += 1
+    let r = c.row(h)?
+    if !first { u.rule(r.x + TRAY_PAD, r.y, r.w - TRAY_PAD) }
+    .Some(Rect { x: r.x + TRAY_PAD, w: r.w - 2 * TRAY_PAD + 2, ..r })
 }
 
+fn Column.gap(mut c: Column, h: i32) { c.y += h }
+fn Column.height(c: Column) -> i32 { c.y - c.top + 12 }
+
+// A tray lies under its rows, so it is drawn first, as tall as it was the last time. When its rows have changed the
+// window is drawn once more before anyone sees it.
+fn SettingsApp.open_tray(app: SettingsApp, u: Ui, mut c: Column) needs { Host } {
+    c.rows = 0
+    c.from = c.y
+    if c.tray < app.trays.len() && app.trays[c.tray] > 0 { u.tray(Rect { x: c.x, y: c.y, w: c.w, h: app.trays[c.tray] }) }
+}
+
+fn SettingsApp.shut_tray(mut app: SettingsApp, mut u: Ui, mut c: Column) {
+    let tall = c.y - c.from
+    while app.trays.len() <= c.tray { app.trays.push(0) }
+    if app.trays[c.tray] != tall {
+        app.trays[c.tray] = tall
+        u.refresh()
+    }
+    c.tray += 1
+    if tall > 0 { c.gap(14) }
+}
+
+// What the next tray holds.
 fn section(u: Ui, mut c: Column, text: str) needs { Host } {
-    c.gap(18)
-    if c.row(28) is .Some(r) { u.firm(Rect { h: 24, ..r }, u.theme().muted, text) }
+    c.gap(6)
+    if c.row(28) is .Some(r) { u.firm(Rect { x: r.x + 2, h: 22, ..r }, u.theme().muted, text) }
 }
 
 fn remark(u: Ui, mut c: Column, text: str) needs { Host } {
-    if c.row(26) is .Some(r) { u.caption(Rect { y: r.y + 1, ..r }, u.theme().muted, text) }
+    if c.row(26) is .Some(r) { u.caption(Rect { x: r.x + 2, ..r }, u.theme().muted, text) }
+    c.gap(10)
 }
 
-// Draws the hairline and the label, and gives back the row for its control. A setting of one's own can be put back:
-// the arrow for it shows while the pointer or the keyboard is on the row.
+// Draws the label and gives back the row for its control. A setting of one's own can be put back: the arrow for it shows
+// while the pointer or the keyboard is on the row.
 fn SettingsApp.line(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64) -> Option<Rect> needs { Host } {
     let t = u.theme()
-    let .Some(r) = c.row(LINE_ROW) else { return .None }
-    u.rule(r.x, r.y, r.w)
+    let r = c.line(u, LINE_ROW)?
     u.text(Rect { w: r.w * 3 / 5, ..r }, t.text, label)
     if !at.key.is_empty() && app.user_has(at) {
-        let back = Rect { x: r.x + u.width(label) + 8, y: r.y + 7, w: 22, h: 22 }
+        let back = Rect { x: r.x + u.width(label) + 8, y: r.y + 12, w: 22, h: 22 }
         let focused = u.reach(RESET_FROM + id, back)
         if focused { u.focus_ring(back, 7) }
         if u.over(back) { u.film(back, 7, t.veil(26, 16)) }
@@ -49,13 +78,18 @@ fn SettingsApp.line(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, 
 }
 
 fn SettingsApp.slider_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64,
-    lo: i32, hi: i32, step: i32, current: i32, said: |i32| -> str, written: |i32| -> str) needs { Host }
+    lo: i32, hi: i32, step: i32, current: i32, usual: i32, said: |i32| -> str, written: |i32| -> str) needs { Host }
 {
     let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
     let val = if app.slider_id == id { app.slider_val } else { current }
-    let long = std.num.min(130, r.w * 38 / 100)
-    let changed = u.slider(id, Rect { x: r.x + r.w - 58 - long - 12, y: r.y, w: long + 24, h: r.h }, mut val, lo, hi, step)
-    u.caption_right(r, u.theme().muted, if val == current && !changed && app.slider_id != id { said(current) } else { said(val) })
+    // Every slider of a page begins and ends at the same place.
+    let aside = 66
+    let long = std.num.min(150, r.w * 38 / 100)
+    let line = Rect { x: r.x + r.w - aside - long - 8, y: r.y, w: long + 16, h: r.h }
+    // A mark under the line shows where it usually stands.
+    u.film(Rect { x: line.x + 8 + long * (usual - lo) / (hi - lo), y: r.y + 34, w: 1, h: 4 }, 0, u.theme().veil(70, 80))
+    let changed = u.slider(id, line, mut val, lo, hi, step)
+    u.firm_right(r, u.theme().muted, if val == current && !changed && app.slider_id != id { said(current) } else { said(val) })
     if changed {
         if u.drag == id && u.held {
             app.slider_id = id
@@ -80,31 +114,36 @@ fn SettingsApp.toggle_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label:
 // What is chosen, with the arrows that say there is more to choose from. True when it is pressed.
 fn choice(mut u: Ui, id: u64, r: Rect, value: str) -> bool needs { Host } {
     let t = u.theme()
-    let wide = std.num.min(r.w * 3 / 5, u.caption_width(value) + 24)
-    let on = Rect { x: r.x + r.w - wide, y: r.y + 5, w: wide, h: r.h - 10 }
+    let wide = std.num.min(r.w * 3 / 5, u.width(value) + 20)
+    let on = Rect { x: r.x + r.w - wide, y: r.y + 8, w: wide, h: r.h - 16 }
     let focused = u.reach(id, on)
     let around = Rect { x: on.x - 7, w: on.w + 11, ..on }
     if focused { u.focus_ring(around, R_CONTROL) }
     if u.over(on) || u.pressed_on(focused, on) { u.film(around, R_CONTROL, t.veil(18, 12)) }
-    u.caption_right(Rect { w: on.w - 18, ..on }, if u.over(on) { t.text } else { t.muted }, value)
-    u.icon(Rect { x: on.x + on.w - 13, w: 13, ..on }, 13, t.muted, .Choose)
+    u.label_line(Rect { w: on.w - 17, ..on }, if u.over(on) { t.text } else { t.muted }, value)
+    u.icon(Rect { x: on.x + on.w - 12, w: 12, ..on }, 13, t.muted, .Choose)
     u.activated(focused, on)
 }
 
 // A short list opens as a menu beneath its row. Gives back the place of the one that was chosen.
 fn menu_choice(mut u: Ui, id: u64, r: Rect, names: Vec<str>, now: u64, value: str) -> Option<u64> needs { Host } {
     let picked = u.chosen(id)
-    if choice(mut u, id, r, value) { u.show_menu(id, Rect { x: r.x + r.w - 168, y: r.y + r.h - 2, w: 176, h: 0 }, names, now) }
+    if choice(mut u, id, r, value) { u.show_menu(id, Rect { x: r.x + r.w - 168, y: r.y + r.h - 6, w: 176, h: 0 }, names, now) }
     picked
 }
 
 // Words are kept as soon as they are entered or left. Escape lets them go.
 fn SettingsApp.words_row(mut app: SettingsApp, mut u: Ui, mut c: Column, label: str, at: TomlKey, id: u64, now: str, hint: str) needs { Host } {
     let .Some(r) = app.line(mut u, mut c, label, at, id) else { return }
-    let wide = std.num.min(300, r.w * 55 / 100)
-    if app.words(mut u, id, Rect { x: r.x + r.w - wide, y: r.y + 4, w: wide, h: r.h - 8 }, now, hint) is .Some(next) {
+    if app.words(mut u, id, entry_box(r), now, hint) is .Some(next) {
         app.change_text(at, next.trim())
     }
+}
+
+// Where something is typed in a row.
+fn entry_box(r: Rect) -> Rect {
+    let wide = std.num.min(300, r.w * 55 / 100)
+    Rect { x: r.x + r.w - wide, y: r.y + 8, w: wide, h: r.h - 16 }
 }
 
 fn SettingsApp.words(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, now: str, hint: str) -> Option<str> needs { Host } {
@@ -129,14 +168,14 @@ fn SettingsApp.words(mut app: SettingsApp, mut u: Ui, id: u64, r: Rect, now: str
 
 // A row that stands for something and can be pressed as a whole.
 fn row_button(mut u: Ui, id: u64, r: Rect) -> bool needs { Host } {
-    let around = Rect { x: r.x - 8, w: r.w + 16, ..r }
+    let around = Rect { x: r.x - TRAY_PAD + 4, y: r.y + 4, w: r.w + 2 * TRAY_PAD - 10, h: r.h - 7 }
     let focused = u.reach(id, around)
-    if focused { u.focus_ring(inset(around, 1), R_ROW - 1) }
-    if u.over(around) { u.film(around, R_ROW, u.theme().veil(9, 6)) }
+    if focused { u.focus_ring(inset(around, 2), R_CONTROL - 2) }
+    if u.over(around) { u.film(around, R_CONTROL, u.theme().veil(11, 9)) }
     u.activated(focused, around)
 }
 
-// A long list takes the page's place, with the header to filter it.
+// A long list takes the page's place, with a field to filter it.
 fn SettingsApp.draw_choices(mut app: SettingsApp, mut u: Ui, mut c: Column, items: Vec<(str, str, bool)>) -> Option<str> needs { Host } {
     let t = u.theme()
     let q = std.text.lower(app.search.trim())
@@ -144,28 +183,27 @@ fn SettingsApp.draw_choices(mut app: SettingsApp, mut u: Ui, mut c: Column, item
     for i in 0..items.len() {
         if q.is_empty() || std.text.lower(items[i].0).contains(q) || std.text.lower(items[i].1).contains(q) { hits.push(i) }
     }
-    app.walk(u, hits.len(), ROW_TALL)
+    app.walk(u, hits.len())
     if hits.is_empty() { remark(u, mut c, "Nothing matches.") }
     let picked: Option<str> = .None
     for k in 0..hits.len() {
-        let .Some(r) = c.row(ROW_TALL) else { continue }
+        let .Some(r) = c.row(CHOICE_ROW) else { continue }
         let it = items[hits[k]]
-        let on = Rect { x: r.x - 12, w: r.w + 24, ..r }
-        if u.item(on, k == app.cursor) == .Click { picked = .Some(it.0.clone()) }
-        u.text(Rect { w: r.w - 24, ..r }, if k == app.cursor { t.title() } else { t.text }, it.1)
-        if it.2 { u.icon(Rect { x: r.x + r.w - 16, w: 16, ..r }, 14, t.text, .Check) }
+        if u.item(r, k == app.cursor) == .Click { picked = .Some(it.0.clone()) }
+        u.text(Rect { x: r.x + 12, w: r.w - 44, ..r }, if k == app.cursor { t.text } else { t.body() }, it.1)
+        if it.2 { u.icon(Rect { x: r.x + r.w - 28, w: 16, ..r }, 15, t.text, .Check) }
         if k == app.cursor && app.entered(u) { picked = .Some(it.0.clone()) }
     }
     picked
 }
 
 // The arrow keys move through what the header is filtering.
-fn SettingsApp.walk(mut app: SettingsApp, u: Ui, count: u64, tall: i32) {
+fn SettingsApp.walk(mut app: SettingsApp, u: Ui, count: u64) {
     if count == 0 { app.cursor = 0; return }
     if u.focus == SEARCH && u.menu is .None && u.kind == KEY_DOWN && u.mods == 0 {
         if u.key == KEY_ARROW_DOWN { app.cursor = if app.cursor + 1 < count { app.cursor + 1 } else { 0 } }
         if u.key == KEY_ARROW_UP { app.cursor = if app.cursor > 0 { app.cursor - 1 } else { count - 1 } }
-        if u.key == KEY_ARROW_DOWN || u.key == KEY_ARROW_UP { app.follow = .Some(34 + app.cursor.to_i32() * tall) }
+        if u.key == KEY_ARROW_DOWN || u.key == KEY_ARROW_UP { app.follow = .Some(PAGE_HEAD + app.cursor.to_i32() * CHOICE_ROW) }
     }
     app.cursor = std.num.min(app.cursor, count - 1)
 }

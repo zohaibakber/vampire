@@ -1,6 +1,7 @@
 namespace vampire
 
 priv const USAGE: str = "usage: vampire [--serve | --greeter | --preview | --layout]
+       vampire session         run the desktop as your login
        vampire settings [PAGE] open the settings window
        vampire ctl COMMAND     run a command in this desktop, such as \"lock\" or \"workspace 2\"
        vampire check [FILE]    report mistakes in the configuration"
@@ -10,9 +11,10 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
     if args.is_empty() { return provide { Machine } { run(.Desktop) } }
     match args[0] {
         "--serve" if args.len() == 1 => provide { Machine } { run(.Desktop) },
+        "session" if args.len() == 1 => provide { Machine } { run(.Session) },
         "--greeter" if args.len() == 1 => provide { Machine } { run(.Greeter) },
         "--preview" if args.len() == 1 => provide { Machine } { run(.Preview) },
-        "settings" => provide { Host, Ctl.Live, Pictures, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } { settings_app(args) },
+        "settings" => provide { Host, Linux, Ctl.Live, Pictures, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } { settings_app(args) },
         "auth" => provide { Auth, std.sys.Host } { authenticate(args)? },
         "ctl" if args.len() > 1 => control(args)?,
         "check" if args.len() <= 2 => check_config(if args.len() == 2 { [args[1].clone()] } else { config_paths() }),
@@ -37,7 +39,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
 layer Machine = { Host, Outputs, Wayland, Linux, Shots, Sound, std.sys.Host, std.os.EpollSys, std.os.Libc }
 
 @derive(Copy, Eq)
-enum Mode { Desktop, Greeter, Preview }
+enum Mode { Desktop, Session, Greeter, Preview }
 
 priv fn control(args: Vec<str>) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let command = std.text.join(args.slice(1, args.len()), " ")
@@ -90,19 +92,21 @@ fn host_error() -> u8 needs { Host, std.sys.Stdio } {
     1
 }
 
-fn keyboard_environment(cfg: Config) needs { Host } {
+fn keyboard_environment(cfg: Config) needs { Linux } {
     if !cfg.layout.is_empty() {
-        let _ = Host.environment("XKB_DEFAULT_LAYOUT=${cfg.layout}\0")
-        let _ = Host.environment("XKB_DEFAULT_VARIANT=${cfg.variant}\0")
+        set_variable("XKB_DEFAULT_LAYOUT", cfg.layout)
+        set_variable("XKB_DEFAULT_VARIANT", cfg.variant)
     }
     if !cfg.layout.is_empty() || !cfg.options.is_empty() {
-        let _ = Host.environment("XKB_DEFAULT_OPTIONS=${cfg.options}\0")
+        set_variable("XKB_DEFAULT_OPTIONS", cfg.options)
     }
 }
 
 priv fn run(mode: Mode) -> u8
     needs { Machine }
 {
+    if mode == .Session { begin_session() }
+    let desktop = mode == .Desktop || mode == .Session
     Wayland.prepare()
     let video = 0x20u32
     let resizable = 0x2020u64
@@ -147,16 +151,15 @@ priv fn run(mode: Mode) -> u8
     report(mut d, problems)
 
     let sockets = Sockets.open(
-        if mode == .Desktop { std.sys.Env.var("XDG_RUNTIME_DIR") ?? "" } else { "" }
+        if desktop { std.sys.Env.var("XDG_RUNTIME_DIR") ?? "" } else { "" }
         if mode == .Preview { "" } else { system_bus_path(std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? "") }
-        if mode == .Desktop { session_bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") } else { "" }
+        if desktop { session_bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") } else { "" }
     ) catch {
         std.os.Errno { code } => {
             std.sys.Stdio.eprintln("Vampire: cannot listen to sockets (error $code).")
             return 1
         },
     }
-    sockets.settle()
     if mode == .Preview {
         d.open(1)
         d.open(2)
@@ -185,19 +188,24 @@ priv fn run(mode: Mode) -> u8
     d.runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     std.sys.Stdio.eprintln("WAYLAND_DISPLAY=${d.display}")
     if sockets.control.path.is_empty() { d.notice = "Commands from outside the desktop are off: the control socket failed." }
-    else { let _ = Host.environment("VAMPIRE_SOCKET=${sockets.control.path}\0") }
+    else { set_variable("VAMPIRE_SOCKET", sockets.control.path) }
     d.login.user = std.sys.Env.var("USER") ?? ""
     d.program = std.sys.Fs.resolve("/proc/self/exe") ?? "vampire"
     query_sleep(mut d)
     if d.cfg.terminal.is_empty() { d.cfg.terminal = find_terminal() }
-    if d.standalone && d.cfg.launcher == "switchblade" {
-        d.launch(d.switchblade(.Background))
+    let input = std.sys.Env.var("XMODIFIERS") ?? ""
+    let fcitx = should_autostart_fcitx5(d.standalone, d.cfg.autostart, input) && !find_program(["fcitx5"]).is_empty()
+    if input.is_empty() && fcitx {
+        input = "@im=fcitx"
+        set_variable("XMODIFIERS", input)
     }
-    let xm = std.sys.Env.var("XMODIFIERS") ?? ""
-    if should_autostart_fcitx5(d.standalone, d.cfg.autostart, xm) && !find_program(["fcitx5"]).is_empty() {
-        if xm.is_empty() { let _ = Host.environment("XMODIFIERS=@im=fcitx\0") }
-        d.launch(Launch { args: ["fcitx5", "-d"] })
+    if mode == .Session {
+        let x = if Wayland.x_display() is .Some(name) { name.to_str() ?? "" } else { "" }
+        sockets.session.announce(session_variables(d.display.clone(), x, input), sockets.queue)
     }
+    sockets.settle()
+    if d.standalone && d.cfg.launcher == "switchblade" { d.launch(d.switchblade(.Background)) }
+    if fcitx { d.launch(Launch { args: ["fcitx5", "-d"] }) }
     for line in d.cfg.autostart.clone() { d.launch(Launch.line(line)) }
     start(move look, move d, true, move sockets)
 }

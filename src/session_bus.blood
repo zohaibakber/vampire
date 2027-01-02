@@ -36,13 +36,14 @@ enum NoticeNews {
 @derive(Copy, Eq, Show)
 struct Appearance { dark: bool = true, accent: u32 = 0, reduce: bool = false }
 
-priv enum Pending { Name { name: str }, Activatable, Players, Probe { name: str } }
+priv enum Pending { Name { name: str }, Activatable, Players, Probe { name: str }, Told }
 
 // Closed when the session has no bus; notifications and the portal then stay quiet.
 linear struct SessionBus {
     priv link: BusLink
     priv pending: Vec<(u32, Pending)> = []
     priv owned: Vec<str> = []
+    priv announced: Vec<str> = []
     priv last_id: u32 = 0
     priv look: Appearance = Appearance {}
     priv published: bool = false
@@ -70,14 +71,37 @@ fn SessionBus.open(path: str, q: Queue) -> SessionBus needs { std.sys.Unix, std.
 
 fn SessionBus.live(b: SessionBus) -> bool { b.link.live() }
 
-// Whether the bus has yet to say which names are ours.
-fn SessionBus.naming(b: SessionBus) -> bool {
-    b.link.live() && b.pending.find_index({ p => p.1 is .Name { .. } | .Activatable }) is .Some(_)
+// Whether the bus has yet to say which names are ours, or that it knows our display.
+fn SessionBus.settling(b: SessionBus) -> bool {
+    b.link.live() && b.pending.find_index({ p => p.1 is .Name { .. } | .Activatable | .Told }) is .Some(_)
 }
 
-fn SessionBus.close(move b: SessionBus) needs { std.sys.Net } {
+fn SessionBus.close(move b: SessionBus, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !b.announced.is_empty() { let _ = b.link.send(systemd_call("UnsetEnvironment", b.announced), q) }
     let SessionBus { link, .. } = move b
     BusLink.close(move link)
+}
+
+// Gives these variables to whatever the bus or systemd starts from now on. systemd forgets them again at the end.
+fn SessionBus.announce(mut b: SessionBus, variables: Vec<(str, str)>, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let pairs: Vec<str> = ["${variables.len()}"]
+    for (name, value) in variables { pairs.append_move([name.clone(), value.clone()]) }
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, "a{ss}", pairs) ?? ()
+    b.expect(b.link.send(daemon_call("UpdateActivationEnvironment", "a{ss}", body.view_of().to_vec()), q), .Told)
+    b.expect(b.link.send(systemd_call("SetEnvironment", ["$name=$value" for (name, value) in variables]), q), .Told)
+    b.announced = [name.clone() for (name, _) in variables]
+}
+
+priv fn systemd_call(member: str, list: Vec<str>) -> Message {
+    let tokens: Vec<str> = ["${list.len()}"]
+    tokens.append_cloned(list)
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, "as", tokens) ?? ()
+    Message {
+        kind: MESSAGE_CALL, destination: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1", interface: "org.freedesktop.systemd1.Manager"
+        member: member.clone(), signature: "as", body: body.view_of().to_vec()
+    }
 }
 
 fn SessionBus.hear(mut b: SessionBus, fd: i32, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
@@ -364,6 +388,7 @@ priv fn SessionBus.answered(mut b: SessionBus, move asked: Pending, m: Message, 
         // A portal that can be started on demand must keep its name, or file choosers and screen sharing never start.
         .Activatable => if !texts(body, mut at).contains(PORTAL_FRONT_NAME) { b.request(PORTAL_FRONT_NAME, q) },
         .Players => for name in texts(body, mut at) { if name.starts_with(PLAYER_PREFIX) { b.probe(name, q) } },
+        .Told => {},
         .Probe { name } => {
             let kind = (try read_signature(body, mut at)).ok() ?? ""
             if kind == "s" && (try read_text(body, mut at)).ok() is .Some(status) { b.tell(.PlayerSeen { name, owner: m.sender.clone(), status }, q) }

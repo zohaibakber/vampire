@@ -24,10 +24,10 @@ fn Sockets.open(dir: str, bus: str, session: str) -> Sockets
     Sockets { queue: move queue, control: move control, bus: move system, session: move user, devices: move devices }
 }
 
-fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.os.Libc } {
+fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys, std.os.Libc } {
     let Sockets { queue, control, bus, session, devices, password, .. } = move s
     SystemBus.close(move bus)
-    SessionBus.close(move session)
+    SessionBus.close(move session, queue)
     if move password is .Some(check) { let _ = PasswordCheck.finish(move check) }
     if move devices is .Some(open) { DeviceNews.close(move open) }
     Control.close(move control)
@@ -46,10 +46,11 @@ fn Sockets.hear(mut s: Sockets, now: u64) needs { std.sys.Unix, std.sys.Net, std
     if s.password is .Some(check) && check.over(now, heard) { s.end_check() }
 }
 
-// Apps may ask for notifications and the portal as soon as the desktop is up, so its names come first, for a second at most.
+// Apps may ask for notifications and the portal as soon as the desktop is up, so the bus must first know the desktop's
+// names and its display. This waits a second at most.
 fn Sockets.settle(mut s: Sockets) needs { std.sys.Net, std.os.EpollSys } {
     for _ in 0..20 {
-        if !s.session.naming() { return }
+        if !s.session.settling() { return }
         for fd in s.queue.news(50) { s.session.hear(fd, s.queue) }
     }
 }

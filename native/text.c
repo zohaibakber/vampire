@@ -66,11 +66,6 @@ void text_reset(void) {
     if (compose) xkb_compose_state_reset(compose);
 }
 
-bool text_environment(const char *assignment, size_t len) {
-    char *kept = len && !assignment[len - 1] ? strdup(assignment) : NULL;
-    return kept && !putenv(kept);
-}
-
 bool text_copy(const char *text, size_t len) { return len && !text[len - 1] && SDL_SetClipboardText(text); }
 
 const char *text_paste(void) {

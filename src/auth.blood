@@ -53,7 +53,7 @@ fn Login.submit(mut l: Login, greeter: bool) -> Option<Question> {
     l.job = l.attempts
     l.status = "Checking…"
     let args: Vec<str> = if !greeter { ["auth", "lock"] } else {
-        let exec = if l.session < l.sessions.len() { l.sessions[l.session].exec.clone() } else { "vampire-session" }
+        let exec = if l.session < l.sessions.len() { l.sessions[l.session].exec.clone() } else { "vampire session" }
         ["auth", "greet", l.user.clone(), exec]
     }
     .Some(Question { id: l.job, command: std.sys.Command { args, ..std.sys.command("/proc/self/exe") }, secret: std.mem.take(mut l.secret) })
@@ -100,7 +100,7 @@ fn discover_sessions() -> Vec<Session> needs { std.sys.Fs } {
         }
     }
     if sessions.find_index({ s => s.name == "Vampire" }) is .None {
-        sessions.push(Session { name: "Vampire", exec: "vampire-session" })
+        sessions.push(Session { name: "Vampire", exec: "vampire session" })
     }
     sessions
 }

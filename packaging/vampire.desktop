@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Vampire
 Comment=The Vampire desktop
-Exec=vampire-session
-TryExec=vampire-session
+Exec=vampire session
+TryExec=vampire
 DesktopNames=Vampire
 Type=Application

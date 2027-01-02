@@ -62,10 +62,10 @@ test "a notification gets an id, its hints are read, and the sender hears when i
         let q = Queue.open()?
         defer Queue.close(move q)
         let b = SessionBus.open(path, q)
-        defer SessionBus.close(move b)
-        assert b.naming()
+        defer SessionBus.close(move b, q)
+        assert b.settling()
         let _ = welcome(mut b, mut d, mut q, [])?
-        assert !b.naming()
+        assert !b.settling()
         let note: Vec<str> = ["Mail", "0", "icon", "Hello", "<b>you</b>", "2", "default", "Open", "2", "urgency", "y", "2", "transient", "b", "true", "5000"]
         assert asked(mut b, mut d, mut q, NOTICES_PATH, NOTICES, "Notify", "susssasa{sv}i", note)? == "[1]"
         note[1] = "9"
@@ -94,7 +94,7 @@ test "a flood of notifications keeps the newest, and the oldest are told they cl
         let q = Queue.open()?
         defer Queue.close(move q)
         let b = SessionBus.open(path, q)
-        defer SessionBus.close(move b)
+        defer SessionBus.close(move b, q)
         let _ = welcome(mut b, mut d, mut q, [])?
         for _ in 0..MAX_NEWS + 1 {
             let _ = asked(mut b, mut d, mut q, NOTICES_PATH, NOTICES, "Notify", "susssasa{sv}i", ["a", "0", "", "s", "", "0", "0", "-1"])?
@@ -112,7 +112,7 @@ test "the portal answers for the look, and leaves the front name to a portal tha
         let q = Queue.open()?
         defer Queue.close(move q)
         let b = SessionBus.open(path, q)
-        defer SessionBus.close(move b)
+        defer SessionBus.close(move b, q)
         assert welcome(mut b, mut d, mut q, ["org.freedesktop.portal.Desktop"])? == [NOTICES, PORTAL_BACK_NAME]
         assert b.publish(Appearance { dark: false, accent: 0xFF0033 }, q)
         assert !b.publish(Appearance { dark: false, accent: 0xFF0033, reduce: true }, q)
@@ -139,7 +139,7 @@ test "without another portal the desktop takes the front name too" {
         let q = Queue.open()?
         defer Queue.close(move q)
         let b = SessionBus.open(path, q)
-        defer SessionBus.close(move b)
+        defer SessionBus.close(move b, q)
         assert welcome(mut b, mut d, mut q, ["org.other"])? == [NOTICES, PORTAL_BACK_NAME, PORTAL_FRONT_NAME]
     }
 }
@@ -153,7 +153,7 @@ test "media players come, change and go" {
         let q = Queue.open()?
         defer Queue.close(move q)
         let b = SessionBus.open(path, q)
-        defer SessionBus.close(move b)
+        defer SessionBus.close(move b, q)
         let _ = welcome(mut b, mut d, mut q, [])?
         let name = "org.mpris.MediaPlayer2.tune"
         let owner = Message { kind: MESSAGE_SIGNAL, sender: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged", signature: "sss" }
@@ -185,4 +185,39 @@ test "long text is cut between characters" {
 test "the session bus is found where its address says" {
     assert session_bus_path("unix:path=/run/user/1000/bus,guid=3", "/x") == "/run/user/1000/bus"
     assert session_bus_path("", "/run/user/7") == "/run/user/7/bus" && session_bus_path("", "") == ""
+}
+
+priv fn told_display(mut b: SessionBus, mut d: Daemon, mut q: Queue) needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } fails { std.sys.IoError, std.Malformed } {
+    let _ = welcome(mut b, mut d, mut q, ["org.freedesktop.portal.Desktop"])?
+    b.announce(session_variables("vampire-5", "", "@im=fcitx"), q)
+    d.read()?
+    let told = d.messages()?
+    assert told.len() == 2 && told[0].member == "UpdateActivationEnvironment" && told[0].destination == DAEMON
+    let given = body_json(told[0].body[..], "a{ss}")?
+    assert given.contains("\"WAYLAND_DISPLAY\":\"vampire-5\"") && !given.contains("\"DISPLAY\"")
+    assert told[1].destination == "org.freedesktop.systemd1" && body_json(told[1].body[..], "as")?.contains("\"XMODIFIERS=@im=fcitx\"")
+    assert b.settling()
+    d.say(answering(told[0], "", []))?
+    d.say(Message { kind: MESSAGE_ERROR, reply_to: told[1].serial, error: "org.freedesktop.DBus.Error.ServiceUnknown" })?
+    for fd in q.news(1000) { b.hear(fd, q) }
+    assert !b.settling()
+}
+
+test "a login tells the bus and systemd its display, and takes it back at the end" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("session")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SessionBus.open(path, q)
+        let told: Option<()> = try told_display(mut b, mut d, mut q)
+        SessionBus.close(move b, q)
+        assert told is .Some(_)
+        d.read()?
+        let last = d.messages()?
+        assert last.len() == 1 && last[0].member == "UnsetEnvironment"
+        assert body_json(last[0].body[..], "as")? == "[[\"WAYLAND_DISPLAY\",\"XDG_CURRENT_DESKTOP\",\"XDG_SESSION_DESKTOP\",\"XDG_SESSION_TYPE\",\"XMODIFIERS\"]]"
+    }
 }

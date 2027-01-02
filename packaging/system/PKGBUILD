@@ -33,7 +33,7 @@ package() {
     install -Dm644 boot-complete.conf "$units/boot-complete.target.d/vampire.conf"
     install -Dm644 vampire.preset "$pkgdir/usr/lib/systemd/system-preset/10-vampire.preset"
     install -Dm644 vampire-user.preset "$pkgdir/usr/lib/systemd/user-preset/10-vampire.preset"
-    install -Dm644 default.preset "$pkgdir/usr/lib/systemd/system-preset/95-vampire.preset"
+    install -Dm644 default.preset "$pkgdir/usr/lib/systemd/system-preset/11-vampire-default.preset"
     install -Dm644 default.preset "$pkgdir/usr/lib/systemd/user-preset/95-vampire.preset"
     install -Dm644 zram-generator.conf -t "$pkgdir/usr/lib/systemd"
     install -Dm644 vampire-system.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/vampire-system.conf"

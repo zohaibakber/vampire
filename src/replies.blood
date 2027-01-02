@@ -23,11 +23,12 @@ fn Loop.replies(mut l: Loop) needs { Host, std.sys.Fs } {
     if !l.sockets.bus.live() { l.services.status.upower = false }
     let devices = std.mem.take(mut l.sockets.device_news)
     if devices != 0 && l.services.live && l.services.status.devices(devices, Host.ticks()) { news = true }
+    if l.services.status.hear_sound(std.mem.take(mut l.sockets.sound.news), Host.ticks()) { news = true }
     if news && l.services.sync(mut l.d) { l.d.redraw() }
 }
 
 // Hands the bus what the desktop asked for. What the bus cannot take fails at once.
-fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Process, std.os.EpollSys } {
+fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Process, std.os.EpollSys } {
     for op in std.mem.take(mut l.services.notices.outbox) {
         match op {
             .Closed { id, reason } => l.sockets.session.closed_notice(id, reason, l.sockets.queue),
@@ -36,6 +37,7 @@ fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Env
         }
     }
     if std.mem.take(mut l.services.look_changed) && l.sockets.session.publish(l.services.look, l.sockets.queue) { l.follow_in_gtk() }
+    for ask in std.mem.take(mut l.services.status.sound) { l.sockets.ask_sound(ask) }
     let ops = std.mem.take(mut l.d.outbox)
     ops.append_move(l.services.outgoing())
     let refused: Vec<u32> = []
@@ -54,8 +56,8 @@ fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Env
         }
     }
     // A write can synchronously close the bus and fail calls that were already waiting.
-    // There will be no readable socket to wake us for those replies.
-    if !l.sockets.bus.replies.is_empty() { l.replies() }
+    // There will be no readable socket to wake us for those replies, or for a sound server that isn't there.
+    if !l.sockets.bus.replies.is_empty() || !l.sockets.sound.news.is_empty() { l.replies() }
     if !refused.is_empty() { l.services.refused(mut l.d, refused) }
 }
 

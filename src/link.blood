@@ -1,0 +1,89 @@
+namespace vampire
+
+// A socket to a server of the system's: what has arrived, and what it still has to take. Never waits.
+linear struct Link {
+    priv fd: Option<std.os.Fd>
+    heard: std.bytes.Bytes
+    priv unsent: std.bytes.Bytes
+    priv sent: u64 = 0
+    priv waits_for_room: bool = false
+    priv lost: bool = false
+}
+
+fn Link.closed() -> Link { Link { fd: .None, heard: std.bytes.Bytes.new(), unsent: std.bytes.Bytes.new() } }
+
+fn Link.open(path: str, q: Queue) -> Link needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
+    let .Some(fd) = (try std.sys.Unix.connect(path)).ok() else { return Link.closed() }
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    q.listen(fd.borrow().raw_fd())
+    Link { fd: .Some(move fd), heard: std.bytes.Bytes.new(), unsent: std.bytes.Bytes.new() }
+}
+
+fn Link.live(l: Link) -> bool { l.fd is .Some(_) }
+
+fn Link.close(move l: Link) needs { std.sys.Net } {
+    let Link { fd, unsent, .. } = move l
+    unsent.zeroize()
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+// Whether the server went away since this was last asked.
+fn Link.dropped(mut l: Link) -> bool { std.mem.take(mut l.lost) }
+
+fn Link.send(mut l: Link, bytes: [u8], q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !l.live() { return }
+    l.unsent.push_bytes(bytes)
+    l.flush(q)
+}
+
+priv fn Link.flush(mut l: Link, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let .Some(fd) = l.fd else { return }
+    while l.sent < l.unsent.len() {
+        let took = std.sys.Net.send_from(fd, l.unsent, l.sent) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { l.lose() }
+                break
+            },
+        }
+        if took == 0 { break }
+        l.sent += took
+    }
+    if l.sent == l.unsent.len() && l.sent > 0 {
+        l.unsent.zeroize()
+        l.sent = 0
+    }
+    let more = l.sent < l.unsent.len()
+    if l.fd is .Some(open) && more != l.waits_for_room {
+        q.expect(open.borrow().raw_fd(), more)
+        l.waits_for_room = more
+    }
+}
+
+// Takes in what has arrived on `fd`, if it is this link's.
+fn Link.hear(mut l: Link, fd: i32, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
+    let .Some(open) = l.fd else { return false }
+    if fd != open.borrow().raw_fd() { return false }
+    l.flush(q)
+    let .Some(open) = l.fd else { return false }
+    loop {
+        let got = std.sys.Net.recv_upto(open, mut l.heard, 65536) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { l.lose() }
+                break
+            },
+        }
+        if got == 0 {
+            l.lose()
+            break
+        }
+    }
+    true
+}
+
+fn Link.lose(mut l: Link) needs { std.sys.Net } {
+    if move (std.mem.take(mut l.fd)) is .Some(open) { std.sys.Net.close_quiet(move open) }
+    l.unsent.zeroize()
+    l.sent = 0
+    l.waits_for_room = false
+    l.lost = true
+}

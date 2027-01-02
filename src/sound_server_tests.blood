@@ -1,0 +1,63 @@
+namespace vampire
+
+// A sink as PulseAudio 17 describes one, in the version of the protocol we ask for.
+priv fn sink_packet() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push('L')
+    out.push_u32_be(7)
+    out.push_str("tsink_a\0tSink A\0")
+    out.push_str("a")
+    out.push_bytes([3, 2, 0, 0, 187, 128])
+    out.push_str("m")
+    out.push_bytes([2, 1, 2])
+    out.push('L')
+    out.push_u32_be(1)
+    out.push('v')
+    out.push(2)
+    out.push_u32_be(65536)
+    out.push_u32_be(32768)
+    out.push_str("1L")
+    out.push_u32_be(7)
+    out.push_str("tsink_a.monitor\0U")
+    out.push_bytes([0, 0, 0, 0, 0, 0, 0, 9])
+    out.push_str("tPipeWire\0L")
+    out.push_u32_be(2)
+    out
+}
+
+test "a sound device is read from what the server sends" {
+    let body = sink_packet()
+    let r = std.bytes.Reader.new(body)
+    let .Some(device) = read_sound_device(mut r, false) else { fail std.Malformed { at: 0 } }
+    assert device == AudioDevice { index: 7, name: "sink_a", label: "Sink A", volume: 75, channels: 2, muted: true }
+    assert r.is_empty()
+    for cut in 0..body.len() {
+        let short = std.bytes.Reader.new(body[..cut])
+        assert read_sound_device(mut short, false) is .None
+    }
+}
+
+test "a packet carries its own length, its command and a tag" {
+    let packet = sound_packet(20, 3, [])
+    assert packet.len() == 30
+    assert std.bytes.load_u32_be(packet, 0) == 10 && std.bytes.load_u32_be(packet, 4) == 0xFFFFFFFF
+    assert std.bytes.load_u32_be(packet, 21) == 20 && std.bytes.load_u32_be(packet, 26) == 3
+}
+
+test "sound news moves the levels, and losing the server tries again more and more slowly" {
+    let s = Status {}
+    let speaker = AudioDevice { index: 1, name: "a", label: "Speakers", volume: 40 }
+    assert s.hear_sound([.Up, .Defaults { sink: "a", source: "m" }, .Device { input: false, device: speaker.clone() }], 0)
+    assert s.current_volume() == 40
+    assert !s.hear_sound([.Device { input: false, device: speaker.clone() }], 0)
+    s.volume(5, 10)
+    assert s.sound == [.Volume { input: false, name: "a", channels: 2, level: pct_to_raw(45) }]
+    s.mute(10)
+    assert s.sound[1] == .Mute { input: false, name: "a", on: true }
+    assert s.hear_sound([.Gone { input: false, index: 1 }], 0) && s.sinks.is_empty()
+    s.sound.clear()
+    s.osd = Osd {}
+    assert s.hear_sound([.Down], 1000)
+    assert !s.hear_sound([.Down], 1000)
+    assert s.wait(1000) == 1000
+}

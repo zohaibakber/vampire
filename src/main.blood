@@ -39,7 +39,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
 layer Toolkit = { Host, Fonts, Linux, Xkb, Pictures }
 
 // What the running desktop may reach. Settings and the small commands get less.
-layer Machine = { Toolkit, Outputs, Wayland, Svg, Sound, std.tasks.PoolTasks, std.sys.Host, std.os.EpollSys, std.os.Libc }
+layer Machine = { Toolkit, Outputs, Wayland, Svg, std.tasks.PoolTasks, std.sys.Host, std.os.EpollSys, std.os.Libc }
 
 @derive(Copy, Eq)
 enum Mode { Desktop, Session, Greeter, Preview }

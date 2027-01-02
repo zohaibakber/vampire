@@ -88,66 +88,13 @@ timeout 2 pactl set-sink-volume sink_a 50%
 timeout 2 pactl set-sink-mute sink_a 0
 timeout 2 pactl set-source-mute src_a 0
 
-mkdir -p "$TMP/pkg/src" "$TMP/pkg/native"
-cp "$ROOT/src/rows.blood" "$ROOT/src/bus.blood" "$ROOT/src/status.blood" "$TMP/pkg/src/"
-cp "$ROOT/native/sound.c" "$ROOT/native/sound.h" "$ROOT/native/events.h" "$TMP/pkg/native/"
+mkdir -p "$TMP/pkg/src"
+for part in rows bus status queue link sound_server; do cp "$ROOT/src/$part.blood" "$TMP/pkg/src/"; done
 
 cat > "$TMP/pkg/src/stubs.blood" <<'EOF'
 namespace vampire
 
-extern service Sound {
-    fn start() -> bool = "sound_start"
-    fn stop() = "sound_stop"
-    fn connect() -> bool = "sound_connect"
-    fn refresh() = "sound_refresh"
-    fn next(mut kind: u32, mut index: u32, mut raw: u32, mut extra: u32, mut muted: bool) -> bool = "sound_next"
-    fn name() -> std.ffi.CStr = "sound_name"
-    fn label() -> std.ffi.CStr = "sound_label"
-    fn set_volume(is_input: bool, name: [u8], channels: u32, raw: u32) = "sound_set_volume"
-    fn set_mute(is_input: bool, name: [u8], muted: bool) = "sound_set_mute"
-    fn set_default(is_input: bool, name: [u8]) = "sound_set_default"
-}
-
-@repr(C) @derive(Copy)
-struct Rect { x: i32, y: i32, w: i32, h: i32 }
-struct Theme { background: u32 = 0, surface: u32 = 0, raised: u32 = 0, line: u32 = 0, text: u32 = 0, muted: u32 = 0, accent: u32 = 0 }
-fn Theme.tint(t: Theme, s: u32) -> u32 { t.accent }
-struct Canvas { t: Theme = Theme {} }
-fn Canvas.fill(c: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: u32) {}
-fn Canvas.label_in(c: Canvas, x: i32, y: i32, w: i32, rgb: u32, s: str) {}
-fn Canvas.label_right(c: Canvas, x: i32, y: i32, rgb: u32, s: str) {}
-fn Canvas.px(c: Canvas, n: i32) -> i32 { n }
-service Host {}
-EOF
-
-cat > "$TMP/pkg/native/stubs.c" <<'EOF'
-#include "events.h"
-#include <SDL3/SDL.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <time.h>
-
-bool test_sdl_init(void) { return SDL_Init(SDL_INIT_EVENTS); }
-void test_sdl_quit(void) { SDL_Quit(); }
-uint64_t test_now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
-}
-uint64_t test_now_us(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
-}
-bool test_wait_event(int ms) {
-    SDL_Event e;
-    while (SDL_WaitEventTimeout(&e, ms)) {
-        if (e.type == SDL_EVENT_USER && e.user.code == EVENT_SOUND) return true;
-        ms = 0;
-    }
-    return false;
-}
+@derive(Copy) struct Rect { x: i32, y: i32, w: i32, h: i32 }
 EOF
 
 cat > "$TMP/pkg/package.blood" <<'EOF'
@@ -155,33 +102,45 @@ Package {
     name: "sound_e2e"
     version: "0.1.0"
     entry: "vampire.main"
-    ffi: Ffi {
-        symbols: ["sound_*", "stub_*", "test_*", "SDL_*"]
-        linux: Link {
-            c_sources: ["native/sound.c", "native/stubs.c"]
-            libs: ["SDL3", "pulse"]
-        }
-    }
+    ffi: Ffi {}
 }
 EOF
 
 cat > "$TMP/pkg/src/driver.blood" <<'EOF'
 namespace vampire
 
-extern service T {
-    fn init() -> bool = "test_sdl_init"
-    fn quit() = "test_sdl_quit"
-    fn now_ms() -> u64 = "test_now_ms"
-    fn now_us() -> u64 = "test_now_us"
-    fn wait_ev(ms: i32) -> bool = "test_wait_event"
+layer World = { std.sys.Host, std.os.EpollSys, std.os.Libc }
+
+linear struct Rig { st: Status, queue: Queue, server: SoundServer }
+
+fn Rig.open() -> Rig needs { World } fails { std.os.Errno } {
+    let st = Status { sysfs: "/nonexistent" }
+    st.start(now_ms())
+    Rig { st, queue: Queue.open()?, server: SoundServer.closed() }
 }
 
-fn pump(mut s: Status, rounds: i32) needs { Sound, T, std.sys.Fs } {
+fn Rig.close(move r: Rig) needs { World } {
+    let Rig { queue, server, .. } = move r
+    SoundServer.close(move server)
+    Queue.close(move queue)
+}
+
+fn now_us() -> u64 needs { World } { std.sys.Clock.now() / 1000 }
+fn now_ms() -> u64 needs { World } { now_us() / 1000 }
+
+// As the desktop's own loop does it.
+fn Rig.pump(mut r: Rig, rounds: i32) needs { World } {
     for _ in 0..rounds {
-        let now = T.now_ms()
-        let _ = T.wait_ev(40)
-        let _ = s.sound_event(now)
-        let _ = s.turn(now)
+        for ask in std.mem.take(mut r.st.sound) {
+            if ask != .Connect {
+                r.server.send(ask, r.queue)
+                continue
+            }
+            SoundServer.close(move std.mem.replace(mut r.server, SoundServer.open(sound_server_path(), sound_cookie().view_of(), r.queue)))
+        }
+        for fd in r.queue.news(40) { r.server.hear(fd, r.queue) }
+        let _ = r.st.hear_sound(std.mem.take(mut r.server.news), now_ms())
+        let _ = r.st.turn(now_ms())
     }
 }
 
@@ -192,75 +151,69 @@ fn find_row(rows: Vec<Row>, title: str) -> u64 {
     999
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    provide { Sound, T } {
+pub fn main() -> u8 needs { std.sys.Host } fails { std.os.Errno } {
+    provide { std.os.EpollSys, std.os.Libc } {
         let args = std.os.args()
-        if !T.init() { return 1 }
-        defer T.quit()
+        let r = Rig.open()?
+        defer Rig.close(move r)
 
         if !args.is_empty() && args[0] == "noserver" {
-            let st = Status { sysfs: "/nonexistent" }
-            st.start(T.now_ms())
-            pump(mut st, 10)
-            if st.connected || !st.sound_summary().is_empty() {
+            r.pump(10)
+            if r.st.connected || !r.st.sound_summary().is_empty() {
                 std.sys.Stdio.eprintln("FAIL: noserver reported connected")
                 return 1
             }
-            st.stop()
             std.sys.Stdio.eprintln("PASS: noserver silent and clean")
             return 0
         }
 
         if !args.is_empty() && args[0] == "phase1" {
-            let st = Status { sysfs: "/nonexistent" }
-            st.start(T.now_ms())
-            defer st.stop()
-            pump(mut st, 25)
-            let rows = st.rows()
-            if !st.connected || rows.len() != 3 {
-                std.sys.Stdio.eprintln("FAIL: connected=${st.connected} rows=${rows.len()}")
+            r.pump(25)
+            let rows = r.st.rows()
+            if !r.st.connected || rows.len() != 3 {
+                std.sys.Stdio.eprintln("FAIL: connected=${r.st.connected} rows=${rows.len()}")
                 return 1
             }
-            if st.current_volume() != 50 || st.default_sink != "sink_a" {
-                std.sys.Stdio.eprintln("FAIL: initial vol=${st.current_volume()} sink=${st.default_sink}")
+            if r.st.current_volume() != 50 || r.st.default_sink != "sink_a" {
+                std.sys.Stdio.eprintln("FAIL: initial vol=${r.st.current_volume()} sink=${r.st.default_sink}")
                 return 1
             }
-            let t0 = T.now_us()
-            for _ in 0..100 { let _ = st.turn(T.now_ms()) }
-            let t1 = T.now_us()
-            st.volume(5, T.now_ms())
-            let t2 = T.now_us()
-            let _ = st.rows()
-            let t3 = T.now_us()
+            let t0 = now_us()
+            for _ in 0..100 { let _ = r.st.turn(now_ms()) }
+            let t1 = now_us()
+            r.st.volume(5, now_ms())
+            let t2 = now_us()
+            let _ = r.st.rows()
+            let t3 = now_us()
             std.sys.Stdio.eprintln("BENCH: 100x_turn=${t1 - t0}us volume=${t2 - t1}us rows=${t3 - t2}us")
 
-            pump(mut st, 10)
-            if st.current_volume() != 55 {
-                std.sys.Stdio.eprintln("FAIL: expected 55 after +5, got ${st.current_volume()}")
+            r.pump(10)
+            if r.st.current_volume() != 55 {
+                std.sys.Stdio.eprintln("FAIL: expected 55 after +5, got ${r.st.current_volume()}")
                 return 1
             }
-            st.volume(100, T.now_ms())
-            pump(mut st, 10)
-            if st.current_volume() != 100 {
-                std.sys.Stdio.eprintln("FAIL: expected cap at 100, got ${st.current_volume()}")
+            r.st.volume(100, now_ms())
+            r.pump(10)
+            if r.st.current_volume() != 100 {
+                std.sys.Stdio.eprintln("FAIL: expected cap at 100, got ${r.st.current_volume()}")
                 return 1
             }
-            st.mute(T.now_ms())
-            st.mic(T.now_ms())
-            pump(mut st, 10)
-            if !st.current_muted() || st.sound_summary() != "Muted" {
+            r.st.mute(now_ms())
+            r.st.mic(now_ms())
+            r.pump(10)
+            if !r.st.current_muted() || r.st.sound_summary() != "Muted" {
                 std.sys.Stdio.eprintln("FAIL: output not muted")
                 return 1
             }
-            let sb = find_row(st.rows(), "Sink B")
+            let sb = find_row(r.st.rows(), "Sink B")
             if sb == 999 {
                 std.sys.Stdio.eprintln("FAIL: Sink B row missing")
                 return 1
             }
-            st.choose(sb)
-            pump(mut st, 12)
-            if st.default_sink != "sink_b" {
-                std.sys.Stdio.eprintln("FAIL: default_sink=${st.default_sink}")
+            r.st.choose(sb)
+            r.pump(12)
+            if r.st.default_sink != "sink_b" {
+                std.sys.Stdio.eprintln("FAIL: default_sink=${r.st.default_sink}")
                 return 1
             }
             std.sys.Stdio.eprintln("PASS: phase1")
@@ -268,38 +221,29 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         }
 
         if !args.is_empty() && args[0] == "reconnect" {
-            let st = Status { sysfs: "/nonexistent" }
-            st.start(T.now_ms())
-            defer st.stop()
-            pump(mut st, 20)
-            if !st.connected {
+            r.pump(20)
+            if !r.st.connected {
                 std.sys.Stdio.eprintln("FAIL: reconnect did not connect initially")
                 return 1
             }
             std.sys.Stdio.write_out("READY\n") ?? ()
             let saw_down = false
             for _ in 0..150 {
-                let now = T.now_ms()
-                let _ = T.wait_ev(40)
-                let _ = st.sound_event(now)
-                let _ = st.turn(now)
-                if !st.connected {
+                r.pump(1)
+                if !r.st.connected {
                     saw_down = true
                     break
                 }
             }
-            if !saw_down || !st.sound_summary().is_empty() {
+            if !saw_down || !r.st.sound_summary().is_empty() {
                 std.sys.Stdio.eprintln("FAIL: did not detect server death")
                 return 1
             }
             std.sys.Stdio.write_out("DOWN\n") ?? ()
             let saw_up = false
             for _ in 0..250 {
-                let now = T.now_ms()
-                let _ = T.wait_ev(40)
-                let _ = st.sound_event(now)
-                let _ = st.turn(now)
-                if st.connected && !st.sinks.is_empty() && !st.default_sink.is_empty() {
+                r.pump(1)
+                if r.st.connected && !r.st.sinks.is_empty() && !r.st.default_sink.is_empty() {
                     saw_up = true
                     break
                 }

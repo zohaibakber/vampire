@@ -336,14 +336,14 @@ test "partial sign-in flushes when the socket becomes writable" {
         d.read()?
         d.heard.clear()
         assert !b.link.greeted
-        b.link.unsent.push_str("\0AUTH EXTERNAL 30\r\n")
-        b.link.sent = 6
-        b.link.waits_for_room = true
-        if b.link.fd is .Some(open) { q.expect(open.borrow().raw_fd(), true) }
+        b.link.link.unsent.push_str("\0AUTH EXTERNAL 30\r\n")
+        b.link.link.sent = 6
+        b.link.link.waits_for_room = true
+        if b.link.link.fd is .Some(open) { q.expect(open.borrow().raw_fd(), true) }
         turn(mut b, mut q, 1)
         d.read()?
         assert (d.heard.to_str() ?? "") == "EXTERNAL 30\r\n"
-        assert b.link.unsent.is_empty() && b.link.sent == 0 && !b.link.waits_for_room
+        assert b.link.link.unsent.is_empty() && b.link.link.sent == 0 && !b.link.link.waits_for_room
         assert q.news().is_empty()
         d.heard.clear()
         d.write("OK 1\r\n")?

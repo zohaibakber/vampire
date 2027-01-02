@@ -1,14 +1,5 @@
 namespace vampire
 
-
-priv const SOUND_STATE: u32 = 1
-priv const SOUND_DEFAULT_SINK: u32 = 2
-priv const SOUND_DEFAULT_SOURCE: u32 = 3
-priv const SOUND_SINK: u32 = 4
-priv const SOUND_SOURCE: u32 = 5
-priv const SOUND_SINK_REMOVE: u32 = 6
-priv const SOUND_SOURCE_REMOVE: u32 = 7
-
 priv const PA_VOLUME_NORM: u64 = 65536
 const VOLUME_STEP: i32 = 5
 const BRIGHTNESS_STEP: i32 = 5
@@ -35,7 +26,7 @@ const DEVICE_HOTKEY: u32 = 4
 priv const UPOWER_MATCH: str =
     "type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'"
 
-@derive(Eq)
+@derive(Eq, Show)
 struct AudioDevice {
     index: u32 = 0
     name: str = ""
@@ -87,9 +78,9 @@ struct Osd {
 
 struct Status {
     outbox: Vec<BusOp> = []
+    sound: Vec<SoundAsk> = []
     sysfs: str = "/sys"
     standalone: bool = false
-    sound_active: bool = false
     connected: bool = false
     retry_at: u64 = 0
     retry_ms: u64 = RETRY_START_MS
@@ -355,7 +346,7 @@ priv fn Status.send_set_brightness(mut s: Status, session: str, name: str, raw: 
     ]) })
 }
 
-fn Status.start(mut s: Status, now: u64) needs { Sound, std.sys.Fs, std.sys.Env } {
+fn Status.start(mut s: Status, now: u64) needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var_non_empty("VAMPIRE_SYSFS") is .Some(root) { s.sysfs = root }
     s.backlight = pick_backlight(s.sysfs)
     let _ = s.refresh_battery()
@@ -364,15 +355,7 @@ fn Status.start(mut s: Status, now: u64) needs { Sound, std.sys.Fs, std.sys.Env 
     s.outbox.push(.Watch { id: STATUS_OWNER_UPOWER, rule: "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.UPower'" })
     if s.battery.present { s.ask_upower() }
     if s.backlight.present { s.query_session() }
-    s.sound_active = Sound.start()
-}
-
-fn Status.stop(mut s: Status) needs { Sound } {
-    if s.sound_active {
-        Sound.stop()
-        s.sound_active = false
-    }
-    s.connected = false
+    s.sound.push(.Connect)
 }
 
 priv fn upsert_device(mut list: Vec<AudioDevice>, move dev: AudioDevice) -> bool {
@@ -399,64 +382,36 @@ priv fn Status.back_off(mut s: Status, now: u64) {
     s.retry_ms = std.num.min(s.retry_ms * 2, RETRY_MAX_MS)
 }
 
-fn Status.sound_event(mut s: Status, now: u64) -> bool needs { Sound } {
+fn Status.hear_sound(mut s: Status, move news: Vec<SoundNews>, now: u64) -> bool {
     let changed = false
-    let kind = 0u32
-    let index = 0u32
-    let raw = 0u32
-    let extra = 0u32
-    let flag = false
-    while Sound.next(mut kind, mut index, mut raw, mut extra, mut flag) {
-        let name = Sound.name().to_str() ?? ""
-        let label = Sound.label().to_str() ?? ""
-        match kind {
-            SOUND_STATE => {
-                if !flag && (s.connected || !s.sinks.is_empty() || !s.sources.is_empty()) { changed = true }
-                s.connected = flag
+    for it in move news {
+        let different = match move it {
+            .Up => {
+                s.connected = true
+                s.retry_at = 0
+                s.retry_ms = RETRY_START_MS
+                false
+            },
+            .Down => {
+                let showed = s.connected
+                s.connected = false
                 s.sinks = []
                 s.sources = []
                 s.default_sink = ""
                 s.default_source = ""
-                if flag {
-                    s.retry_at = 0
-                    s.retry_ms = RETRY_START_MS
-                    Sound.refresh()
-                } else {
-                    s.back_off(now)
-                }
+                s.back_off(now)
+                showed
             },
-            SOUND_DEFAULT_SINK => {
-                if s.default_sink != name {
-                    s.default_sink = name.clone()
-                    changed = true
-                }
+            .Defaults { sink, source } => {
+                let moved = s.default_sink != sink || s.default_source != source
+                s.default_sink = sink
+                s.default_source = source
+                moved
             },
-            SOUND_DEFAULT_SOURCE => {
-                if s.default_source != name {
-                    s.default_source = name.clone()
-                    changed = true
-                }
-            },
-            SOUND_SINK | SOUND_SOURCE => {
-                let dev = AudioDevice {
-                    index,
-                    name: name.clone(),
-                    label: if label.is_empty() { name.clone() } else { label.clone() },
-                    volume: raw_to_pct(raw),
-                    channels: extra & 0xFF,
-                    muted: flag,
-                    is_monitor: (extra & 0x100) != 0,
-                }
-                if kind == SOUND_SINK {
-                    if upsert_device(mut s.sinks, move dev) { changed = true }
-                } else if upsert_device(mut s.sources, move dev) {
-                    changed = true
-                }
-            },
-            SOUND_SINK_REMOVE => if remove_device(mut s.sinks, index) { changed = true },
-            SOUND_SOURCE_REMOVE => if remove_device(mut s.sources, index) { changed = true },
-            _ => {},
+            .Device { input, device } => if input { upsert_device(mut s.sources, move device) } else { upsert_device(mut s.sinks, move device) },
+            .Gone { input, index } => if input { remove_device(mut s.sources, index) } else { remove_device(mut s.sinks, index) },
         }
+        changed = changed || different
     }
     changed
 }
@@ -531,11 +486,11 @@ fn Status.event(mut s: Status, id: u32, ok: bool, text: str) -> bool needs { std
     }
 }
 
-fn Status.turn(mut s: Status, now: u64) -> bool needs { Sound, std.sys.Fs } {
+fn Status.turn(mut s: Status, now: u64) -> bool needs { std.sys.Fs } {
     let changed = false
-    if s.sound_active && !s.connected && s.retry_at > 0 && now >= s.retry_at {
-        s.back_off(now)
-        let _ = Sound.connect()
+    if !s.connected && s.retry_at > 0 && now >= s.retry_at {
+        s.retry_at = 0
+        s.sound.push(.Connect)
     }
     if !s.upower && s.battery_at > 0 && now >= s.battery_at {
         s.battery_at = now + BATTERY_MS
@@ -551,7 +506,7 @@ fn Status.turn(mut s: Status, now: u64) -> bool needs { Sound, std.sys.Fs } {
 fn Status.wait(s: Status, now: u64) -> i32 {
     let due = std.u64.MAX
     if s.osd.kind != .None { due = s.osd.until }
-    if s.sound_active && !s.connected && s.retry_at > 0 { due = std.num.min(due, s.retry_at) }
+    if !s.connected && s.retry_at > 0 { due = std.num.min(due, s.retry_at) }
     if !s.upower && s.battery_at > 0 { due = std.num.min(due, s.battery_at) }
     if due == std.u64.MAX { return -1 }
     std.num.min(due.saturating_sub(now), 2147483647u64).to_i32()
@@ -576,30 +531,30 @@ priv fn Status.show_volume(mut s: Status, sink: u64, now: u64) {
     s.show_osd(.Volume, if muted { "Muted" } else { "Volume" }, s.sinks[sink].volume, muted, now)
 }
 
-fn Status.set_volume(mut s: Status, percent: i32, now: u64) needs { Sound } {
+fn Status.set_volume(mut s: Status, percent: i32, now: u64) {
     let .Some(i) = s.sink_index() else { return }
     s.sinks[i].volume = std.num.clamp(percent, 0, 100)
-    Sound.set_volume(false, s.sinks[i].name, s.sinks[i].channels, pct_to_raw(s.sinks[i].volume))
+    s.sound.push(.Volume { input: false, name: s.sinks[i].name.clone(), channels: s.sinks[i].channels, level: pct_to_raw(s.sinks[i].volume) })
     s.show_volume(i, now)
 }
 
-fn Status.volume(mut s: Status, delta: i32, now: u64) needs { Sound } {
+fn Status.volume(mut s: Status, delta: i32, now: u64) {
     let .Some(i) = s.sink_index() else { return }
     s.set_volume(s.sinks[i].volume + delta, now)
 }
 
-fn Status.mute(mut s: Status, now: u64) needs { Sound } {
+fn Status.mute(mut s: Status, now: u64) {
     let .Some(i) = s.sink_index() else { return }
     s.sinks[i].muted = !s.sinks[i].muted
-    Sound.set_mute(false, s.sinks[i].name, s.sinks[i].muted)
+    s.sound.push(.Mute { input: false, name: s.sinks[i].name.clone(), on: s.sinks[i].muted })
     s.show_volume(i, now)
 }
 
-fn Status.mic(mut s: Status, now: u64) needs { Sound } {
+fn Status.mic(mut s: Status, now: u64) {
     let .Some(i) = s.source_index() else { return }
     let muted = !s.sources[i].muted
     s.sources[i].muted = muted
-    Sound.set_mute(true, s.sources[i].name, muted)
+    s.sound.push(.Mute { input: true, name: s.sources[i].name.clone(), on: muted })
     s.show_osd(.Mic, if muted { "Mic muted" } else { "Microphone" }, s.sources[i].volume, muted, now)
 }
 
@@ -710,13 +665,13 @@ fn Status.rows(s: Status) -> Vec<Row> {
     out
 }
 
-fn Status.choose(mut s: Status, row: u64) needs { Sound } {
+fn Status.choose(mut s: Status, row: u64) {
     if row < s.sinks.len() {
         s.default_sink = s.sinks[row].name.clone()
-        Sound.set_default(false, s.default_sink)
+        s.sound.push(.Default { input: false, name: s.default_sink.clone() })
     } else if s.inputs().get_cloned(row - s.sinks.len()) is .Some(d) {
         s.default_source = d.name.clone()
-        Sound.set_default(true, s.default_source)
+        s.sound.push(.Default { input: true, name: s.default_source.clone() })
     }
 }
 

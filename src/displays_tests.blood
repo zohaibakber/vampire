@@ -166,7 +166,7 @@ test "Host.wait and native code agree on what an event is called" {
         ("BUTTON_DOWN", BUTTON_DOWN), ("BUTTON_UP", BUTTON_UP), ("MOTION", MOTION), ("WHEEL", WHEEL),
         ("BLURRED", BLURRED), ("FOCUSED", FOCUSED), ("LEFT", LEFT),
         ("SLEEPING", SLEEPING), ("WOKE", WOKE), ("LOCK_ASKED", LOCK_ASKED), ("DISPLAYS", DISPLAYS),
-        ("SOUND", SOUND_NEWS), ("TOUCH_DOWN", TOUCH_DOWN), ("TOUCH_UP", TOUCH_UP),
+        ("TOUCH_DOWN", TOUCH_DOWN), ("TOUCH_UP", TOUCH_UP),
         ("TOUCH_MOTION", TOUCH_MOTION), ("TOUCH_CANCEL", TOUCH_CANCEL), ("TOUCH_CHANGED", TOUCH_CHANGED),
         ("TEXT_INPUT", TEXT_INPUT), ("TEXT_EDIT", TEXT_EDIT),
     ]

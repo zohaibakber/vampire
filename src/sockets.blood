@@ -6,6 +6,7 @@ linear struct Sockets {
     control: Control
     bus: SystemBus
     session: SessionBus
+    sound: SoundServer
     priv devices: Option<DeviceNews>
     priv password: Option<PasswordCheck> = .None
     device_news: u32 = 0
@@ -21,13 +22,14 @@ fn Sockets.open(dir: str, bus: str, session: str) -> Sockets
     let devices: Option<DeviceNews> = (try DeviceNews.open(queue)).ok()
     let system = if bus.is_empty() { SystemBus.closed() } else { SystemBus.open(bus, queue) }
     let user = if session.is_empty() { SessionBus.closed() } else { SessionBus.open(session, queue) }
-    Sockets { queue: move queue, control: move control, bus: move system, session: move user, devices: move devices }
+    Sockets { queue: move queue, control: move control, bus: move system, session: move user, sound: SoundServer.closed(), devices: move devices }
 }
 
 fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.os.EpollSys, std.os.Libc } {
-    let Sockets { queue, control, bus, session, devices, password, .. } = move s
+    let Sockets { queue, control, bus, session, sound, devices, password, .. } = move s
     SystemBus.close(move bus)
     SessionBus.close(move session, queue)
+    SoundServer.close(move sound)
     if move password is .Some(check) { let _ = PasswordCheck.finish(move check) }
     if move devices is .Some(open) { DeviceNews.close(move open) }
     Control.close(move control)
@@ -40,6 +42,7 @@ fn Sockets.hear(mut s: Sockets, now: u64) needs { std.sys.Unix, std.sys.Net, std
         s.control.hear(fd, s.queue)
         s.bus.hear(fd, now, s.queue)
         s.session.hear(fd, s.queue)
+        s.sound.hear(fd, s.queue)
         if s.devices is .Some(devices) { s.device_news |= devices.hear(fd) }
     }
     s.bus.hear(-1, now, s.queue)
@@ -53,6 +56,14 @@ fn Sockets.settle(mut s: Sockets) needs { std.sys.Net, std.os.EpollSys } {
         if !s.session.settling() { return }
         for fd in s.queue.news(50) { s.session.hear(fd, s.queue) }
     }
+}
+
+fn Sockets.ask_sound(mut s: Sockets, ask: SoundAsk) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Env, std.os.EpollSys } {
+    if ask != .Connect {
+        s.sound.send(ask, s.queue)
+        return
+    }
+    SoundServer.close(move std.mem.replace(mut s.sound, SoundServer.open(sound_server_path(), sound_cookie().view_of(), s.queue)))
 }
 
 // A newer question takes the place of an older one.

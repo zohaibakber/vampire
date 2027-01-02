@@ -1,37 +1,25 @@
 namespace vampire
 
-// One connection to a message bus: signing in, and whole messages in and out.
+// A connection to a message bus: signing in, and whole messages in and out.
 
 const DAEMON: str = "org.freedesktop.DBus"
 const DAEMON_PATH: str = "/org/freedesktop/DBus"
 
 // Closed until `open` reaches the bus, and closed again if the bus goes away.
 linear struct BusLink {
-    priv fd: Option<std.os.Fd>
+    priv link: Link
     priv greeted: bool = false
-    priv waits_for_room: bool = false
-    priv heard: std.bytes.Bytes
-    priv unsent: std.bytes.Bytes
-    priv sent: u64 = 0
     priv later: std.bytes.Bytes
     priv serial: u32 = 0
-    priv lost: bool = false
 }
 
-fn BusLink.closed() -> BusLink {
-    BusLink { fd: .None, heard: std.bytes.Bytes.new(), unsent: std.bytes.Bytes.new(), later: std.bytes.Bytes.new() }
-}
+fn BusLink.closed() -> BusLink { BusLink { link: Link.closed(), later: std.bytes.Bytes.new() } }
 
 fn BusLink.open(path: str, q: Queue) -> BusLink needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
-    let .Some(fd) = (try std.sys.Unix.connect(path)).ok() else { return BusLink.closed() }
-    std.sys.Net.set_nonblocking(fd, true) ?? ()
-    q.listen(fd.borrow().raw_fd())
+    let l = BusLink { link: Link.open(path, q), later: std.bytes.Bytes.new() }
     let uid = "${std.os.current_euid() ?? 0}"
     let digits: [u8] = uid
-    let sign_in = std.bytes.Bytes.new()
-    sign_in.push_byte(0)
-    sign_in.push_str("AUTH EXTERNAL ${std.text.to_hex(digits.to_vec())}\r\n")
-    let l = BusLink { fd: .Some(move fd), unsent: sign_in, heard: std.bytes.Bytes.new(), later: std.bytes.Bytes.new() }
+    l.link.send("\0AUTH EXTERNAL ${std.text.to_hex(digits.to_vec())}\r\n", q)
     let _ = l.send(daemon_call("Hello", "", []), q)
     l
 }
@@ -41,105 +29,59 @@ fn daemon_call(member: str, signature: str, move body: Vec<u8>) -> Message {
     Message { kind: MESSAGE_CALL, destination: DAEMON, path: DAEMON_PATH, interface: DAEMON, member: member.clone(), signature: signature.clone(), body: move body }
 }
 
-fn BusLink.live(l: BusLink) -> bool { l.fd is .Some(_) }
+fn BusLink.live(l: BusLink) -> bool { l.link.live() }
 
 fn BusLink.close(move l: BusLink) needs { std.sys.Net } {
-    let BusLink { fd, unsent, later, .. } = move l
-    unsent.zeroize()
+    let BusLink { link, later, .. } = move l
     later.zeroize()
-    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+    Link.close(move link)
 }
 
 // Whether the bus went away since this was last asked.
-fn BusLink.dropped(mut l: BusLink) -> bool { std.mem.take(mut l.lost) }
+fn BusLink.dropped(mut l: BusLink) -> bool { l.link.dropped() }
 
 // Messages wait until the bus has taken the sign-in. The serial names the message in its reply.
 fn BusLink.send(mut l: BusLink, m: Message, q: Queue) -> u32 needs { std.sys.Net, std.os.EpollSys } {
     if !l.live() { return 0 }
     l.serial += 1
     let bytes = m.encode(l.serial)
-    if l.greeted { l.unsent.push_bytes(bytes.view_of()) } else { l.later.push_bytes(bytes.view_of()) }
+    if l.greeted { l.link.send(bytes.view_of(), q) } else { l.later.push_bytes(bytes.view_of()) }
     bytes.zeroize()
-    l.flush(q)
     l.serial
-}
-
-priv fn BusLink.flush(mut l: BusLink, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
-    let .Some(fd) = l.fd else { return }
-    while l.sent < l.unsent.len() {
-        let took = std.sys.Net.send_from(fd, l.unsent, l.sent) catch {
-            std.sys.IoError { kind, .. } => {
-                if kind != .WouldBlock { l.lose() }
-                break
-            },
-        }
-        if took == 0 { break }
-        l.sent += took
-    }
-    if l.sent == l.unsent.len() && l.sent > 0 {
-        l.unsent.zeroize()
-        l.sent = 0
-    }
-    let more = l.sent < l.unsent.len()
-    if l.fd is .Some(open) && more != l.waits_for_room {
-        q.expect(open.borrow().raw_fd(), more)
-        l.waits_for_room = more
-    }
 }
 
 // The whole messages that have arrived on `fd`, if it is this link's.
 fn BusLink.hear(mut l: BusLink, fd: i32, q: Queue) -> Vec<Message> needs { std.sys.Net, std.os.EpollSys } {
     let arrived: Vec<Message> = []
-    let .Some(open) = l.fd else { return arrived }
-    if fd != open.borrow().raw_fd() { return arrived }
-    l.flush(q)
-    let .Some(open) = l.fd else { return arrived }
+    if !l.link.hear(fd, q) || (!l.greeted && !l.greet(q)) { return arrived }
     loop {
-        let got = std.sys.Net.recv_upto(open, mut l.heard, 65536) catch {
-            std.sys.IoError { kind, .. } => {
-                if kind != .WouldBlock { l.lose() }
-                break
-            },
-        }
-        if got == 0 {
-            l.lose()
-            break
-        }
-    }
-    if !l.greeted && !l.greet(q) { return arrived }
-    loop {
-        let size = message_size(l.heard.view_of()) catch { std.Malformed { .. } => { l.lose(); break } }
+        let size = message_size(l.link.heard.view_of()) catch { std.Malformed { .. } => { l.lose(); break } }
         let .Some(length) = size else { break }
-        if l.heard.len() < length { break }
-        let m = Message.decode(l.heard.view_of()[..length]) catch { std.Malformed { .. } => { l.lose(); break } }
-        l.heard.consume(length)
+        if l.link.heard.len() < length { break }
+        let m = Message.decode(l.link.heard.view_of()[..length]) catch { std.Malformed { .. } => { l.lose(); break } }
+        l.link.heard.consume(length)
         arrived.push(m)
     }
     arrived
 }
 
 priv fn BusLink.greet(mut l: BusLink, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
-    let text = l.heard.view_of()
+    let text = l.link.heard.view_of()
     let end = text.find_byte(0, text.len(), '\n')
     if end == text.len() { return false }
-    if !(l.heard.to_str_range(0, end) ?? "").starts_with("OK ") {
+    if !(l.link.heard.to_str_range(0, end) ?? "").starts_with("OK ") {
         l.lose()
         return false
     }
-    l.heard.consume(end + 1)
+    l.link.heard.consume(end + 1)
     l.greeted = true
-    l.unsent.push_str("BEGIN\r\n")
-    l.unsent.push_bytes(l.later.view_of())
+    l.link.send("BEGIN\r\n", q)
+    l.link.send(l.later.view_of(), q)
     l.later.zeroize()
-    l.flush(q)
     l.live()
 }
 
 priv fn BusLink.lose(mut l: BusLink) needs { std.sys.Net } {
-    if move (std.mem.take(mut l.fd)) is .Some(open) { std.sys.Net.close_quiet(move open) }
-    l.unsent.zeroize()
+    l.link.lose()
     l.later.zeroize()
-    l.sent = 0
-    l.waits_for_room = false
-    l.lost = true
 }

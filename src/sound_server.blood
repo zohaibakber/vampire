@@ -1,0 +1,288 @@
+namespace vampire
+
+// The sound server's own protocol, which PulseAudio and PipeWire both speak: volumes, mutes and where sound goes.
+
+// The simplest version they still take. Its answers end before the lists nobody here reads.
+priv const PROTOCOL: u32 = 12
+priv const COOKIE: u64 = 256
+priv const NO_TAG: u32 = 0xFFFFFFFF
+priv const ANSWER_MOST: u64 = 1 << 22
+
+priv const SAYS_ERROR: u32 = 0
+priv const SAYS_REPLY: u32 = 2
+priv const SIGN_IN: u32 = 8
+priv const SET_NAME: u32 = 9
+priv const GET_SERVER: u32 = 20
+priv const GET_SINK: u32 = 21
+priv const GET_SINKS: u32 = 22
+priv const GET_SOURCE: u32 = 23
+priv const GET_SOURCES: u32 = 24
+priv const SUBSCRIBE: u32 = 35
+priv const SET_SINK_VOLUME: u32 = 36
+priv const SET_SOURCE_VOLUME: u32 = 38
+priv const SET_SINK_MUTE: u32 = 39
+priv const SET_SOURCE_MUTE: u32 = 40
+priv const SET_DEFAULT_SINK: u32 = 44
+priv const SET_DEFAULT_SOURCE: u32 = 45
+priv const SAYS_NEWS: u32 = 66
+
+// Outputs, inputs and the server itself.
+priv const ALL_WE_SHOW: u32 = 1 | 2 | 0x80
+
+// What the desktop asks of the sound server. `input` means the microphones.
+@derive(Eq, Show)
+enum SoundAsk {
+    Connect
+    Volume { input: bool, name: str, channels: u32, level: u32 }
+    Mute { input: bool, name: str, on: bool }
+    Default { input: bool, name: str }
+}
+
+@derive(Eq, Show)
+enum SoundNews {
+    Up
+    Down
+    Defaults { sink: str, source: str }
+    Device { input: bool, device: AudioDevice }
+    Gone { input: bool, index: u32 }
+}
+
+@derive(Copy) priv enum Waits { SignedIn, Nothing, Server, Devices { input: bool } }
+
+linear struct SoundServer {
+    priv link: Link
+    priv next: u32 = 0
+    priv asked: Vec<(u32, Waits)> = []
+    news: Vec<SoundNews> = []
+}
+
+fn SoundServer.closed() -> SoundServer { SoundServer { link: Link.closed() } }
+
+fn SoundServer.open(path: str, cookie: [u8], q: Queue) -> SoundServer needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
+    let s = SoundServer { link: Link.open(path, q) }
+    if !s.link.live() {
+        s.news.push(.Down)
+        return s
+    }
+    let body: Vec<u8> = []
+    put_number(mut body, PROTOCOL)
+    body.push('x')
+    body.push_u32_be(COOKIE.to_u32())
+    for i in 0..COOKIE { body.push(if i < cookie.len() { cookie[i] } else { 0 }) }
+    s.ask(SIGN_IN, .SignedIn, body, q)
+    s
+}
+
+fn SoundServer.close(move s: SoundServer) needs { std.sys.Net } {
+    let SoundServer { link, .. } = move s
+    Link.close(move link)
+}
+
+fn SoundServer.send(mut s: SoundServer, ask: SoundAsk, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let body: Vec<u8> = []
+    match ask {
+        .Connect => {},
+        .Volume { input, name, channels, level } => {
+            put_number(mut body, NO_TAG)
+            put_name(mut body, name)
+            body.push('v')
+            let count = std.num.clamp(channels, 1, 32)
+            body.push(count.to_u8())
+            for _ in 0..count { body.push_u32_be(level) }
+            s.ask(if input { SET_SOURCE_VOLUME } else { SET_SINK_VOLUME }, .Nothing, body, q)
+        },
+        .Mute { input, name, on } => {
+            put_number(mut body, NO_TAG)
+            put_name(mut body, name)
+            body.push(if on { '1' } else { '0' })
+            s.ask(if input { SET_SOURCE_MUTE } else { SET_SINK_MUTE }, .Nothing, body, q)
+        },
+        .Default { input, name } => {
+            put_name(mut body, name)
+            s.ask(if input { SET_DEFAULT_SOURCE } else { SET_DEFAULT_SINK }, .Nothing, body, q)
+        },
+    }
+}
+
+priv fn SoundServer.ask(mut s: SoundServer, command: u32, waits: Waits, body: [u8], q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !s.link.live() { return }
+    let tag = s.next
+    s.next = (s.next + 1) & 0x7FFFFFFF
+    s.asked.push((tag, waits))
+    s.link.send(sound_packet(command, tag, body), q)
+}
+
+// A packet opens with its length, a channel that says it is no sound, and three numbers only sound needs.
+fn sound_packet(command: u32, tag: u32, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(30 + body.len())
+    out.push_u32_be((10 + body.len()).to_u32())
+    out.push_u32_be(NO_TAG)
+    for _ in 0..3 { out.push_u32_be(0) }
+    put_number(mut out, command)
+    put_number(mut out, tag)
+    out.push_bytes(body)
+    out
+}
+
+priv fn put_number(mut out: Vec<u8>, n: u32) {
+    out.push('L')
+    out.push_u32_be(n)
+}
+
+priv fn put_name(mut out: Vec<u8>, name: str) {
+    out.push('t')
+    out.push_str(name)
+    out.push(0)
+}
+
+fn SoundServer.hear(mut s: SoundServer, fd: i32, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !s.link.hear(fd, q) { return }
+    loop {
+        let head = s.link.heard.view_of()
+        if head.len() < 20 { break }
+        let length = std.bytes.load_u32_be(head, 0).to_u64()
+        if length > ANSWER_MOST {
+            s.link.lose()
+            break
+        }
+        if head.len() < 20 + length { break }
+        let body = if std.bytes.load_u32_be(head, 4) == NO_TAG { head[20..20 + length].to_vec() } else { [] }
+        s.link.heard.consume(20 + length)
+        if !body.is_empty() && s.answer(body, q) is .None {
+            s.link.lose()
+            break
+        }
+    }
+    if s.link.dropped() {
+        s.asked.clear()
+        s.news.push(.Down)
+    }
+}
+
+// Nothing when the packet makes no sense.
+priv fn SoundServer.answer(mut s: SoundServer, body: [u8], q: Queue) -> Option<()> needs { std.sys.Net, std.os.EpollSys } {
+    let r = std.bytes.Reader.new(body)
+    let command = take_number(mut r) ?? return .None
+    let tag = take_number(mut r) ?? return .None
+    if command == SAYS_NEWS { return s.changed(mut r, q) }
+    let i = s.asked.find_index({ a => a.0 == tag }) ?? return .Some(())
+    let waits = s.asked[i].1
+    let _ = s.asked.try_remove(i)
+    if command == SAYS_ERROR { return if waits is .SignedIn { .None } else { .Some(()) } }
+    if command != SAYS_REPLY { return .Some(()) }
+    match waits {
+        .SignedIn => s.greet(q),
+        .Server => s.news.push(read_defaults(mut r) ?? return .None),
+        .Devices { input } => while !r.is_empty() { s.news.push(.Device { input, device: read_sound_device(mut r, input) ?? return .None }) },
+        .Nothing => {},
+    }
+    .Some(())
+}
+
+priv fn SoundServer.greet(mut s: SoundServer, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    s.news.push(.Up)
+    let name: Vec<u8> = []
+    put_name(mut name, "Vampire")
+    s.ask(SET_NAME, .Nothing, name, q)
+    let wanted: Vec<u8> = []
+    put_number(mut wanted, ALL_WE_SHOW)
+    s.ask(SUBSCRIBE, .Nothing, wanted, q)
+    s.ask(GET_SERVER, .Server, [], q)
+    s.ask(GET_SINKS, .Devices { input: false }, [], q)
+    s.ask(GET_SOURCES, .Devices { input: true }, [], q)
+}
+
+// Something is new, changed or gone. The news says which, not how it is now.
+priv fn SoundServer.changed(mut s: SoundServer, mut r: std.bytes.Reader, q: Queue) -> Option<()> needs { std.sys.Net, std.os.EpollSys } {
+    let what = take_number(mut r) ?? return .None
+    let index = take_number(mut r) ?? return .None
+    let (kind, gone) = (what & 15, what & 0x30 == 0x20)
+    if kind == 7 { s.ask(GET_SERVER, .Server, [], q) }
+    if kind > 1 { return .Some(()) }
+    let input = kind == 1
+    if gone {
+        s.news.push(.Gone { input, index })
+        return .Some(())
+    }
+    let which: Vec<u8> = []
+    put_number(mut which, index)
+    which.push('N')
+    s.ask(if input { GET_SOURCE } else { GET_SINK }, .Devices { input }, which, q)
+    .Some(())
+}
+
+priv fn read_defaults(mut r: std.bytes.Reader) -> Option<SoundNews> {
+    for _ in 0..4 { let _ = take_name(mut r) ?? return .None }
+    skip_tagged(mut r) ?? return .None
+    let sink = take_name(mut r) ?? return .None
+    .Some(.Defaults { sink, source: take_name(mut r) ?? return .None })
+}
+
+fn read_sound_device(mut r: std.bytes.Reader, input: bool) -> Option<AudioDevice> {
+    let index = take_number(mut r) ?? return .None
+    let name = take_name(mut r) ?? return .None
+    let label = take_name(mut r) ?? return .None
+    // How its sound is made up, and the module it came from.
+    for _ in 0..3 { skip_tagged(mut r) ?? return .None }
+    let (channels, level) = take_levels(mut r) ?? return .None
+    let muted = match r.u8() ?? return .None { '1' => true, '0' => false, _ => return .None }
+    let partner = take_number(mut r) ?? return .None
+    // Its partner's name, its delay, its driver and its abilities.
+    for _ in 0..4 { skip_tagged(mut r) ?? return .None }
+    .Some(AudioDevice {
+        index, label: if label.is_empty() { name.clone() } else { label }, name
+        volume: raw_to_pct(level), channels, muted, is_monitor: input && partner != NO_TAG
+    })
+}
+
+priv fn take_number(mut r: std.bytes.Reader) -> Option<u32> { if r.u8() == .Some('L') { r.u32_be() } else { .None } }
+
+priv fn take_name(mut r: std.bytes.Reader) -> Option<str> {
+    match r.u8() ?? return .None {
+        'N' => .Some(""),
+        't' => {
+            let text = std.text.from_utf8_lossy(r.view_of()[r.pos()..end_of_name(r)])
+            r.skip(end_of_name(r) - r.pos() + 1) ?? return .None
+            .Some(text)
+        },
+        _ => .None,
+    }
+}
+
+priv fn end_of_name(r: std.bytes.Reader) -> u64 { r.view_of().find_byte(r.pos(), r.view_of().len(), 0) }
+
+// How many channels there are, and how loud they are on average.
+priv fn take_levels(mut r: std.bytes.Reader) -> Option<(u32, u32)> {
+    if r.u8() != .Some('v') { return .None }
+    let count = (r.u8() ?? return .None).to_u64()
+    if count == 0 { return .None }
+    let sum = 0u64
+    for _ in 0..count { sum += (r.u32_be() ?? return .None).to_u64() }
+    .Some((count.to_u32(), (sum / count).to_u32()))
+}
+
+priv fn skip_tagged(mut r: std.bytes.Reader) -> Option<()> {
+    match r.u8() ?? return .None {
+        'N' | '0' | '1' => .Some(()),
+        'B' => r.skip(1),
+        'L' | 'V' => r.skip(4),
+        'a' => r.skip(6),
+        'U' | 'R' | 'r' | 'T' => r.skip(8),
+        'm' => r.skip((r.u8() ?? return .None).to_u64()),
+        'v' => r.skip((r.u8() ?? return .None).to_u64() * 4),
+        't' => r.skip(end_of_name(r) - r.pos() + 1),
+        _ => .None,
+    }
+}
+
+// Where the sound server listens, and the cookie that real PulseAudio may ask for.
+fn sound_server_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("PULSE_SERVER") is .Some(server) { return server.strip_prefix("unix:") ?? server }
+    let dir = std.sys.Env.var_non_empty("PULSE_RUNTIME_PATH") ?? "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/pulse"
+    "$dir/native"
+}
+
+fn sound_cookie() -> std.bytes.Bytes needs { std.sys.Env, std.sys.Fs } {
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
+    std.sys.Fs.read_regular_bounded(std.sys.Env.var_non_empty("PULSE_COOKIE") ?? "$config/pulse/cookie", COOKIE) ?? std.bytes.Bytes.new()
+}

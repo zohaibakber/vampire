@@ -275,16 +275,3 @@ extern service Wayland {
 extern service Auth {
     fn check(password: [u8]) -> i32 = "auth_check"
 }
-
-extern service Sound {
-    fn start() -> bool = "sound_start"
-    fn stop() = "sound_stop"
-    fn connect() -> bool = "sound_connect"
-    fn refresh() = "sound_refresh"
-    fn next(mut kind: u32, mut index: u32, mut raw: u32, mut extra: u32, mut muted: bool) -> bool = "sound_next"
-    fn name() -> std.ffi.CStr = "sound_name"
-    fn label() -> std.ffi.CStr = "sound_label"
-    fn set_volume(is_input: bool, name: [u8], channels: u32, raw: u32) = "sound_set_volume"
-    fn set_mute(is_input: bool, name: [u8], muted: bool) = "sound_set_mute"
-    fn set_default(is_input: bool, name: [u8]) = "sound_set_default"
-}

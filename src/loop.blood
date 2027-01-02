@@ -15,7 +15,6 @@ const SLEEPING: i32 = 13
 const WOKE: i32 = 14
 const LOCK_ASKED: i32 = 15
 const DISPLAYS: i32 = 16
-const SOUND_NEWS: i32 = 17
 const TOUCH_DOWN: i32 = 21
 const TOUCH_UP: i32 = 22
 const TOUCH_MOTION: i32 = 23
@@ -78,7 +77,6 @@ priv fn Loop.turns(mut l: Loop, wanted: std.sync.Channel<Errand>, finished: std.
     if l.serve { Wayland.touch_present(Host.has_touch()) }
     if l.serve && !l.d.greeter { l.services.start() }
     l.services.appearance(l.d.cfg)
-    defer l.services.stop()
     l.plug()
     l.move_to(l.d.width() / 2, l.d.height() / 2)
     loop {
@@ -486,7 +484,6 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             l.pointer.y = -1
             l.pointer.route(l.d)
         },
-        SOUND_NEWS => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
         SLEEPING | WOKE | LOCK_ASKED => {
             l.lock()
             l.sleeping = kind == SLEEPING

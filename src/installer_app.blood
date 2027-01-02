@@ -38,7 +38,7 @@ priv fn restart() needs { std.sys.Process } {
 }
 
 fn install_app(args: Vec<str>) -> u8
-    needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net }
+    needs { Host, Linux, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net }
 {
     let path = if args.len() > 1 { args[1].clone() } else { INSTALLER_SOCKET }
     let fd = std.sys.Unix.connect(path) catch {
@@ -68,7 +68,7 @@ fn install_app(args: Vec<str>) -> u8
         u.end()
         if app.x.xkb_layout() != keyboard {
             keyboard = app.x.xkb_layout()
-            let _ = Host.environment("XKB_DEFAULT_LAYOUT=$keyboard\0")
+            set_variable("XKB_DEFAULT_LAYOUT", keyboard)
             Host.relayout()
         }
         match std.mem.replace(mut app.wish, .None) {

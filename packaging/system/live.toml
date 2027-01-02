@@ -2,7 +2,7 @@
 vt = 1
 
 [initial_session]
-command = "/usr/bin/vampire-session"
+command = "/usr/bin/vampire session"
 user = "live"
 
 [default_session]

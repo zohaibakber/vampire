@@ -1,0 +1,37 @@
+namespace vampire
+
+// `vampire session`: the desktop is a person's whole login, so the services beside it must know which display is theirs.
+
+priv const JOURNAL: str = "/run/systemd/journal/stdout"
+
+// Before anything opens a screen. A desktop that ran earlier may have left its own names behind.
+fn begin_session() needs { Linux, std.sys.Unix, std.sys.Net } {
+    for name in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] { forget_variable(name) }
+    set_variable("XDG_CURRENT_DESKTOP", "Vampire")
+    set_variable("XDG_SESSION_DESKTOP", "vampire")
+    set_variable("XDG_SESSION_TYPE", "wayland")
+    if Linux.isatty(2) == 1 { log_to_journal() }
+}
+
+// On a console, messages would be lost behind the desktop.
+priv fn log_to_journal() needs { Linux, std.sys.Unix, std.sys.Net } {
+    let journal = (try std.sys.Unix.connect(JOURNAL)).ok() ?? return
+    defer std.sys.Net.close_quiet(move journal)
+    // Who is speaking, no unit, at the level "info", with levels read from each line, and copied nowhere else.
+    if (try std.sys.Net.send(journal, "vampire\n\n6\n1\n0\n0\n0\n")).is_err() { return }
+    for stream in [1i32, 2] { let _ = Linux.dup2(journal.borrow().raw_fd(), stream) }
+}
+
+// What services that start later need in order to open windows here.
+fn session_variables(move display: str, move x: str, move input_method: str) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [
+        ("WAYLAND_DISPLAY", display), ("DISPLAY", x), ("XDG_CURRENT_DESKTOP", "Vampire"), ("XDG_SESSION_DESKTOP", "vampire")
+        ("XDG_SESSION_TYPE", "wayland"), ("XMODIFIERS", input_method),
+    ]
+    all.retain({ v => !v.1.is_empty() })
+    all
+}
+
+fn set_variable(name: str, value: str) needs { Linux } { let _ = Linux.setenv("$name\0", "$value\0", 1) }
+
+fn forget_variable(name: str) needs { Linux } { let _ = Linux.unsetenv("$name\0") }

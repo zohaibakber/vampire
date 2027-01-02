@@ -4,6 +4,10 @@ namespace vampire
 shareable extern service Linux {
     fn bind_netlink(fd: i32, address: NetlinkAddress, len: u32) -> i32 fails { std.os.Errno } = "bind"
     fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+    fn setenv(@ptr name: [u8], @ptr value: [u8], replace: i32) -> i32 = "setenv"
+    fn unsetenv(@ptr name: [u8]) -> i32 = "unsetenv"
+    fn isatty(fd: i32) -> i32 = "isatty"
+    fn dup2(from: i32, to: i32) -> i32 = "dup2"
 }
 
 @derive(Copy)

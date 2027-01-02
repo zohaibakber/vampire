@@ -112,7 +112,7 @@ fn mounts(files_id: str) -> str {
 /// The login screen's settings. With a locked disk its password was just typed, so the first login needs none.
 fn login(p: Plan, base: str) -> str {
     if !p.locked { return base.clone() }
-    "$base\n[initial_session]\ncommand = \"/usr/bin/vampire-session\"\nuser = \"${p.account}\"\n"
+    "$base\n[initial_session]\ncommand = \"/usr/bin/vampire session\"\nuser = \"${p.account}\"\n"
 }
 
 /// The percentage in a progress message from systemd-repart, when it has one.

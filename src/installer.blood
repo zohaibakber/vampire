@@ -1,0 +1,293 @@
+namespace vampire
+
+// The installer's questions and answers. What is asked, what may be pressed and what is sent to the system are decided here,
+// without a window or a disk. installer_view.blood draws it.
+
+@derive(Copy, Eq, Show)
+enum Stage { Place, Disk, You, Check, Copying, Done, Failed }
+
+const STAGES: [Stage; 4] = [.Place, .Disk, .You, .Check]
+
+fn Stage.name(s: Stage) -> str { match s { .Place => "Place", .Disk => "Disk", .You => "You", _ => "Check" } }
+
+@derive(Copy, Eq, Show, std.Json)
+enum Holds { Nothing, Windows, Linux, Files }
+
+// A disk as `vampire-system installer` tells of it.
+@derive(Eq, Show, std.Json)
+struct Drive { path: str, name: str, bytes: u64, holds: Holds, free: u64, beside: bool }
+
+// How Vampire takes its room on a disk.
+@derive(Copy, Eq, Show)
+enum Way { Beside, Whole }
+
+@derive(std.Json)
+struct Answers {
+    disk: str
+    beside: bool
+    locked: bool
+    name: str
+    account: str
+    password: str
+    host: str
+    zone: str
+    layout: str
+}
+
+@derive(std.Json)
+struct Asked { install: Option<Answers> = .None }
+
+@derive(Eq, Show)
+enum Heard { Drives(Vec<Drive>), Progress { step: str, percent: u64 }, Trouble { step: str, reason: str } }
+
+struct Installer {
+    stage: Stage = .Place
+    cities: Vec<City> = []
+    city: Option<u64> = .None
+    typed: str = ""
+    layouts: Vec<XkbItem> = []
+    layout: str = "us"
+    // A keyboard the person chose stays when they change the city.
+    own_layout: bool = false
+
+    drives: Option<Vec<Drive>> = .None
+    drive: u64 = 0
+    way: Option<Way> = .None
+
+    name: str = ""
+    account: str = ""
+    own_account: bool = false
+    password: str = ""
+    again: str = ""
+    locked: bool = true
+    host: str = "vampire"
+
+    step: str = ""
+    percent: u64 = 0
+    trouble: str = ""
+}
+
+// What keyboards are usually sold with in a country. Everywhere else it is the American one.
+priv const KEYBOARDS: [(str, str); 32] = [
+    ("Austria", "de"), ("Belgium", "be"), ("Brazil", "br"), ("Bulgaria", "bg"), ("Croatia", "hr"), ("Czech Republic", "cz"),
+    ("Denmark", "dk"), ("Estonia", "ee"), ("Finland", "fi"), ("France", "fr"), ("Germany", "de"), ("Greece", "gr"),
+    ("Hungary", "hu"), ("Iceland", "is"), ("Ireland", "ie"), ("Israel", "il"), ("Italy", "it"), ("Japan", "jp"),
+    ("Latvia", "lv"), ("Lithuania", "lt"), ("Mexico", "latam"), ("Norway", "no"), ("Portugal", "pt"), ("Romania", "ro"),
+    ("Russia", "ru"), ("Serbia", "rs"), ("Slovakia", "sk"), ("Slovenia", "si"), ("Spain", "es"), ("Sweden", "se"),
+    ("Turkey", "tr"), ("Britain (UK)", "gb"),
+]
+
+fn usual_keyboard(country: str) -> str {
+    for (where, layout) in KEYBOARDS { if where == country { return layout.clone() } }
+    "us"
+}
+
+fn Installer.choose_city(mut x: Installer, at: u64) {
+    if at >= x.cities.len() { return }
+    x.city = .Some(at)
+    x.typed = ""
+    if !x.own_layout { x.layout = usual_keyboard(x.cities[at].country) }
+}
+
+fn Installer.choose_layout(mut x: Installer, at: u64) {
+    if at >= x.layouts.len() { return }
+    x.layout = x.layouts[at].code.clone()
+    x.own_layout = true
+}
+
+fn Installer.layout_name(x: Installer) -> str {
+    for item in x.layouts { if item.code == x.layout { return item.desc.clone() } }
+    x.layout.clone()
+}
+
+fn Installer.chosen_drive(x: Installer) -> Option<Drive> {
+    let .Some(drives) = x.drives else { return .None }
+    if x.drive < drives.len() { .Some(drives[x.drive].clone()) } else { .None }
+}
+
+// Nothing that erases is ever chosen for the person: an empty disk has nothing to lose, and next to another system
+// Vampire takes only free room. With neither, no way is chosen until they choose it.
+fn Drive.gentle_way(d: Drive) -> Option<Way> {
+    if d.holds == .Nothing { .Some(.Whole) } else if d.beside { .Some(.Beside) } else { .None }
+}
+
+fn Installer.choose_drive(mut x: Installer, at: u64) {
+    x.drive = at
+    x.way = if x.chosen_drive() is .Some(d) { d.gentle_way() } else { .None }
+}
+
+fn Installer.choose_way(mut x: Installer, way: Way) {
+    let .Some(d) = x.chosen_drive() else { return }
+    if way == .Whole || d.beside { x.way = .Some(way) }
+}
+
+// A disk that was plugged in or taken out changes the list. The choice stays with its disk.
+priv fn Installer.hear_drives(mut x: Installer, move drives: Vec<Drive>) {
+    let before = x.chosen_drive()
+    let way = x.way
+    let same = if before is .Some(old) { drives.find_index({ d => d == old }) } else { Option<u64>.None }
+    let gentle = drives.find_index({ d => d.gentle_way() is .Some(_) }) ?? 0
+    x.drives = .Some(move drives)
+    if same is .Some(at) {
+        x.drive = at
+        x.way = way
+    } else {
+        x.choose_drive(gentle)
+        if x.stage == .You || x.stage == .Check { x.stage = .Disk }
+    }
+}
+
+fn Installer.erases(x: Installer) -> bool {
+    let .Some(d) = x.chosen_drive() else { return false }
+    x.way == .Some(.Whole) && d.holds != .Nothing
+}
+
+// "Zara Khan" becomes zara.
+fn account_for(name: str) -> str {
+    let out = ""
+    for letter in std.text.lower(name).chars() {
+        if letter >= 'a' && letter <= 'z' || letter >= '0' && letter <= '9' && !out.is_empty() { out.push_char(letter) }
+        else if letter == ' ' && !out.is_empty() { break }
+        if out.len() == 32 { break }
+    }
+    out
+}
+
+fn Installer.named(mut x: Installer) { if !x.own_account { x.account = account_for(x.name) } }
+
+// The same rule as the system's own, so that nothing is refused after the disk is written.
+priv fn plain(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most || text.ends_with("-") { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let letter = c >= 'a' && c <= 'z'
+        if !letter && (i == 0 || !(c >= '0' && c <= '9' || c == '-')) { return false }
+    }
+    true
+}
+
+// What keeps this step from being finished, in words that say what to do. Empty words mean that it is plain to see.
+fn Installer.missing(x: Installer) -> Option<str> {
+    match x.stage {
+        .Place => if x.city is .None { .Some("") } else { .None },
+        .Disk => {
+            let .Some(drives) = x.drives else { return .Some("") }
+            if drives.is_empty() { return .Some("There is no disk with room for Vampire. It needs 18 GB.") }
+            if x.way is .None { .Some("Choose how Vampire gets its room.") } else { .None }
+        },
+        .You => {
+            if x.name.contains(":") { return .Some("Leave the colon out of your name.") }
+            if x.name.trim().is_empty() || x.account.is_empty() { return .Some("") }
+            if x.account == "root" || !plain(x.account, 32) { return .Some("An account name has small letters, digits and hyphens.") }
+            if !plain(x.host, 63) { return .Some("A computer's name has small letters, digits and hyphens.") }
+            if x.password.is_empty() || x.again.is_empty() { return .Some("") }
+            if x.password != x.again { return .Some("The two passwords differ.") }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn Installer.next(mut x: Installer) {
+    if x.missing() is .Some(_) { return }
+    x.stage = match x.stage { .Place => .Disk, .Disk => .You, .You => .Check, .Check => .Copying, _ => x.stage }
+}
+
+fn Installer.back(mut x: Installer) {
+    x.stage = match x.stage { .Disk => .Place, .You => .Disk, .Check => .You, .Failed => .Check, _ => x.stage }
+}
+
+// The steps that are done can be opened again from the side, until the disk is written.
+fn Installer.may_open(x: Installer, stage: Stage) -> bool {
+    x.stage.to_i32() <= Stage.Check.to_i32() && stage.to_i32() < x.stage.to_i32()
+}
+
+fn Installer.answers(x: Installer) -> Option<str> {
+    let .Some(d) = x.chosen_drive() else { return .None }
+    let .Some(way) = x.way else { return .None }
+    let .Some(city) = x.city else { return .None }
+    .Some(std.json.encode(Asked { install: .Some(Answers {
+        disk: d.path, beside: way == .Beside, locked: x.locked, name: x.name.trim(), account: x.account.clone()
+        password: x.password.clone(), host: x.host.clone(), zone: x.cities[city].zone.clone(), layout: x.layout.clone()
+    }) }))
+}
+
+fn parse_heard(line: str) -> Option<Heard> {
+    if line.starts_with("[") {
+        let drives = std.json.decode<Vec<Drive>>(line) catch { std.json.Bad { .. } => return .None }
+        return .Some(.Drives(drives))
+    }
+    try {
+        let told = std.json.Cursor.new(line)
+        let failed = told.str_or("failed", "")?
+        if !failed.is_empty() { return .Some(.Trouble { step: failed, reason: told.str_or("reason", "")? }) }
+        .Some(.Progress { step: told.field("step")?.as_str()?, percent: told.opt_u64("percent")? ?? 0 })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn Installer.hear(mut x: Installer, move heard: Heard) {
+    match move heard {
+        .Drives(drives) => x.hear_drives(move drives),
+        .Progress { step, percent } => {
+            x.step = step
+            x.percent = percent
+            if x.step == "done" {
+                x.stage = .Done
+                x.password = ""
+                x.again = ""
+            }
+        },
+        .Trouble { step, reason } => {
+            x.trouble = "$step: $reason"
+            if x.stage == .Copying { x.stage = .Failed }
+        },
+    }
+}
+
+// How full the disk bar is, out of a hundred. Copying is nearly all of the work, and what follows it fills the rest.
+fn Installer.filled(x: Installer) -> u64 {
+    match x.step { "copying" => x.percent * 92 / 100, "account" => 94, "start" => 97, "done" => 100, _ => 0 }
+}
+
+fn Installer.doing(x: Installer) -> str {
+    match x.step {
+        "copying" => "Copying the system",
+        "account" => "Making your account",
+        "start" => "Making it start",
+        _ => "Preparing the disk",
+    }
+}
+
+// Disks are sold in thousands, and that is how they are named here.
+fn disk_size(bytes: u64) -> str {
+    let gb = (bytes + 500_000_000) / 1_000_000_000
+    if gb >= 1000 {
+        let tenths = (gb + 50) / 100
+        return if tenths % 10 == 0 { "${tenths / 10} TB" } else { "${tenths / 10}.${tenths % 10} TB" }
+    }
+    "$gb GB"
+}
+
+fn Drive.about(d: Drive) -> str {
+    match d.holds { .Nothing => "Empty", .Windows => "Windows is on it", .Linux => "Linux is on it", .Files => "Has files on it" }
+}
+
+fn Drive.owner(d: Drive) -> str { match d.holds { .Windows => "Windows", .Linux => "Linux", _ => "Files" } }
+
+// A disk as it is drawn: who has which share of it.
+@derive(Copy, Eq, Show)
+enum Part { Old, Free, Vampire }
+
+// The pieces from left to right, each with its bytes. The larger the free piece, the more of the bar it takes.
+fn Drive.before(d: Drive) -> Vec<(Part, u64)> {
+    if d.holds == .Nothing { return [(.Free, d.bytes)] }
+    let used = d.bytes.saturating_sub(d.free)
+    if d.free < 1_000_000_000 { [(.Old, d.bytes)] } else { [(.Old, used), (.Free, d.free)] }
+}
+
+fn Drive.after(d: Drive, way: Way) -> Vec<(Part, u64)> {
+    match way {
+        .Whole => [(.Vampire, d.bytes)],
+        .Beside => [(.Old, d.bytes.saturating_sub(d.free)), (.Vampire, d.free)],
+    }
+}

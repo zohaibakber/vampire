@@ -1,0 +1,130 @@
+namespace vampire
+
+priv fn drive(holds: Holds, beside: bool) -> Drive {
+    Drive { path: "/dev/sda", name: "Samsung", bytes: 256_000_000_000, holds, free: if beside { 96_000_000_000 } else { 0 }, beside }
+}
+
+priv fn installing(drives: Vec<Drive>) -> Installer {
+    let x = Installer { cities: [City { name: "Karachi", country: "Pakistan", zone: "Asia/Karachi", north: 24.9, east: 67.0 }] }
+    x.hear(.Drives(drives))
+    x
+}
+
+test "nothing that erases is chosen for the person" {
+    assert drive(.Nothing, false).gentle_way() == .Some(.Whole)
+    assert drive(.Windows, true).gentle_way() == .Some(.Beside)
+    assert drive(.Windows, false).gentle_way() is .None
+    let x = installing([drive(.Windows, false)])
+    x.stage = .Disk
+    x.next()
+    assert x.stage == .Disk
+    x.choose_way(.Beside)
+    assert x.way is .None
+    x.choose_way(.Whole)
+    assert x.erases()
+    x.next()
+    assert x.stage == .You
+}
+
+test "the first disk shown is one that loses nothing" {
+    let other = Drive { path: "/dev/sdb", ..drive(.Nothing, false) }
+    let x = installing([drive(.Linux, false), other])
+    assert x.drive == 1
+    assert !x.erases()
+}
+
+test "a choice stays with its disk when another is plugged in, and goes when its own is taken out" {
+    let x = installing([drive(.Windows, true)])
+    x.choose_way(.Whole)
+    x.stage = .Check
+    let stick = Drive { path: "/dev/sdb", ..drive(.Nothing, false) }
+    x.hear(.Drives([stick.clone(), drive(.Windows, true)]))
+    assert x.drive == 1
+    assert x.way == .Some(.Whole)
+    assert x.stage == .Check
+    x.hear(.Drives([stick]))
+    assert x.stage == .Disk
+    assert x.way == .Some(.Whole)
+    assert !x.erases()
+}
+
+test "a name makes an account until the person writes their own" {
+    assert account_for("Zara Khan") == "zara"
+    assert account_for("  2 Élise-Marie") == "lisemarie"
+    assert account_for("") == ""
+    let x = Installer { name: "Zara" }
+    x.named()
+    x.own_account = true
+    x.name = "Ali"
+    x.named()
+    assert x.account == "zara"
+}
+
+test "the person is told what is wrong and not what is plain to see" {
+    let x = Installer { stage: .You, name: "Zara", account: "zara", password: "moon", again: "" }
+    assert x.missing() == .Some("")
+    x.again = "sun"
+    assert x.missing() == .Some("The two passwords differ.")
+    x.again = "moon"
+    assert x.missing() is .None
+    x.account = "Zara"
+    assert x.missing() is .Some(_)
+}
+
+test "a city brings its keyboard, unless one was chosen" {
+    let x = Installer { cities: [
+        City { name: "Berlin", country: "Germany", zone: "Europe/Berlin", north: 52.5, east: 13.4 }
+        City { name: "Karachi", country: "Pakistan", zone: "Asia/Karachi", north: 24.9, east: 67.0 }
+    ], layouts: [XkbItem { code: "fr", desc: "French" }] }
+    x.choose_city(0)
+    assert x.layout == "de"
+    x.choose_city(1)
+    assert x.layout == "us"
+    x.choose_layout(0)
+    x.choose_city(0)
+    assert x.layout_name() == "French"
+}
+
+test "the system is asked in one line and its answers are understood" {
+    let x = installing([drive(.Windows, true)])
+    assert x.answers() is .None
+    x.choose_city(0)
+    x.password = "moon \"light\""
+    let .Some(line) = x.answers() else { assert false }
+    assert !line.contains("\n")
+    assert line.starts_with(r#"{"install":{"disk":"/dev/sda","beside":true,"locked":true"#)
+    assert line.contains(r#""zone":"Asia/Karachi""#)
+    assert parse_heard(r#"{"step":"copying","percent":40}"#) == .Some(.Progress { step: "copying", percent: 40 })
+    assert parse_heard(r#"{"failed":"mount","reason":"no"}"#) == .Some(.Trouble { step: "mount", reason: "no" })
+    assert parse_heard("hm") is .None
+    let .Some(.Drives(found)) = parse_heard(r#"[{"path":"/dev/vda","name":"Disk","bytes":20,"holds":"Linux","free":1,"beside":false}]"#) else { assert false }
+    assert found[0].holds == .Linux
+}
+
+test "installing ends well or says why it did not, and forgets the password" {
+    let x = installing([drive(.Nothing, false)])
+    x.stage = .Copying
+    x.password = "moon"
+    x.hear(.Progress { step: "copying", percent: 50 })
+    assert x.filled() == 46
+    x.hear(.Trouble { step: "mount", reason: "no" })
+    assert x.stage == .Failed
+    x.back()
+    assert x.stage == .Check
+    x.stage = .Copying
+    x.hear(.Progress { step: "done", percent: 100 })
+    assert x.stage == .Done
+    assert x.password.is_empty()
+    assert x.filled() == 100
+}
+
+test "sizes read as they are sold and the bar adds up" {
+    assert disk_size(256_060_514_304) == "256 GB"
+    assert disk_size(1_000_204_886_016) == "1 TB"
+    assert disk_size(1_500_301_910_016) == "1.5 TB"
+    for way in [Way.Beside, Way.Whole] {
+        let total = 0u64
+        for (_, bytes) in drive(.Windows, true).after(way) { total += bytes }
+        assert total == 256_000_000_000
+    }
+}

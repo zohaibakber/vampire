@@ -76,14 +76,14 @@ def x11_helper():
     x11.XFlush(dpy)
     wx, wy = 0, 0
 
-    def region_hash(x, y, w, h):
+    def region_hash(x, y, w, h, step=4):
         img = x11.XGetImage(dpy, win, x, y, w, h, 0xFFFFFFFF, 2)
         if not img:
             raise RuntimeError("XGetImage failed")
         try:
             vals = []
-            for yy in range(0, h, 4):
-                for xx in range(0, w, 4):
+            for yy in range(0, h, step):
+                for xx in range(0, w, step):
                     vals.append(x11.XGetPixel(img, xx, yy) & 0xFFFFFF)
             return bytes(v for px in vals for v in (px & 0xFF, (px >> 8) & 0xFF, (px >> 16) & 0xFF))
         finally:
@@ -187,8 +187,8 @@ def main():
 
     POP = (680, 52, 352, 120)
     # The date, time and available devices move the bell along the status bar.
-    STATUS = (600, 13, 400, 2)
-    ACCENT = bytes((0xFF, 0x94, 0x4C))
+    STATUS = (600, 13, 400, 2, 1)
+    ACCENT = bytes((0xF5, 0xBE, 0xA9))
 
     def unread_dot():
         data = region(*STATUS)
@@ -236,7 +236,7 @@ def main():
     action_events.clear()
     act_id = notify(summary="Msg", body="tap reply", actions=["default", "Open", "reply", "Reply"], timeout=0)
     wait_for(lambda: region(*POP) != base_pop, "action card visible")
-    click(800, 124, button=1)
+    click(764, 120, button=1)
     wait_for(lambda: (act_id, "reply") in action_events and (act_id, 2) in closed_events, "action button signal")
 
     action_events.clear()

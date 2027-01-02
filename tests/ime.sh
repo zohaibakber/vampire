@@ -361,7 +361,7 @@ app_scale 1.5
 WAYLAND_DISPLAY=$socket SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings >"$tmp/settings.log" 2>&1 &
 pids+=("$!")
 send "$im3_fd" "popup 120 80 ffff00ff"
-await 'the first page chosen' is_pixel 250 150 '#282829'
+await 'the first page chosen' is_pixel 270 143 '#37373B'
 xtest click $((left + 133)) $((top + 81))
 await 'im3 activated for Settings' seen im3 'im activate' 3
 await 'the popup under the search field' is_pixel 90 137 '#FF00FF'

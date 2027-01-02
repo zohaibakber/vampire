@@ -105,7 +105,7 @@ def look_for(name, min_w=480, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         out = subprocess.run(['xwininfo', '-root', '-tree'], capture_output=True).stdout.decode()
-        for m in re.finditer(r'(0x[0-9a-fA-F]+)\s+"%s":[^\n]*?(\d+)x(\d+)\+' % re.escape(name), out):
+        for m in re.finditer(r'(0x[0-9a-fA-F]+)\s+"(?:[^"\n]* - )?%s":[^\n]*?(\d+)x(\d+)\+' % re.escape(name), out):
             wid = int(m.group(1), 16)
             w = int(m.group(2))
             if w < min_w:
@@ -200,25 +200,23 @@ def send_chord(mod_ks, key_ks):
     x.XSync(d, 0)
     time.sleep(0.2)
 
-until('the accent swatch', lambda: read_pixel(set_win, 695, 319) == 0xFF617B)
-until('violet', lambda: read_pixel(set_win, 741, 319) == 0x9B7BF0)
-click(741, 319)
+until('the accent swatch', lambda: read_pixel(set_win, 649, 443) == 0xFF617B)
+until('violet', lambda: read_pixel(set_win, 703, 451) == 0xC4B0F2)
+click(703, 451)
 saved('"violet"')
 
-click(820, 355)
-until('the thumbnail', lambda: read_pixel(set_win, 741, 156) == 0xC04090)
-click(741, 156)
+until('the thumbnail', lambda: read_pixel(set_win, 736, 497) == 0xC04090)
+click(736, 497)
 saved('wallpaper =')
-click(28, 27)
 
 def assert_not_written_yet():
     txt = open(cfg_path).read()
     assert 'gap =' not in txt, f"slider wrote before release:\n{txt}"
-drag(685, 427, 790, 427, mid_check=assert_not_written_yet)
+drag(643, 603, 790, 603, mid_check=assert_not_written_yet)
 saved('gap = 32')
 
-click(80, 256)
-click(540, 182)
+click(80, 248)
+click(540, 162)
 send_chord(0xFFEB, ord('t'))
 saved('"Mod+T"')
 
@@ -256,28 +254,28 @@ first = open(cfg_path).read()
 assert first == '# Hand-written settings\n\n[theme]\naccent = "#ff617b" # my accent\n\n[custom]\nkeep = "yes"\n', first
 print("PASS: undo goes all the way back.")
 
-click(80, 76)
-until('the Light card', lambda: read_pixel(set_win, 620, 200) == 0xFCFCFD)
-click(690, 160)
+click(80, 70)
+until('the page for the look', lambda: read_pixel(set_win, 736, 497) == 0xC04090)
+click(790, 405)
 saved('appearance = "light"')
 assert 'accent = "#ff617b"' in open(cfg_path).read(), open(cfg_path).read()
-click(376, 160)
+click(734, 405)
 saved('appearance = "dark"')
 assert 'accent = "#ff617b"' in open(cfg_path).read(), open(cfg_path).read()
 for gone in ('appearance = "dark"', 'appearance = "light"'):
     send_chord(0xFFE3, ord('z'))
     until(f"undo of {gone!r}", lambda: gone not in open(cfg_path).read())
 assert open(cfg_path).read() == '# Hand-written settings\n\n[theme]\naccent = "#ff617b" # my accent\n\n[custom]\nkeep = "yes"\n', open(cfg_path).read()
-print("PASS: Dark/Light cards switch base palette while preserving accent, and undo restores cleanly.")
+print("PASS: Dark and Light switch base palette while preserving accent, and undo restores cleanly.")
 
 open(cfg_path, 'a').write('\n[session]\nautostart = ["true one", "true two"]\n')
 x.XSetInputFocus(d, vamp_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
 x.XSetInputFocus(d, set_win, 2, 0); x.XSync(d, 0); time.sleep(0.2)
-click(80, 292)
-until('both startup commands', lambda: holds(set_win, 0x9C9CA0, 820, 290, 20, 20))
-click(830, 264)
+click(80, 294)
+until('both startup commands', lambda: holds(set_win, 0x98989F, 802, 308, 20, 20))
+click(811, 271)
 saved('autostart = ["true two"]')
-click(80, 148)
+click(80, 136)
 time.sleep(0.2)
 os.kill(app_pid, 0)
 assert subprocess.run(['xwininfo', '-id', str(set_win)], capture_output=True).returncode == 0, 'Settings died'

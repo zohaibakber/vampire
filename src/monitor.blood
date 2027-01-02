@@ -1,5 +1,7 @@
 namespace vampire
 
+// System Monitor: the last minute of the processor, who has the memory, the disk and the network, and what is busiest.
+
 priv const PAST: u64 = 60
 
 struct Monitor {
@@ -7,10 +9,19 @@ struct Monitor {
     used: u64 = 0
     ticks: u64 = 0
     idle: u64 = 0
+    threads: u64 = 0
     cpu: u64 = 0
-    load: str = ""
-    uptime: u64 = 0
     past: Vec<u64> = []
+    beats: u64 = 0
+    // Degrees, where the processor tells them, and where it does.
+    heat: i32 = -1
+    heat_path: Option<str> = .None
+    received: Option<u64> = .None
+    speed: u64 = 0
+    disk_free: u64 = 0
+    disk_all: u64 = 0
+    busy: Processes = Processes {}
+    graph: Graph = Graph {}
 }
 
 priv fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
@@ -27,7 +38,9 @@ fn Monitor.memory(mut m: Monitor, text: str) {
 }
 
 fn Monitor.processor(mut m: Monitor, text: str) {
-    let row = text.splitn("\n", 2)[0].split_whitespace()
+    let lines = text.lines()
+    if lines.is_empty() { return }
+    let row = lines[0].split_whitespace()
     if row.len() < 9 || row[0] != "cpu" { return }
     let total = 0u64
     for i in 1..9 { total += number(row[i]) }
@@ -43,15 +56,52 @@ fn Monitor.processor(mut m: Monitor, text: str) {
     }
     m.ticks = total
     m.idle = idle
+    let threads = 0u64
+    for line in lines { if line.starts_with("cpu") { threads += 1 } }
+    m.threads = threads - 1
 }
 
-fn Monitor.refresh(mut m: Monitor) needs { std.sys.Fs } {
+// Bytes received on every connection but the computer's own.
+fn received_bytes(text: str) -> u64 {
+    let sum = 0u64
+    for line in text.lines() {
+        let parts = line.splitn(":", 2)
+        if parts.len() < 2 || parts[0].trim() == "lo" { continue }
+        let fields = parts[1].split_whitespace()
+        if !fields.is_empty() { sum += number(fields[0]) }
+    }
+    sum
+}
+
+priv fn find_heat() -> str needs { std.sys.Fs } {
+    for e in (std.sys.Fs.list("/sys/class/thermal") ?? Vec.new()) {
+        if !e.name.starts_with("thermal_zone") { continue }
+        let kind = (std.sys.Fs.read_text("/sys/class/thermal/${e.name}/type") ?? "").trim()
+        if kind == "x86_pkg_temp" || kind == "cpu-thermal" || kind == "TCPU" { return "/sys/class/thermal/${e.name}/temp" }
+    }
+    ""
+}
+
+fn Monitor.refresh(mut m: Monitor) needs { std.sys.Fs, Host } {
     m.memory(std.sys.Fs.read_text("/proc/meminfo") ?? "")
     m.processor(std.sys.Fs.read_text("/proc/stat") ?? "")
-    let load = std.sys.Fs.read_text("/proc/loadavg") ?? "-"
-    m.load = load.splitn(" ", 2)[0].clone()
-    let uptime = std.sys.Fs.read_text("/proc/uptime") ?? "0"
-    m.uptime = number(uptime.splitn(".", 2)[0])
+    let now = received_bytes(std.sys.Fs.read_text("/proc/net/dev") ?? "")
+    m.speed = if m.received is .Some(was) { now.saturating_sub(was) } else { 0 }
+    m.received = .Some(now)
+    // Reading every process is the larger part of the work, so it is done every second time.
+    if m.beats % 2 == 0 { m.busy.count(read_processes(), m.ticks) }
+    if m.beats % 10 == 0 {
+        if m.heat_path is .None { m.heat_path = .Some(find_heat()) }
+        let sizes: [u64; 14] = [0u64; 14]
+        if Host.disk(c"/", mut sizes) == 0 {
+            m.disk_all = sizes[1] * sizes[2]
+            m.disk_free = sizes[1] * sizes[4]
+        }
+    }
+    if m.heat_path is .Some(path) && !path.is_empty() {
+        m.heat = (number((std.sys.Fs.read_text(path) ?? "").trim()) / 1000).to_i32()
+    }
+    m.beats += 1
 }
 
 priv fn gigabytes(kib: u64) -> str {
@@ -59,56 +109,160 @@ priv fn gigabytes(kib: u64) -> str {
     "${tenths / 10}.${tenths % 10}"
 }
 
-// A large figure with what it counts beside it.
-priv fn head(c: Canvas, x: i32, y: i32, w: i32, percent: u64, name: str, about: str) needs { Host } {
-    let t = c.t
-    let big = Canvas { font: c.light ?? c.font, ..c }
-    let wide = big.figures(x, y + c.px(28) - Host.tall(big.font) / 2, t.title(), "$percent", c.px(1))
-    c.search().label(x + wide + c.px(3), y + c.px(5), t.title(), "%")
-    let left = x + std.num.max(c.px(112), wide + c.px(30))
-    c.title().words(Rect { x: left, y: y + c.px(6), w: x + w - left, h: c.px(22) }, t.title(), name)
-    c.words(Rect { x: left, y: y + c.px(27), w: x + w - left, h: c.px(20) }, t.muted, about)
+fn say_speed(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B/s" }
+    if bytes < 1_000_000 { return "${bytes / 1000} KB/s" }
+    let tenths = bytes / 100_000
+    "${tenths / 10}.${tenths % 10} MB/s"
 }
 
-fn Monitor.paint(m: Monitor, c: Canvas, area: Rect) needs { Host } {
-    let t = c.t
-    let edge = c.px(SPINE)
-    let w = std.num.min(area.w - 2 * edge, c.px(420))
-    let whole = c.px(330)
-    let history = area.h - 2 * edge >= whole
-    let h = std.num.min(area.h - 2 * edge, if history { whole } else { c.px(196) })
-    if w < c.px(150) || h < c.px(56) { return }
-    let x = area.x + (area.w - w) / 2
-    let y = area.y + (area.h - h) / 2
-    let bottom = y + h
-    head(c, x, y, w, m.cpu, "Processor", "Load ${m.load}")
-    y += c.px(66)
-    if history {
-        // The last minute, newest at the right.
-        let count = PAST.to_i32()
-        let tall = c.px(72)
-        for i in 0..count {
-            let at = x + w * i / count
-            let wide = std.num.max(1, x + w * (i + 1) / count - at - c.px(2))
-            let from = PAST.to_i32() - m.past.len().to_i32()
-            let v = if i >= from { m.past[(i - from).to_u64()].to_i32() } else { 0 }
-            let up = std.num.max(c.px(2), tall * std.num.min(v, 100) / 100)
-            let bar = Rect { x: at, y: y + tall - up, w: wide, h: up }
-            if i < from || v == 0 { c.film(bar, 1, t.track()) } else { c.round(bar, 1, if i + 1 == count { t.fill() } else { blend(t.background, t.fill(), 120) }) }
-        }
-        y += tall + c.px(22)
+// Where things are in the tile. What there is no room for is left out from the bottom up.
+@derive(Copy)
+struct MonitorPlan { left: Rect, right: Rect, graph: Rect, memory: bool, rest: bool }
+
+priv const PAD: i32 = 20
+
+priv fn monitor_plan(c: Canvas, area: Rect) -> MonitorPlan {
+    let pad = c.px(PAD)
+    let two = area.w >= c.px(540)
+    let wide = if two { (area.w - 3 * pad) * 55 / 100 } else { area.w - 2 * pad }
+    let left = Rect { x: area.x + pad, y: area.y + c.px(14), w: wide, h: area.h - c.px(14) - pad }
+    let right = if two { Rect { x: left.x + wide + pad, w: area.w - 3 * pad - wide, ..left } } else { Rect { w: 0, ..left } }
+    let rest = area.h >= c.px(340)
+    let memory = area.h >= c.px(240)
+    let below = if rest { c.px(152) } else if memory { c.px(96) } else { 0 }
+    let graph = Rect { x: left.x, y: left.y + c.px(32), w: wide, h: std.num.max(0, left.h - c.px(32) - below) }
+    MonitorPlan { left, right, graph, memory, rest }
+}
+
+fn Desktop.monitor_at(d: Desktop, at: u64) -> Option<Rect> {
+    let screen = d.screens[at]
+    if screen.fullscreen { return .None }
+    let ws = d.desks[screen.desk]
+    let i = ws.windows.find_index({ id => id == SYSTEM })?
+    .Some(d.content(ws.bounds(d.area(screen), i)?))
+}
+
+// Works the graph out again when there is a new second of it.
+fn Monitor.draw(mut m: Monitor, c: Canvas, area: Rect) needs { Host } {
+    let box = monitor_plan(c, area).graph
+    if box.w < 8 || box.h < 8 { return }
+    let shows = "${m.beats}"
+    if m.graph.fits(box.w, box.h, shows) { return }
+    let cover = Cover.blank(box.w, box.h)
+    let spots: Vec<Spot> = []
+    let (w, h) = (box.w.to_f32(), box.h.to_f32())
+    let top = c.px(8).to_f32()
+    for i in 0..m.past.len() {
+        let back = (m.past.len() - 1 - i).to_f32()
+        spots.push(Spot { x: w - back * w / (PAST - 1).to_f32(), y: top + (h - top - 2.0) * (100 - std.num.min(m.past[i], 100)).to_f32() / 100.0 })
     }
-    if y + c.px(56) > bottom { return }
-    c.rule(x, y, w)
-    y += c.px(16)
-    let percent = m.used * 100 / std.num.max(1u64, m.total)
-    head(c, x, y, w, percent, "Memory", "${gigabytes(m.used)} of ${gigabytes(m.total)} GB in use")
-    y += c.px(66)
-    c.level(Rect { x, y, w, h: c.px(4) }, percent.to_i32(), t.fill())
-    y += c.px(20)
-    if y + c.px(30) > bottom { return }
-    c.rule(x, y, w)
-    let row = Rect { x, y: y + c.px(2), w, h: c.px(ROW_TALL) }
-    c.words(row, t.text, "Running for")
-    c.caption().words_right(row, t.muted, "${m.uptime / 3600} h ${m.uptime / 60 % 60} min")
+    if spots.len() > 1 { cover.curve(spots, 1.5 * c.size.to_f32() / 14.0, 0.17) }
+    m.graph.set(c.r, cover, shows)
+}
+
+priv fn says(c: Canvas, line: Rect, name: str, about: str, figure: str) needs { Host } {
+    let t = c.t
+    let bold = c.title()
+    bold.words(line, t.text, name)
+    bold.words_right(line, t.text, figure)
+    let wide = if figure.is_empty() { 0 } else { bold.width(figure) + c.px(8) }
+    let room = line.w - wide - bold.width(name) - c.px(12)
+    if room > c.px(40) { c.words_right(Rect { x: line.x + line.w - wide - room, w: room, ..line }, t.muted, about) }
+}
+
+priv const SHADES: [u32; 3] = [255, 175, 105]
+
+fn Monitor.paint(m: Monitor, c: Canvas, area: Rect, d: Desktop) needs { Host } {
+    let t = c.t
+    let plan = monitor_plan(c, area)
+    if area.w < c.px(160) || area.h < c.px(90) { return }
+    let line = Rect { h: c.px(24), ..plan.left }
+    let threads = if m.threads == 1 { "1 thread" } else { "${m.threads} threads" }
+    says(c, line, "Processor", if m.heat > 0 { "$threads, ${m.heat}°" } else { threads }, "${m.cpu}%")
+    let box = plan.graph
+    if box.h >= c.px(24) {
+        c.well(box, 9)
+        for i in 1..4i32 { Host.fill(c.r, box.x + 1, box.y + box.h * i / 4, box.w - 2, c.hair(), t.veil(10, 14)) }
+        m.graph.paint(c, box, t.ink())
+    }
+    let y = box.y + box.h + c.px(14)
+    if plan.memory {
+        says(c, Rect { y, ..line }, "Memory", "${gigabytes(m.used)} of ${gigabytes(m.total)} GB", "")
+        m.paint_memory(c, Rect { x: box.x, y: y + c.px(29), w: box.w, h: c.px(18) }, d)
+        y += c.px(84)
+    }
+    if plan.rest {
+        let half = plan.left.w / 2
+        let free = m.disk_free / 1_000_000_000
+        for (i, name, figure, about) in [(0i32, "Disk", "$free GB free", "of ${m.disk_all / 1_000_000_000}"), (1, "Network", say_speed(m.speed), "down")] {
+            let b = Rect { x: plan.left.x + i * half, y, w: half - c.px(8), h: c.px(18) }
+            c.caption().words(b, t.muted, name)
+            let under = Rect { y: y + c.px(19), h: c.px(22), ..b }
+            let bold = c.title()
+            bold.words(under, t.text, figure)
+            let wide = bold.width(figure) + c.px(6)
+            c.caption().words(Rect { x: under.x + wide, y: under.y + c.px(1), w: under.w - wide, h: under.h }, t.muted, about)
+        }
+    }
+    if plan.right.w > 0 { m.paint_busiest(c, plan.right, d) }
+}
+
+// The two apps with the most memory, and everything else together.
+priv fn Monitor.paint_memory(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs { Host } {
+    let t = c.t
+    c.well(b, 6)
+    if m.total == 0 { return }
+    let parts: Vec<(str, u64)> = []
+    let left = m.used
+    for _ in 0..2u64 {
+        let best = Option<u64>.None
+        for i in 0..m.busy.list.len() {
+            let it = m.busy.list[i]
+            if parts.find_index({ p => p.0 == it.name }) is .Some(_) { continue }
+            if best is .None || it.memory > m.busy.list[best ?? 0].memory { best = .Some(i) }
+        }
+        let .Some(i) = best else { break }
+        let much = std.num.min(m.busy.list[i].memory, left)
+        parts.push((m.busy.list[i].name.clone(), much))
+        left -= much
+    }
+    parts.push(("Everything else", left))
+    let room = b.w - c.px(4)
+    let x = b.x + c.px(2)
+    let key_x = b.x
+    for i in 0..parts.len() {
+        let wide = (room.to_u64() * parts[i].1 / m.total).to_i32()
+        let ink = SHADES[i + 3 - parts.len()] << 24 | t.ink()
+        if wide > c.px(2) { c.film(Rect { x, y: b.y + c.px(2), w: wide - std.num.max(1, c.px(1)), h: b.h - 2 * c.px(2) }, if i == 0 { 4 } else { 2 }, ink) }
+        x += wide
+        let name = if i + 1 == parts.len() { parts[i].0.clone() } else { d.owner(parts[i].0, "").name }
+        let small = c.caption()
+        let words = std.num.min(small.width(name), c.px(120))
+        if key_x + words + c.px(12) > b.x + b.w { break }
+        c.film(Rect { x: key_x, y: b.y + b.h + c.px(13), w: c.px(7), h: c.px(7) }, 2, ink)
+        small.words(Rect { x: key_x + c.px(12), y: b.y + b.h + c.px(7), w: words + 1, h: c.px(19) }, t.muted, name)
+        key_x += words + c.px(28)
+    }
+}
+
+priv fn Monitor.paint_busiest(m: Monitor, c: Canvas, b: Rect, d: Desktop) needs { Host } {
+    let t = c.t
+    c.title().words(Rect { h: c.px(24), ..b }, t.text, "Busiest")
+    let step = c.px(30)
+    let rows = std.num.min(m.busy.list.len(), std.num.max(0, (b.h - c.px(30)) / step).to_u64())
+    let most = if rows > 0 { std.num.max(70, m.busy.list[0].part) } else { 70 }
+    for i in 0..rows {
+        let it = m.busy.list[i]
+        let line = Rect { x: b.x, y: b.y + c.px(30) + i.to_i32() * step, w: b.w, h: step }
+        let owner = d.owner(it.name, "")
+        c.owner_icon(Rect { w: c.px(18), ..line }, 18, owner)
+        let figure = "${it.part / 10}.${it.part % 10}%"
+        c.firm().words_right(line, t.muted, figure)
+        let bar = Rect { x: line.x + line.w - c.px(94), y: line.y + (step - c.px(3)) / 2, w: c.px(46), h: std.num.max(2, c.px(3)) }
+        c.pill(bar, t.track())
+        let full = (bar.w.to_u64() * it.part / most).to_i32()
+        if it.part > 0 { c.pill(Rect { w: std.num.max(bar.h, full), ..bar }, 0xFF000000 | t.ink()) }
+        c.words(Rect { x: line.x + c.px(27), w: bar.x - line.x - c.px(36), ..line }, if it.part > 0 { t.text } else { t.body() }, owner.name)
+    }
 }

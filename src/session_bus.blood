@@ -242,14 +242,14 @@ fn SessionBus.publish(mut b: SessionBus, look: Appearance, q: Queue) -> bool nee
 fn setting_tokens(look: Appearance, key: u64, variant: bool) -> Vec<str> {
     let value: Vec<str> = match key {
         0 => ["u", if look.dark { "1" } else { "2" }],
-        1 => ["(ddd)", channel(look.accent, 16), channel(look.accent, 8), channel(look.accent, 0)],
+        1 => ["(ddd)", shade(look.accent, 16), shade(look.accent, 8), shade(look.accent, 0)],
         3 => ["u", if look.reduce { "1" } else { "0" }],
         _ => ["u", "0"],
     }
     if variant { value } else { value.slice(1, value.len()) }
 }
 
-priv fn channel(rgb: u32, shift: u32) -> str { "${((rgb >> shift) & 255).to_f64() / 255.0}" }
+priv fn shade(rgb: u32, shift: u32) -> str { "${((rgb >> shift) & 255).to_f64() / 255.0}" }
 
 priv fn wanted(pattern: str) -> bool {
     pattern.is_empty() || pattern == "*" || pattern == APPEARANCE || (pattern.ends_with(".*") && APPEARANCE.starts_with(pattern[..pattern.len() - 1]))

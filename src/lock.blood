@@ -1,0 +1,144 @@
+namespace vampire
+
+// The lock screen and the sign-in before the desktop: the time and what is typed share one edge, low on the left, and the
+// rest is wallpaper.
+
+priv const SIDE: i32 = 56
+priv const FIELD_WIDE: i32 = 316
+priv const FIELD_TALL: i32 = 44
+
+// Words being typed, or dots when they are secret.
+fn typed_in(c: Canvas, b: Rect, text: str, empty: str, secret: bool, typing: bool) needs { Host } {
+    let words = Canvas { ..c }
+    let end = b.x
+    if secret {
+        let dot = c.px(7)
+        let step = c.px(13)
+        let count = 0i32
+        for _ in text.chars() { count += 1 }
+        let fit = std.num.max(1, (b.w - c.px(8)) / step)
+        let shown = std.num.min(count, fit)
+        for i in 0..shown { c.pill(Rect { x: b.x + i * step, y: b.y + (b.h - dot) / 2, w: dot, h: dot }, 0xFF000000 | c.t.text) }
+        end += shown * step
+    } else if !text.is_empty() {
+        let wide = std.num.min(b.w - c.px(4), words.width(text))
+        words.label_tail(b.x, b.y + (b.h - Host.tall(words.font)) / 2, b.w - c.px(4), c.t.text, text)
+        end += wide + c.px(1)
+    }
+    if text.is_empty() { words.words(Rect { x: b.x + if typing { c.px(5) } else { 0 }, ..b }, c.t.muted, empty) }
+    if typing { c.caret(end, b, 18) }
+}
+
+fn Desktop.lock_power(d: Desktop, w: i32, h: i32) -> Rect { Rect { x: w - d.px(SIDE + 30), y: h - d.px(98), w: d.px(40), h: d.px(40) } }
+
+// Large letters start a little inside their box. This is where their ink begins, so that it can stand on an edge.
+priv fn Canvas.ink_from(c: Canvas, s: str) -> i32 needs { Host } {
+    let (left, right, low, high, step) = (0i32, 0i32, 0i32, 0i32, 0i32)
+    for letter in s.chars() {
+        if Host.letter(c.font, letter, mut left, mut right, mut low, mut high, mut step) { return left }
+        break
+    }
+    0
+}
+
+priv fn time_and_date(c: Canvas, d: Desktop, x: i32, y: i32, room: i32) needs { Host } {
+    let ink = c.t.text
+    let time = d.clock_face.time
+    let big = Canvas { font: c.big ?? c.font, ..c }
+    let date = c.page_title()
+    let tight = c.px(7)
+    if y - c.px(200) < c.px(20) || big.figures_width(time, tight) > room {
+        date.label(x - date.ink_from(time), y - c.px(62), ink, "$time   ${d.clock_face.long_date}")
+        return
+    }
+    let _ = big.figures(x - big.ink_from(time), y - c.px(94) - Host.tall(big.font) / 2, ink, time, tight)
+    date.label(x - date.ink_from(d.clock_face.long_date), y - c.px(180) - Host.tall(date.font) / 2, blend(c.t.muted, ink, 190), d.clock_face.long_date)
+}
+
+fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } {
+    let t = c.t
+    if d.overlay == .Asleep {
+        c.fill(0, 0, w, h, 0x000000)
+        c.label_mid(w / 2, h / 2, 0x55555A, "Asleep, but only simulated. Press any key.")
+        return
+    }
+    c.fill(0, 0, w, h, t.canvas())
+    c.backdrop(w, h)
+    let shade = std.num.min(h, c.px(420))
+    Host.slope(c.r, 0, h - shade, w, shade, 0, if t.light() { 0x00F4F4F6 } else { 0 }, if t.light() { 0x66F4F4F6 } else { 0x8C000000 })
+    let side = std.num.min(c.px(SIDE), w / 16)
+    let box = Rect { x: side, y: h - c.px(100), w: std.num.min(c.px(FIELD_WIDE), w - 2 * side), h: c.px(FIELD_TALL) }
+    time_and_date(c, d, side, box.y + c.px(22), w - 2 * side)
+    d.lock_status(c, w - side)
+    if !here { return }
+    let words = c.firm()
+    let under = Rect { x: side, y: box.y + box.h + c.px(8), w: w - 2 * side, h: c.px(22) }
+    if d.overlay == .Locked && !d.standalone {
+        c.field_ground(box)
+        words.words(box.pad(c.px(16)), t.muted, "Press Return to unlock")
+        c.cap(Rect { x: box.x + box.w - c.px(35), y: box.y + c.px(11), w: c.px(22), h: c.px(22) })
+        words.words(under, blend(t.muted, t.text, 90), "Vampire runs in a window here, so this lock asks for no password.")
+        return
+    }
+    if !d.overlay.secure() { return }
+    let l = d.login
+    c.field_ground(box)
+    let inside = Rect { x: box.x + c.px(16), w: box.w - c.px(62), ..box }
+    if l.naming { typed_in(c, inside, l.user, "User name", false, !l.busy()) }
+    else { typed_in(c, inside, l.secret, "Password", true, !l.busy()) }
+    c.cap(Rect { x: box.x + box.w - c.px(35), y: box.y + c.px(11), w: c.px(22), h: c.px(22) })
+    let beside = Rect { x: box.x + box.w + c.px(18), w: std.num.max(0, w - side - box.x - box.w - c.px(18)), ..box }
+    if !l.naming { words.words(beside, blend(t.muted, t.text, 170), l.user) }
+    let line = if !l.status.is_empty() { l.status.clone() } else if Host.caps() { "Caps Lock is on" } else { "" }
+    words.words(under, if l.status.is_empty() || l.busy() { blend(t.muted, t.text, 120) } else { t.text }, line)
+    if d.greeter { d.sign_in_choices(c, w, h, l) }
+}
+
+// What is typed into stands on the wallpaper itself, so it brings its own ground.
+priv fn Canvas.field_ground(c: Canvas, b: Rect) needs { Host } {
+    let light = c.t.light()
+    c.shadow(b, 12, 8, 28, if light { 31 } else { 115 })
+    c.film(b, 12, if light { 0xEBFFFFFF } else { 0xE60B0B0D })
+    c.ring(b, c.px(12), c.hair(), if light { 0x1F101018 } else { 0x21FFFFFF })
+}
+
+priv fn Canvas.cap(c: Canvas, b: Rect) needs { Host } {
+    c.key(b, R_CAP + 1)
+    c.icon(b, 13, c.t.body(), .Enter)
+}
+
+// Wi-Fi and the battery, in the corner where the desktop has them.
+priv fn Desktop.lock_status(d: Desktop, c: Canvas, edge: i32) needs { Host } {
+    let g = d.gauges
+    let right = edge
+    let ink = blend(c.t.muted, c.t.text, 180)
+    let line = Rect { x: right, y: c.px(40), w: 0, h: c.px(26) }
+    if g.charge >= 0 {
+        c.battery(right - c.px(26), line, g.charge, g.charging, ink)
+        let words = c.firm()
+        let said = "${g.charge}%"
+        words.words_right(Rect { x: 0, w: right - c.px(33), ..line }, ink, said)
+        right -= c.px(33) + words.width(said) + c.px(18)
+    }
+    if !g.network.is_empty() && g.network != "Offline" { c.icon(Rect { x: right - c.px(18), w: c.px(18), ..line }, 17, ink, .Network) }
+}
+
+// Before the desktop there is more to choose: another name, what to start, and turning the computer off.
+priv fn Desktop.sign_in_choices(d: Desktop, c: Canvas, w: i32, h: i32, l: Login) needs { Host } {
+    let t = c.t
+    let b = d.lock_power(w, h)
+    let over = d.hover == (.Show { overlay: .Power })
+    if over { c.film(b, R_CONTROL, t.veil(28, 20)) }
+    c.icon(b, 18, if over { t.text } else { t.body() }, .Power)
+    let right = b.x - c.px(14)
+    let words = c.firm()
+    let choices: Vec<(str, str)> = []
+    if l.session < l.sessions.len() && w >= c.px(900) { choices.push((l.sessions[l.session].name.clone(), "F2")) }
+    if w >= c.px(1040) { choices.push(("Another name", "Tab")) }
+    for (does, chord) in choices {
+        let x = c.keys(right, b, chord) - c.px(8)
+        let wide = words.width(does)
+        words.words(Rect { x: x - wide, w: wide + 1, ..b }, blend(t.muted, t.text, 120), does)
+        right = x - wide - c.px(22)
+    }
+}

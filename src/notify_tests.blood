@@ -103,8 +103,8 @@ test "clicks invoke default action, button action, or dismiss" {
         id: 10, summary: "msg", body: "hi",
         actions: [NoticeAction { key: "default", label: "Open" }, NoticeAction { key: "reply", label: "Reply" }],
     }, -1, 0)
-    let card = n.popup_rect(area, 0)
-    let btn = n.action_rect(card, 1, 0)
+    let card = n.card_rect(area)
+    let btn = n.action_rect(card, 0)
     assert n.hit_click(area, btn.x + 4, btn.y + 4, 272) == .Invoke { id: 10, key: "reply", remote: true }
     assert n.popups.is_empty()
 
@@ -112,11 +112,11 @@ test "clicks invoke default action, button action, or dismiss" {
         id: 11, summary: "open me",
         actions: [NoticeAction { key: "default", label: "Open" }],
     }, -1, 0)
-    let card2 = n.popup_rect(area, 0)
+    let card2 = n.card_rect(area)
     assert n.hit_click(area, card2.x + 10, card2.y + 10, 272) == .Invoke { id: 11, key: "default", remote: true }
 
     let _ = n.receive(Notice { id: 12, summary: "plain" }, -1, 0)
-    let card3 = n.popup_rect(area, 0)
+    let card3 = n.card_rect(area)
     assert n.hit_click(area, card3.x + 10, card3.y + 10, 273) == .Dismiss { id: 12, remote: true }
 }
 

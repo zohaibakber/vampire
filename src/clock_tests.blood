@@ -12,6 +12,8 @@ test "the clock refreshes on a date or format change even at the same minute" {
         assert face.update(local_now(), true) && face.long_date == "Friday 2 January"
         std.sys.Clock.TestControl.advance(std.time.seconds(12 * 3600 + 60))
         assert face.update(local_now(), false) && face.time == "12:01 PM"
+        assert face.later(75) == "1:16 PM" && face.later(13 * 60) == "1:01 AM" && face.later(-1) == "" && face.hour_name(0) == "12 AM"
+        assert face.update(local_now(), true) && face.later(13 * 60) == "01:01" && face.hour_name(7) == "07"
     }
 }
 

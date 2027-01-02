@@ -265,7 +265,7 @@ fn Notices.has_unread(n: Notices) -> bool { n.unread > 0 }
 
 fn Notices.rows(n: Notices) -> Vec<Row> {
     let out: Vec<Row> = [
-        Row { title: "Do not disturb", detail: if n.quiet { "" } else { "Off" }, on: n.quiet, icon: .Some(.Moon) },
+        Row { title: "Do not disturb", switch: true, on: n.quiet, icon: .Some(.Moon) },
         Row { title: "Clear all", detail: if n.history.is_empty() { "Nothing to clear" } else { "${n.history.len()}" }, icon: .Some(.Close) },
     ]
     for h in n.history {
@@ -348,51 +348,52 @@ priv fn has_default_action(note: Notice) -> bool {
 
 priv fn Notices.px(n: Notices, value: i32) -> i32 { pixels(n.size, value) }
 
-priv fn Notices.tall(n: Notices, idx: u64) -> i32 { n.px(if card_action_count(n.popups[idx]) > 0 { 104 } else { 72 }) }
-
-fn Notices.popup_rect(n: Notices, area: Rect, idx: u64) -> Rect {
-    let w = std.num.min(n.px(360), area.w - n.px(16))
+// One card shows at a time, the newest. Those before it peep out from behind, and come forward as it leaves.
+fn Notices.card_rect(n: Notices, area: Rect) -> Rect {
+    let count = if n.popups.is_empty() { 0 } else { card_action_count(n.popups[0]) }
+    let w = std.num.min(n.px(364), area.w - n.px(16))
     let edge = n.px(4)
-    let y = area.y + edge + n.px(4)
-    for i in 0..idx { y += n.tall(i) + n.px(10) }
-    Rect { x: area.x + area.w - w - edge, y, w, h: n.tall(idx) }
+    Rect { x: area.x + area.w - w - edge, y: area.y + edge + n.px(2), w, h: n.px(if count > 0 { 106 } else { 68 }) }
 }
 
-fn Notices.action_rect(n: Notices, card: Rect, count: u64, i: u64) -> Rect {
-    let gap = n.px(8)
-    let bw = std.num.min(n.px(136), (card.w - n.px(76) - gap * (count.to_i32() - 1)) / count.to_i32())
-    Rect { x: card.x + n.px(60) + i.to_i32() * (bw + gap), y: card.y + n.px(64), w: bw, h: n.px(28) }
+fn Notices.action_rect(n: Notices, card: Rect, i: u64) -> Rect {
+    let gap = n.px(4)
+    let x = card.x + n.px(62)
+    let at = 0u64
+    for a in n.popups[0].actions {
+        if a.key == "default" { continue }
+        // Wide enough for its words in any font, without measuring them each time the pointer moves.
+        let wide = std.num.min(n.px(26) + a.label.len().to_i32() * n.px(7), card.x + card.w - n.px(14) - x)
+        if at == i { return Rect { x, y: card.y + n.px(66), w: std.num.max(0, wide), h: n.px(28) } }
+        x += wide + gap
+        at += 1
+    }
+    Rect { x, y: card.y, w: 0, h: 0 }
 }
 
 fn Notices.hit_click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> ClickOutcome {
     if n.hidden || (code != 272 && code != 273) { return .Miss }
-    for i in 0..n.popups.len() {
-        let card = n.popup_rect(area, i)
-        if card.y + card.h > area.y + area.h { break }
-        if !card.contains(x, y) { continue }
-        let id = n.popups[i].id
-        let remote = n.popups[i].remote
-        if code == 272 {
-            let count = card_action_count(n.popups[i])
-            let slot = 0u64
-            for a in n.popups[i].actions {
-                if a.key == "default" || slot >= MAX_CARD_ACTIONS { continue }
-                if n.action_rect(card, count, slot).contains(x, y) {
-                    let key = a.key.clone()
-                    let _ = n.popups.try_remove(i)
-                    return .Invoke { id, key, remote }
-                }
-                slot += 1
+    let card = n.card_rect(area)
+    if n.popups.is_empty() || !card.contains(x, y) { return .Miss }
+    let (id, remote) = (n.popups[0].id, n.popups[0].remote)
+    if code == 272 {
+        let slot = 0u64
+        for a in n.popups[0].actions {
+            if a.key == "default" || slot >= MAX_CARD_ACTIONS { continue }
+            if n.action_rect(card, slot).contains(x, y) {
+                let key = a.key.clone()
+                let _ = n.popups.try_remove(0)
+                return .Invoke { id, key, remote }
             }
-            if has_default_action(n.popups[i]) {
-                let _ = n.popups.try_remove(i)
-                return .Invoke { id, key: "default", remote }
-            }
+            slot += 1
         }
-        let _ = n.popups.try_remove(i)
-        return .Dismiss { id, remote }
+        if has_default_action(n.popups[0]) {
+            let _ = n.popups.try_remove(0)
+            return .Invoke { id, key: "default", remote }
+        }
     }
-    .Miss
+    let _ = n.popups.try_remove(0)
+    .Dismiss { id, remote }
 }
 
 fn Notices.media(mut n: Notices, cmd: Media) {
@@ -445,33 +446,41 @@ fn Notices.click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> bool 
 fn Notices.paint(n: Notices, c: Canvas, area: Rect, d: Desktop) needs { Host } {
     if n.hidden || n.popups.is_empty() { return }
     let t = c.t
-    for i in 0..n.popups.len() {
-        let note = n.popups[i]
-        let card = n.popup_rect(area, i)
-        if card.y + card.h > area.y + area.h { break }
-        c.card(card, R_CARD)
-        let face = Rect { x: card.x + n.px(14), y: card.y + n.px(14), w: n.px(34), h: n.px(34) }
-        if note.urgency == URGENCY_CRITICAL { c.disc(face, 34, .Info) }
-        else if !note.remote { c.disc(face, 34, .Mark) }
-        else {
-            let owner = d.owner(note.app, note.app)
-            c.badge(face, 34, owner.badge, owner.name)
-        }
-        let title = if !note.summary.is_empty() { note.summary } else { note.app }
-        let count = card_action_count(note)
-        let lone = note.body.is_empty() && count == 0
-        let x = card.x + n.px(60)
-        let room = card.w - n.px(76)
-        let line = Rect { x, y: if lone { card.y } else { card.y + n.px(12) }, w: room, h: if lone { card.h } else { n.px(22) } }
-        c.title().words(line, t.title(), title)
-        if !note.body.is_empty() { c.caption().words(Rect { y: card.y + n.px(33), h: n.px(20), ..line }, blend(t.muted, t.text, 128), note.body) }
-        let slot = 0u64
-        for a in note.actions {
-            if a.key == "default" || slot >= MAX_CARD_ACTIONS { continue }
-            let b = n.action_rect(card, count, slot)
-            c.film(b, R_CONTROL, if slot == 0 { t.veil(33, 20) } else { t.veil(18, 12) })
-            c.firm().words_mid(b.pad(n.px(8)), if slot == 0 { t.title() } else { t.text }, a.label)
-            slot += 1
-        }
+    let card = n.card_rect(area)
+    let behind = std.num.min(n.popups.len() - 1, 2u64).to_i32()
+    for i in 0..behind {
+        let k = behind - i
+        let b = Rect { x: card.x + k * n.px(11), y: card.y + card.h - n.px(30) + k * n.px(8), w: card.w - 2 * k * n.px(11), h: n.px(30) }
+        c.card(b, 14)
+        c.film(b, 14, if t.light() { 0x0C101018 } else { 0x28000000 })
     }
+    c.floating(card, R_CARD)
+    let note = n.popups[0]
+    let face = Rect { x: card.x + n.px(15), y: card.y + n.px(16), w: n.px(36), h: n.px(36) }
+    if note.remote && note.urgency != URGENCY_CRITICAL { c.owner_icon(face, 36, d.owner(note.app, note.app)) }
+    else {
+        c.key(inset(face, n.px(1)), 9)
+        if note.remote { c.icon(face, 19, t.danger(), .Info) } else { c.icon(face, 18, t.text, .Mark) }
+    }
+    let count = card_action_count(note)
+    let line = Rect { x: card.x + n.px(63), y: card.y + n.px(14), w: card.w - n.px(78), h: n.px(20) }
+    if note.body.is_empty() && count == 0 { line = Rect { y: card.y, h: card.h, ..line } }
+    c.title().words(line, t.text, if !note.summary.is_empty() { note.summary } else { note.app })
+    if !note.body.is_empty() { c.firm().words(Rect { y: card.y + n.px(34), ..line }, t.body(), note.body) }
+    for slot in 0..count {
+        let b = n.action_rect(card, slot)
+        let label = n.card_action(slot)
+        if slot == 0 { c.key(b, R_CONTROL) }
+        c.firm().words_mid(b.pad(n.px(6)), if slot == 0 { t.text } else { t.muted }, label)
+    }
+}
+
+priv fn Notices.card_action(n: Notices, slot: u64) -> str {
+    let at = 0u64
+    for a in n.popups[0].actions {
+        if a.key == "default" { continue }
+        if at == slot { return a.label.clone() }
+        at += 1
+    }
+    ""
 }

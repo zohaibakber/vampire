@@ -42,6 +42,7 @@ extern service Host {
     fn clip(r: Renderer, rect: ClipRect) -> bool = "SDL_SetRenderClipRect"
     fn copy(text: [u8]) -> bool = "text_copy"
     fn paste() -> std.ffi.CStr = "text_paste"
+    fn retitle(win: Window, @ptr title: [u8]) -> bool = "SDL_SetWindowTitle"
     fn minimum(win: Window, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
     fn destroy_window(win: Window) = "SDL_DestroyWindow"
     fn renderer(win: Window, name: Option<std.ffi.CStr>) -> Option<Renderer> = "SDL_CreateRenderer"
@@ -55,6 +56,8 @@ extern service Host {
     fn usual_text(size: i32) = "vp_usual_text"
 
     fn standalone() -> bool = "vp_standalone"
+    // The system fills in eleven numbers and a little room after them.
+    fn disk(path: std.ffi.CStr, @ptr mut out: [u64]) -> i32 = "statvfs"
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn ticks() -> u64 = "SDL_GetTicks"
@@ -81,13 +84,14 @@ extern service Host {
     fn font_families() -> std.ffi.CStr = "font_families"
     fn free_font_families() = "font_families_free"
     fn tall(f: Font) -> i32 = "TTF_GetFontHeight"
+    fn letter(f: Font, code: u32, mut left: i32, mut right: i32, mut low: i32, mut high: i32, mut step: i32) -> bool = "TTF_GetGlyphMetrics"
     fn measure(f: Font, s: [u8], max: i32, mut w: i32, mut len: u64) -> bool = "TTF_MeasureString"
     fn heading(family: [u8], size: f32) -> Option<Font> = "font_heading"
     fn medium(family: [u8], size: f32) -> Option<Font> = "font_medium"
-    fn display(family: [u8], size: f32) -> Option<Font> = "font_display"
-    fn figures(family: [u8], size: f32) -> Option<Font> = "font_figures"
+    fn display(family: [u8], size: f32, fallbacks: bool) -> Option<Font> = "font_display"
     fn keycaps(family: [u8], size: f32) -> Option<Font> = "font_keys"
-    fn folds(r: Renderer, w: i32, h: i32, light: bool) -> Option<Texture> = "picture_folds"
+    fn upload(t: Texture, part: Option<std.ffi.Ptr<ClipRect>>, @ptr pixels: [u32], pitch: i32) -> bool = "SDL_UpdateTexture"
+    fn opaque(t: Texture, mode: u32) -> bool = "SDL_SetTextureBlendMode"
     fn shadow(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, spread: i32, argb: u32) = "scene_shadow"
     fn rim(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, thick: i32, reach: i32, top: u32, low: u32) = "scene_rim"
     fn slope(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, top: u32, low: u32) = "scene_slope"
@@ -95,6 +99,7 @@ extern service Host {
     fn badge(r: Renderer, which: i32, x: i32, y: i32, side: i32) = "scene_badge"
     fn round_box(r: Renderer, x: i32, y: i32, w: i32, h: i32, radius: i32, argb: u32) = "scene_round"
     fn symbol(r: Renderer, x: i32, y: i32, side: i32, path: [u8], rgb: u32) = "scene_symbol"
+    fn tint(r: Renderer, t: Texture, x: i32, y: i32, w: i32, h: i32, version: u64, rgb: u32) = "scene_tint"
     fn opacity(alpha: u32) = "scene_opacity"
     fn dim(by: u32) = "scene_dim"
     fn close_font(f: Font) = "font_close"
@@ -113,8 +118,10 @@ struct Canvas {
     lead: Option<Font> = .None
     small: Option<Font> = .None
     caps: Option<Font> = .None
+    page: Option<Font> = .None
+    figure: Option<Font> = .None
+    sum: Option<Font> = .None
     big: Option<Font> = .None
-    light: Option<Font> = .None
     wallpaper: Option<Texture> = .None
 }
 

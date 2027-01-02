@@ -3,28 +3,30 @@ namespace vampire
 // Seven colours. style.blood works out every other one from these.
 @derive(Copy, Eq, Show)
 struct Theme {
-    background: u32 = 0x0F0F10
-    surface: u32 = 0x1A1A1B
-    raised: u32 = 0x272728
-    line: u32 = 0x222223
-    text: u32 = 0xE8E8EA
-    muted: u32 = 0x8E8E93
-    accent: u32 = 0x4C94FF
+    background: u32 = 0x131314
+    surface: u32 = 0x1E1E20
+    raised: u32 = 0x343438
+    line: u32 = 0x2A2A2D
+    text: u32 = 0xF1F1F3
+    muted: u32 = 0x98989F
+    accent: u32 = 0xA9BEF5
 }
 
 const PALE: Theme = Theme {
-    background: 0xFCFCFD, surface: 0xFFFFFF, raised: 0xEDEDF0, line: 0xE9E9EB, text: 0x1D1D20, muted: 0x6E6E74, accent: 0x1A73E8
+    background: 0xFAFAFB, surface: 0xFCFCFD, raised: 0xFFFFFF, line: 0xE4E4E8, text: 0x17171A, muted: 0x66666E, accent: 0x3F5FC4
 }
 
 // Each accent with its partner for the light look, where the brighter one would be hard to see.
 const ACCENTS: [(str, u32, u32); 6] = [
-    ("blue", 0x4C94FF, 0x1A73E8), ("violet", 0x9B7BF0, 0x7752DB), ("pink", 0xE56BA2, 0xC93A7C),
-    ("orange", 0xF08A4B, 0xC4581A), ("green", 0x55B97A, 0x24844B), ("graphite", 0x8E9096, 0x63656B),
+    ("blue", 0xA9BEF5, 0x3F5FC4), ("violet", 0xC4B0F2, 0x6E4DB8), ("pink", 0xF0AFC6, 0xB23A6E),
+    ("orange", 0xF0B894, 0xB0541F), ("green", 0x9DD3B2, 0x2C7A4C), ("graphite", 0xC9C9CF, 0x55555C),
 ]
 
-// The six colour themes Vampire had before it had one look: background, surface, raised, line, text, muted and accent.
+// The looks Vampire had before this one: background, surface, raised, line, text, muted and accent.
 // Settings that still hold one of them get today's dark or light.
-priv const FORMER: [[u32; 7]; 6] = [
+priv const FORMER: [[u32; 7]; 8] = [
+    [0x0F0F10, 0x1A1A1B, 0x272728, 0x222223, 0xE8E8EA, 0x8E8E93, 0x4C94FF],
+    [0xFCFCFD, 0xFFFFFF, 0xEDEDF0, 0xE9E9EB, 0x1D1D20, 0x6E6E74, 0x1A73E8],
     [0x110F15, 0x18151F, 0x231F29, 0x39333F, 0xF6EEF0, 0xB3A5AF, 0xFF617B],
     [0x0F141B, 0x161D27, 0x1F2937, 0x334155, 0xF1F5F9, 0x94A3B8, 0x38BDF8],
     [0x101714, 0x17211C, 0x212F28, 0x354A3F, 0xEEF6F1, 0x9CB5A7, 0x4ADE80],

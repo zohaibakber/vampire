@@ -1,0 +1,102 @@
+namespace vampire
+
+// How full the battery was through the day, so the quick panel can draw it. Only the hour and the percentage are kept.
+
+@derive(Copy, Eq, Show)
+struct Mark { minute: i64, percent: i32 }
+
+priv const DAY: i64 = 24 * 60
+// The graph shows half a day behind and a quarter ahead.
+const BEHIND: i64 = 12 * 60
+const AHEAD: i64 = 6 * 60
+
+@derive(Eq, Show)
+struct ChargeLog { marks: Vec<Mark> = [], path: str = "" }
+
+fn ChargeLog.read(text: str, now: i64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for line in text.lines() {
+        let parts = line.split_whitespace()
+        if parts.len() != 2 { continue }
+        let minute = std.num.parse_i64(parts[0]) ?? 0
+        let percent = std.num.parse_i32(parts[1]) ?? -1
+        let after = out.is_empty() || minute >= out[out.len() - 1].minute
+        if after && minute > now - DAY && minute <= now && percent >= 0 && percent <= 100 { out.push(Mark { minute, percent }) }
+    }
+    out
+}
+
+// True when there is something new to keep.
+fn ChargeLog.note(mut log: ChargeLog, now: i64, percent: i32) -> bool {
+    if percent < 0 { return false }
+    let n = log.marks.len()
+    if n > 0 && log.marks[n - 1].percent == percent { return false }
+    // The level held until now, and did not drift here from where it last changed.
+    if n > 0 && now - log.marks[n - 1].minute > 1 && now - log.marks[n - 1].minute < 120 { log.marks.push(Mark { minute: now - 1, percent: log.marks[n - 1].percent }) }
+    log.marks.push(Mark { minute: now, percent })
+    let kept = [m for m in log.marks if m.minute > now - DAY]
+    log.marks = kept
+    true
+}
+
+fn ChargeLog.text(log: ChargeLog) -> str {
+    let out = ""
+    for m in log.marks { out.push("${m.minute} ${m.percent}\n") }
+    out
+}
+
+fn ChargeLog.open(mut log: ChargeLog, now: i64) needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/state"
+    if !home.starts_with("/") { return }
+    log.path = "$home/vampire/battery"
+    log.marks = ChargeLog.read(std.sys.Fs.read_text(log.path) ?? "", now)
+}
+
+fn ChargeLog.keep(mut log: ChargeLog) needs { std.sys.Fs } {
+    if log.path.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(log.path) ?? "/")?
+        std.sys.write_text(log.path, log.text())?
+    } catch {
+        // The day is only a picture: without a place to keep it, it starts again at the next start.
+        std.sys.IoError { .. } => { log.path = "" }
+    }
+}
+
+// When the battery will be empty or full, if it says so itself.
+fn Gauges.ends(g: Gauges) -> Option<(i64, i32)> {
+    if g.minutes < 0 || (g.plugged && !g.charging) { return .None }
+    .Some((g.minutes.to_i64(), if g.charging { 100 } else { 0 }))
+}
+
+priv fn day_spot(m: Mark, now: i64, wide: f32, top: f32, tall: f32) -> Spot {
+    Spot { x: wide * (m.minute - now + BEHIND).to_f32(), y: top + tall * (100 - m.percent).to_f32() / 100.0 }
+}
+
+// The day as a picture, and where now lies across it.
+fn charge_cover(w: i32, h: i32, scale: f32, marks: [Mark], now: i64, percent: i32, ends: Option<(i64, i32)>) -> Cover {
+    let c = Cover.blank(w, h)
+    let wide = w.to_f32() / (BEHIND + AHEAD).to_f32()
+    let (top, tall) = (9.0 * scale, h.to_f32() - 27.0 * scale)
+    let spots: Vec<Spot> = []
+    for i in 0..marks.len() {
+        if marks[i].minute >= now { continue }
+        // One spot before the left edge keeps the line running in from it.
+        if i + 1 < marks.len() && marks[i + 1].minute < now - BEHIND { continue }
+        spots.push(day_spot(marks[i], now, wide, top, tall))
+    }
+    let here = day_spot(Mark { minute: now, percent }, now, wide, top, tall)
+    spots.push(here)
+    c.curve(spots, 1.75 * scale, 0.20)
+    if ends is .Some((minutes, level)) {
+        let end = day_spot(Mark { minute: now + std.num.max(1i64, minutes), percent: level }, now, wide, top, tall)
+        c.dashes(here, end, 1.5 * scale, 2.5 * scale, 4.0 * scale, 0.42)
+    }
+    c
+}
+
+fn Desktop.remember_charge(mut d: Desktop) needs { std.sys.Fs, std.sys.Env } {
+    if d.gauges.charge < 0 { return }
+    if d.charges.path.is_empty() { d.charges.open(d.clock_face.minute) }
+    if d.charges.note(d.clock_face.minute, d.gauges.charge) { d.charges.keep() }
+}

@@ -57,7 +57,7 @@ test "a full battery on mains gives no time and no made-up facts" {
         let b = read_battery("/fake/sys")
         assert b.present && b.percent == 100 && b.state == .Idle && b.minutes == -1 && b.health == 96
         assert format_battery(b) == "100%"
-        assert Gauges.of(b).power_words() == ("Fully charged", "On mains power")
+        assert Gauges.of(b).power_words("22:45") == ("Fully charged", "on mains power")
     }
 }
 
@@ -138,7 +138,7 @@ test "a battery only shows what the system reports" {
         put_file(base, "capacity", "63\n")?
         let plain = read_battery("/fake/sys")
         assert plain.present && plain.percent == 63 && plain.minutes == -1 && plain.health == -1
-        assert Gauges.of(plain).power_words() == ("On battery", "")
+        assert Gauges.of(plain).power_words("") == ("On battery", "")
 
         put_file(base, "energy_now", "30000000\n")?
         put_file(base, "energy_full", "40000000\n")?
@@ -148,13 +148,13 @@ test "a battery only shows what the system reports" {
         assert resting.percent == 75 && resting.minutes == -1 && resting.health == 80
 
         put_file(base, "power_now", "10000000\n")?
-        assert Gauges.of(read_battery("/fake/sys")).power_words() == ("3 h left", "On battery")
+        assert Gauges.of(read_battery("/fake/sys")).power_words("22:45") == ("3 h left", "until about 22:45")
 
         put_file(base, "status", "Charging\n")?
-        assert Gauges.of(read_battery("/fake/sys")).power_words() == ("1 h until full", "Charging")
+        assert Gauges.of(read_battery("/fake/sys")).power_words("22:45") == ("1 h until full", "full at about 22:45")
 
         put_file(base, "status", "Not charging\n")?
-        assert Gauges.of(read_battery("/fake/sys")).power_words() == ("Not charging", "On mains power")
+        assert Gauges.of(read_battery("/fake/sys")).power_words("") == ("Not charging", "on mains power")
     }
     assert Gauges.of(Battery {}).charge == -1
 }
@@ -318,20 +318,22 @@ test "the quick panel's keys and sliders set the level they show" {
     let d = Desktop {
         screens: [Screen { w: 1040, h: 660 }],
         overlay: .Quick,
-        gauges: Gauges { volume: 50, brightness: 40, charge: 80 },
-        rows: [Row { title: "Speakers", on: true }, Row { title: "Headphones" }],
+        gauges: Gauges { volume: 50, brightness: 40, charge: 80, network: "Home", bluetooth: "Bluetooth off" },
+        rows: [Row { title: "Speakers", on: true }, Row { title: "Headphones" }, Row { title: "Microphone", icon: .Some(.Mic) }],
     }
     assert overlay_key(mut d, KEY_ARROW_RIGHT, "") == .Brightness { delta: BRIGHTNESS_STEP }
     assert overlay_key(mut d, KEY_ARROW_DOWN, "") == .Redraw
     assert overlay_key(mut d, KEY_ARROW_LEFT, "") == .Volume { delta: -VOLUME_STEP }
     assert overlay_key(mut d, KEY_RETURN, "") == .Ignore
     assert overlay_key(mut d, KEY_ARROW_DOWN, "") == .Redraw && overlay_key(mut d, KEY_RETURN, "") == .Choose { row: 0 }
+    assert overlay_key(mut d, KEY_ARROW_RIGHT, "") == .Redraw && overlay_key(mut d, KEY_RETURN, "") == .Choose { row: 1 }
+    assert overlay_key(mut d, KEY_ARROW_RIGHT, "") == .Redraw && overlay_key(mut d, KEY_RETURN, "") == .Show { overlay: .Network }
     assert overlay_key(mut d, 'm', "m") == .Mute
 
     let area = d.work()
     let p = panel(d, area)
     for i in 0..2u64 {
-        let bar = d.dial_track(p, i)
+        let bar = d.dial_track(d.parts(p)[i].at)
         assert slider_percent(bar, bar.x - 10) == 0
         assert slider_percent(bar, bar.x + bar.w / 2) == 50
         assert slider_percent(bar, bar.x + bar.w + 20) == 100
@@ -339,13 +341,19 @@ test "the quick panel's keys and sliders set the level they show" {
         assert action == if i == 0 { .SetBrightness { percent: 50 } } else { .SetVolume { percent: 50 } }
         assert d.slides(action) && d.slid(p, bar.x + bar.w) == if i == 0 { .SetBrightness { percent: 100 } } else { .SetVolume { percent: 100 } }
     }
-    let icon = d.dial_icon(p, 1)
-    assert overlay_click(d, area, icon.x + 10, icon.y + 10, 272) == .Mute
-    let second = d.row_at(p, 1)
-    assert overlay_click(d, area, second.x + 10, second.y + 10, 272) == .Choose { row: 1 }
+    let speaker = d.mute_button(d.parts(p)[1].at)
+    assert overlay_click(d, area, speaker.x + 10, speaker.y + 10, 272) == .Mute
 
     d.gauges = Gauges { volume: 50 }
     assert d.dials() == [Dial.Volume]
+}
+
+test "the quick panel only offers a choice where there is one" {
+    let d = Desktop { screens: [Screen { w: 1366, h: 768 }], overlay: .Quick, gauges: Gauges { volume: 50 }, rows: [Row { title: "Speakers", on: true }] }
+    assert [placed.part for placed in d.parts(panel(d, d.work()))] == [Part.Dial { dial: .Volume }, .Switch { of: .Alerts }, .End { act: .Lock }, .End { act: .Sleep }, .End { act: .Shutdown }]
+    for i in 0..3u64 { d.rows.push(Row { title: "A pair of speakers with a long name $i" }) }
+    let parts = d.parts(panel(d, d.work()))
+    assert parts[1].part == .Output { row: 0 } && parts[4].part == .Output { row: 3 } && parts[2].at.y > parts[1].at.y
 }
 
 priv fn shown(d: Desktop, w: i32) -> str {
@@ -358,7 +366,7 @@ test "top bar hides unavailable items and drops items when narrow" {
     let d = Desktop { gauges: Gauges { network: "Wi-Fi", bluetooth: "BT", sound: "50%", volume: 50, battery: "80%" } }
     d.bar.widths = [40, 72, 30]
     assert shown(d, 1040) == "battery Icon.Sound Icon.Network Icon.Bluetooth Icon.Bell "
-    assert shown(d, 400) == "battery Icon.Sound Icon.Network "
+    assert shown(d, 400) == "battery Icon.Sound "
     assert shown(Desktop {}, 1040) == "Icon.Bell "
     let items = d.bar_items(1040)
     for i in 1..items.len() { assert items[i].at.x + items[i].at.w <= items[i - 1].at.x }

@@ -285,6 +285,8 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if Outputs.changed() { l.plug() }
     let local = local_now()
     if l.d.clock_face.update(local, l.d.cfg.clock_24h) { l.d.redraw() }
+    l.d.clock_face.minute = std.sys.Clock.wall().ns / 60_000_000_000
+    if l.services.live { l.d.remember_charge() }
     let read = false
     for i in 0..l.d.screens.len() {
         if l.d.desks[l.d.screens[i].desk].windows.find_index({ id => id == SYSTEM }) is .None { continue }
@@ -330,6 +332,8 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
         l.d.measure_bar(l.look.canvas, at)
         l.d.name_window(l.look.canvas, at, l.serve)
     }
+    if here { l.d.draw_day(l.look.canvas) }
+    if l.d.monitor_at(at) is .Some(r) { l.d.monitor.draw(l.look.canvas, r) }
     l.services.notices.size = l.d.cfg.font_size
     paint(l.look.canvas, l.d, at, l.serve)
     if here && l.d.overlay == .None { l.services.notices.paint(l.look.canvas, l.d.work(), l.d) }

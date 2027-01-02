@@ -29,14 +29,14 @@ priv fn talk(password: str, answers: Vec<str>) -> ((u8, str), Vec<str>) needs { 
 }
 
 priv const ASKS: str = "{\"type\":\"auth_message\",\"auth_message_type\":\"secret\",\"auth_message\":\"Password:\"}"
-priv const FINE: str = "{\"type\":\"success\"}"
+priv const WELCOME: str = "{\"type\":\"success\"}"
 
 test "the login service lets the right password in and starts the desktop" {
     provide { std.sys.Host } {
-        let (answer, heard) = talk("right", [ASKS, FINE, FINE])?
+        let (answer, heard) = talk("right", [ASKS, WELCOME, WELCOME])?
         assert answer == (0, "")
         assert heard == ["create_session", "post_auth_message_response", "start_session"]
-        let (refused, asked) = talk("wrong", [ASKS, "{\"type\":\"error\",\"error_type\":\"auth_error\"}", FINE])?
+        let (refused, asked) = talk("wrong", [ASKS, "{\"type\":\"error\",\"error_type\":\"auth_error\"}", WELCOME])?
         assert refused == (1, "That did not match. Try again.")
         assert asked == ["create_session", "post_auth_message_response", "cancel_session"]
     }
@@ -44,7 +44,7 @@ test "the login service lets the right password in and starts the desktop" {
 
 test "a service that asks for more than a password, or goes away, lets nobody in" {
     provide { std.sys.Host } {
-        let (twice, _) = talk("right", [ASKS, ASKS, FINE])?
+        let (twice, _) = talk("right", [ASKS, ASKS, WELCOME])?
         assert twice == (2, "This account needs more than a password")
         let (ours, service) = std.sys.Unix.pair()?
         defer std.sys.Net.close_quiet(move ours)

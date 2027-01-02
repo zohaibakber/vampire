@@ -373,12 +373,12 @@ test "dark and light change one line, and colours of one's own come back with th
     let pale = merge([Layer { path: "u", doc: toml.parse(light)? }], SUPER)
     assert pale.problems.is_empty() && !pale.config.prefer_dark()
     assert pale.config.theme.background == PALE.background && pale.config.theme.text == PALE.text
-    assert pale.config.theme.accent == 0x24844B
+    assert pale.config.theme.accent == 0x2C7A4C
 
     let .Some(dark) = apply_changes(light, plan_appearance(true)) else { assert false; return }
     let back = merge([Layer { path: "u", doc: toml.parse(dark)? }], SUPER)
     assert back.config.prefer_dark() && back.config.theme.background == 0x101418
-    assert back.config.theme.accent == 0x55B97A
+    assert back.config.theme.accent == 0x9DD3B2
 }
 
 test "every page has something to search for" {

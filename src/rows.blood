@@ -2,15 +2,17 @@ namespace vampire
 
 // Drawn by Canvas.icon.
 @derive(Copy, Eq, Show)
-enum Icon { Search, Network, Sound, Mute, Bluetooth, Bell, Power, Close, Zoom, Restore, Files, Settings, Terminal,
-    Camera, Calculator, Monitor, Display, Lock, Moon, Sun, Exit, Restart, Check, Apps, Mark, Bolt, Mic,
-    Enter, Up, Left, Right, Choose, Disk, List, Windows, Keyboard, Keys, Info, Palette, Plus, Minus, Trash, Folder }
+enum Icon { Search, Network, Sound, Mute, Bluetooth, Bell, Power, Close, Zoom, Restore, Settings, Terminal,
+    Camera, Calculator, Monitor, Display, Lock, Moon, Sun, Exit, Restart, Check, Apps, Mark, Bolt, Mic, Speaker, Headphones,
+    Enter, Up, Left, Right, Choose, Disk, Windows, Look, Bar, Keyboard, Keys, Info, Plus, Minus }
 
 @derive(Eq, Show)
 struct Row {
     title: str
     detail: str = ""
     on: bool = false
+    // It is switched on and off, and not chosen from among others.
+    switch: bool = false
     busy: bool = false
     level: i32 = -1
     icon: Option<Icon> = .None

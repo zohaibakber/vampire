@@ -3,41 +3,42 @@ namespace vampire
 // The parts every Vampire surface is made of. Sizes are in design units: at a text size of 14, one unit is one pixel.
 // docs/DESIGN.md says what each part is for.
 
-// Corner radii. Bigger things are rounder.
-const R_KEY: i32 = 5
+// Corner radii. Bigger things are rounder, and what stands inside something is less round than it.
+const R_CAP: i32 = 5
 const R_CONTROL: i32 = 8
-const R_ROW: i32 = 12
-const R_TILE: i32 = 16
-const R_CARD: i32 = 18
-const R_FLOAT: i32 = 22
+const R_TRAY: i32 = 11
+const R_TILE: i32 = 12
+const R_CARD: i32 = 16
+const R_FLOAT: i32 = 18
 
 // Where things sit inside a surface.
-const INSET: i32 = 12
-const SPINE: i32 = 19
-const HEADER: i32 = 56
-const FOOTER: i32 = 44
+const INSET: i32 = 8
+const SPINE: i32 = 18
+const HEADER: i32 = 52
 const ROW_TALL: i32 = 36
 
 fn Theme.light(t: Theme) -> bool { is_light_rgb(t.background) }
 
 // Every other colour comes from the seven in the theme, so a theme of one's own stays consistent.
 priv fn Theme.lean(t: Theme, dark: u32, light: u32) -> u32 { blend(t.background, t.text, if t.light() { light } else { dark }) }
-fn Theme.far(t: Theme) -> u32 { if t.light() { blend(t.background, t.text, 7) } else { blend(t.background, 0x000000, 51) } }
-fn Theme.selection(t: Theme) -> u32 { t.lean(30, 24) }
-fn Theme.chip(t: Theme) -> u32 { t.lean(51, 37) }
-fn Theme.cap(t: Theme) -> u32 { t.lean(24, 13) }
-fn Theme.faint(t: Theme) -> u32 { blend(t.background, t.muted, 175) }
-fn Theme.icon(t: Theme) -> u32 { blend(t.muted, t.text, 40) }
-fn Theme.title(t: Theme) -> u32 { blend(t.text, if t.light() { 0x000000 } else { 0xFFFFFF }, 110) }
-fn Theme.fill(t: Theme) -> u32 { t.text }
-fn Theme.danger(t: Theme) -> u32 { if t.light() { 0xC23B2E } else { 0xFF8C7C } }
-fn Theme.good(t: Theme) -> u32 { if t.light() { 0x1D7A4B } else { 0x7CDBA5 } }
-fn Theme.warm(t: Theme) -> u32 { if t.light() { 0x9A5B00 } else { 0xF0B45C } }
+// The ground under everything, and under the lists that choose what a window shows.
+fn Theme.canvas(t: Theme) -> u32 { if t.light() { t.lean(0, 16) } else { blend(t.background, 0x000000, 120) } }
+// A tile that is not in use stands further back.
+fn Theme.far(t: Theme) -> u32 { if t.light() { t.lean(0, 9) } else { blend(t.background, 0x000000, 51) } }
+fn Theme.tray(t: Theme) -> u32 { if t.light() { blend(t.background, 0xFFFFFF, 255) } else { t.lean(9, 0) } }
+fn Theme.body(t: Theme) -> u32 { blend(t.text, t.muted, 90) }
+fn Theme.faint(t: Theme) -> u32 { blend(t.background, t.muted, 173) }
+// What is filled or must be pressed: nearly white on dark, nearly black on light.
+fn Theme.ink(t: Theme) -> u32 { blend(t.text, t.background, 5) }
+fn Theme.danger(t: Theme) -> u32 { if t.light() { 0xB23A30 } else { 0xF08A80 } }
+fn Theme.good(t: Theme) -> u32 { if t.light() { 0x2C7A4C } else { 0x8CCFA6 } }
+fn Theme.warm(t: Theme) -> u32 { if t.light() { 0x8F5E12 } else { 0xE2B77C } }
 
 // White over dark or black over light, out of 256.
-fn Theme.veil(t: Theme, dark: u32, light: u32) -> u32 { if t.light() { light << 24 } else { dark << 24 | 0xFFFFFF } }
-fn Theme.rule(t: Theme) -> u32 { t.veil(19, 20) }
-fn Theme.track(t: Theme) -> u32 { t.veil(33, 31) }
+fn Theme.veil(t: Theme, dark: u32, light: u32) -> u32 { if t.light() { light << 24 | 0x101018 } else { dark << 24 | 0xFFFFFF } }
+fn Theme.rule(t: Theme) -> u32 { t.veil(17, 20) }
+// What a level has not reached, where it is too thin to be a well.
+fn Theme.track(t: Theme) -> u32 { t.veil(31, 30) }
 
 fn Canvas.round(c: Canvas, b: Rect, radius: i32, rgb: u32) needs { Host } {
     Host.round_box(c.r, b.x, b.y, b.w, b.h, c.px(radius), 0xFF000000 | rgb)
@@ -50,65 +51,91 @@ fn Canvas.film(c: Canvas, b: Rect, radius: i32, argb: u32) needs { Host } {
 // A round-cornered box that is as round as it can be.
 fn Canvas.pill(c: Canvas, b: Rect, argb: u32) needs { Host } { Host.round_box(c.r, b.x, b.y, b.w, b.h, b.h / 2, argb) }
 
-fn Canvas.wash(c: Canvas, b: Rect, radius: i32, strength: u32) needs { Host } { c.film(b, radius, (strength << 24) | c.t.text) }
-
 fn Canvas.ring(c: Canvas, b: Rect, radius: i32, thick: i32, argb: u32) needs { Host } {
     Host.rim(c.r, b.x, b.y, b.w, b.h, radius, thick, 0, argb, argb)
 }
 
 fn Canvas.shadow(c: Canvas, b: Rect, radius: i32, drop: i32, spread: i32, alpha: u32) needs { Host } {
-    Host.shadow(c.r, b.x, b.y + c.px(drop), b.w, b.h, c.px(radius), c.px(spread), alpha << 24)
+    Host.shadow(c.r, b.x, b.y + c.px(drop), b.w, b.h, c.px(radius), std.num.max(1, c.px(spread)), alpha << 24)
 }
 
 // How far a hairline reaches: never less than one pixel.
 fn Canvas.hair(c: Canvas) -> i32 { std.num.max(1, c.px(3) / 4) }
 
 fn Canvas.rule(c: Canvas, x: i32, y: i32, w: i32) needs { Host } { Host.fill(c.r, x, y, w, c.hair(), c.t.rule()) }
-fn Canvas.upright(c: Canvas, x: i32, y: i32, h: i32) needs { Host } { Host.fill(c.r, x, y, c.hair(), h, c.t.rule()) }
 
-// The edge of a surface, lit from above. What is in use has a stronger one.
-fn Canvas.rim(c: Canvas, b: Rect, radius: i32, strong: bool) needs { Host } {
-    let t = c.t
-    let top = if strong { t.veil(43, 51) } else { t.veil(15, 18) }
-    let low = if strong { t.veil(24, 28) } else { top }
-    Host.rim(c.r, b.x, b.y, b.w, b.h, c.px(radius), if strong { std.num.max(1, c.px(1)) } else { c.hair() }, c.px(40), top, low)
+// The outline of something that stands up: light falls from above and is caught on its top edge.
+priv fn Canvas.lit(c: Canvas, b: Rect, radius: i32, top: u32, low: u32) needs { Host } {
+    Host.rim(c.r, b.x, b.y, b.w, b.h, c.px(radius), c.hair(), c.px(radius + 2), top, low)
+}
+
+// What is pressed, chosen or held. It stands a little above what it is on.
+fn Canvas.key(c: Canvas, b: Rect, radius: i32) needs { Host } { c.key_of(b, radius, c.t.raised) }
+
+fn Canvas.key_of(c: Canvas, b: Rect, radius: i32, rgb: u32) needs { Host } {
+    if c.t.light() {
+        c.shadow(b, radius, 1, 3, 38)
+        c.round(b, radius, rgb)
+        c.lit(b, radius, 0x14101018, 0x22101018)
+        return
+    }
+    c.shadow(b, radius, 1, 3, 130)
+    Host.slope(c.r, b.x, b.y, b.w, b.h, c.px(radius), 0xFF000000 | blend(rgb, 0xFFFFFF, 10), 0xFF000000 | rgb)
+    c.lit(b, radius, 0x34FFFFFF, 0x0CFFFFFF)
+}
+
+// What something slides in or is typed into. It is cut into what it is on.
+fn Canvas.well(c: Canvas, b: Rect, radius: i32) needs { Host } {
+    c.film(b, radius, if c.t.light() { 0x11101018 } else { 0x6B000000 })
+    // The shade from above runs out slowly down the sides, and only the lower edge catches light.
+    let (top, low) = if c.t.light() { (0x1A101018u32, 0x0A101018u32) } else { (0x66000000u32, 0x12FFFFFFu32) }
+    Host.rim(c.r, b.x, b.y, b.w, b.h, c.px(radius), c.hair(), b.h, top, low)
+}
+
+// Rows that belong together lie in one tray.
+fn Canvas.tray(c: Canvas, b: Rect, radius: i32) needs { Host } {
+    if c.t.light() { c.shadow(b, radius, 1, 3, 13) }
+    c.round(b, radius, c.t.tray())
+    c.lit(b, radius, c.t.veil(14, 11), c.t.veil(7, 14))
 }
 
 // What sits above the tiles: panels and dialogs. It is opaque, so nothing behind it is read back or blurred.
 fn Canvas.floating(c: Canvas, p: Rect, radius: i32) needs { Host } {
-    c.shadow(p, radius, 18, 56, if c.t.light() { 51 } else { 158 })
-    c.round(p, radius, c.t.background)
-    c.rim(p, radius, true)
+    let light = c.t.light()
+    c.shadow(p, radius, 20, 64, if light { 51 } else { 158 })
+    c.shadow(p, radius, 3, 12, if light { 23 } else { 115 })
+    c.round(p, radius, c.t.surface)
+    c.lit(p, radius, c.t.veil(46, 20), c.t.veil(13, 28))
 }
 
 // Smaller things that come and go: notifications, menus and levels.
 fn Canvas.card(c: Canvas, p: Rect, radius: i32) needs { Host } {
-    c.shadow(p, radius, 12, 36, if c.t.light() { 41 } else { 128 })
+    c.shadow(p, radius, 10, 32, if c.t.light() { 41 } else { 140 })
     c.round(p, radius, c.t.surface)
-    c.rim(p, radius, !c.t.light())
+    c.lit(p, radius, c.t.veil(40, 18), c.t.veil(12, 26))
 }
 
-fn Canvas.selection(c: Canvas, b: Rect) needs { Host } { c.round(b, R_ROW, c.t.selection()) }
+fn Canvas.tile_shadow(c: Canvas, b: Rect, strong: bool) needs { Host } {
+    if c.t.light() { if strong { c.shadow(b, R_TILE, 10, 36, 51) } else { c.shadow(b, R_TILE, 2, 9, 23) } }
+    else if strong { c.shadow(b, R_TILE, 8, 30, 158) } else { c.shadow(b, R_TILE, 2, 9, 112) }
+}
 
-// The soft light at the top of a panel.
-fn Canvas.glow(c: Canvas, p: Rect, radius: i32) needs { Host } {
-    let tint = if c.t.light() { 0x3D6FA0E8u32 } else { 0x4D6F93C8u32 }
-    Host.slope(c.r, p.x, p.y, p.w, std.num.min(c.px(150), p.h), c.px(radius), tint, tint & 0xFFFFFF)
+// The tile in use catches the light. The others lie flat.
+fn Canvas.tile_edge(c: Canvas, b: Rect, strong: bool) needs { Host } {
+    let t = c.t
+    if strong { c.lit(b, R_TILE, t.veil(74, 24), t.veil(18, 32)) } else { c.lit(b, R_TILE, t.veil(9, 14), t.veil(9, 14)) }
+}
+
+// The one thing a dialog is for.
+fn Canvas.primary(c: Canvas, b: Rect, radius: i32) needs { Host } {
+    c.shadow(b, radius, 2, 8, if c.t.light() { 46 } else { 90 })
+    c.round(b, radius, c.t.ink())
 }
 
 fn Canvas.picture(c: Canvas, b: Rect, size: i32, which: Picture) needs { Host } {
     // An app's shape takes 22 of its picture's 24 units, and the rest is room for its shadow.
     let side = (c.px(size) * 24 + 11) / 22
     Host.badge(c.r, which.to_i32(), b.x + (b.w - side) / 2, b.y + (b.h - side) / 2, side)
-}
-
-// A quiet round badge with a line icon, for things that are not apps.
-fn Canvas.disc(c: Canvas, b: Rect, size: i32, icon: Icon) needs { Host } {
-    let light = c.t.light()
-    let side = c.px(size)
-    let at = Rect { x: b.x + (b.w - side) / 2, y: b.y + (b.h - side) / 2, w: side, h: side }
-    Host.slope(c.r, at.x, at.y, side, side, side / 2, if light { 0xFFE2E2E6 } else { 0xFF4A4A4D }, if light { 0xFFD2D2D7 } else { 0xFF353537 })
-    c.icon(at, size * 4 / 7, if light { 0x3C3C41 } else { 0xEDEDEF }, icon)
 }
 
 fn Canvas.initials(c: Canvas, b: Rect, size: i32, name: str) needs { Host } {
@@ -119,70 +146,20 @@ fn Canvas.initials(c: Canvas, b: Rect, size: i32, name: str) needs { Host } {
 // Keys as they are pressed, laid out leftwards from `right`. Gives back where the first one starts.
 fn Canvas.keys(c: Canvas, right: i32, b: Rect, chord: str) -> i32 needs { Host } {
     let small = c.keycaps()
-    let tall = c.px(20)
+    let tall = c.px(19)
     let x = right
     let parts = chord.split("+")
     for i in 0..parts.len() {
         let key = parts[parts.len() - 1 - i]
-        let picture: Option<Icon> = match key {
-            "Return" | "Enter" => .Some(.Enter),
-            "Up" => .Some(.Up),
-            _ => .None,
-        }
-        let wide = if picture is .Some(_) || key.len() < 2 { tall } else { small.width(key) + c.px(12) }
+        let enter = key == "Return" || key == "Enter"
+        let wide = if enter || key.len() < 2 { tall } else { small.width(key) + c.px(12) }
         x -= wide
         let cap = Rect { x, y: b.y + (b.h - tall) / 2, w: wide, h: tall }
-        c.round(cap, R_KEY, c.t.cap())
-        c.ring(cap, c.px(R_KEY), c.hair(), c.t.veil(26, 31))
-        if picture is .Some(icon) { c.icon(cap, 12, c.t.icon(), icon) } else { small.words_mid(cap, c.t.icon(), key) }
+        c.key(cap, R_CAP)
+        if enter { c.icon(cap, 12, c.t.body(), .Enter) } else { small.words_mid(cap, c.t.body(), key) }
         x -= c.px(4)
     }
     x + c.px(4)
-}
-
-// What a key does, and the key. Gives back where the next one to its left may end.
-fn Canvas.act(c: Canvas, right: i32, b: Rect, does: str, chord: str, main: bool) -> i32 needs { Host } {
-    let words = c.firm()
-    let x = c.keys(right, b, chord) - c.px(8)
-    let wide = words.width(does)
-    words.words(Rect { x: x - wide, w: wide + 1, ..b }, if main { c.t.text } else { c.t.muted }, does)
-    x - wide - c.px(18)
-}
-
-// The strip along the foot of a surface: what it is on the left, what the keys do on the right.
-fn Canvas.footer(c: Canvas, p: Rect, icon: Icon, label: str, acts: [(str, str)]) needs { Host } {
-    let b = Rect { x: p.x, y: p.y + p.h - c.px(FOOTER), w: p.w, h: c.px(FOOTER) }
-    let x = b.x + b.w - c.px(SPINE)
-    let least = b.x + c.px(SPINE + 22) + c.firm().width(label) + c.px(12)
-    for i in 0..acts.len() {
-        let act = acts[acts.len() - 1 - i]
-        if x - c.act_width(act.0, act.1) < least { continue }
-        x = c.act(x, b, act.0, act.1, i + 1 == acts.len() && act.1 == "Return")
-    }
-    if label.is_empty() { return }
-    c.icon(Rect { x: b.x + c.px(SPINE), w: c.px(14), ..b }, 14, c.t.icon(), icon)
-    c.firm().words(Rect { x: b.x + c.px(SPINE + 22), w: std.num.max(0, x - b.x - c.px(SPINE + 22)), ..b }, c.t.muted, label)
-}
-
-// Which of a footer's acts is at x, y.
-fn Canvas.footer_at(c: Canvas, p: Rect, label: str, acts: [(str, str)], x: i32, y: i32) -> Option<u64> needs { Host } {
-    let right = p.x + p.w - c.px(SPINE)
-    let least = p.x + c.px(SPINE + 22) + c.firm().width(label) + c.px(12)
-    if y < p.y + p.h - c.px(FOOTER) || y >= p.y + p.h { return .None }
-    for i in 0..acts.len() {
-        let at = acts.len() - 1 - i
-        let wide = c.act_width(acts[at].0, acts[at].1)
-        if right - wide < least { continue }
-        if x >= right - wide - c.px(4) && x < right + c.px(6) { return .Some(at) }
-        right -= wide + c.px(14)
-    }
-    .None
-}
-
-fn Canvas.act_width(c: Canvas, does: str, chord: str) -> i32 needs { Host } {
-    let wide = c.firm().width(does) + c.px(8)
-    for key in chord.split("+") { wide += if key.len() < 2 || key == "Return" || key == "Up" { c.px(24) } else { c.keycaps().width(key) + c.px(16) } }
-    wide
 }
 
 fn Canvas.caret(c: Canvas, x: i32, b: Rect, tall: i32) needs { Host } {
@@ -191,12 +168,16 @@ fn Canvas.caret(c: Canvas, x: i32, b: Rect, tall: i32) needs { Host } {
 }
 
 fn Canvas.toggle(c: Canvas, b: Rect, on: bool, stretch: i32) needs { Host } {
-    let side = b.h - 2 * std.num.max(1, c.px(2))
-    let pad = (b.h - side) / 2
-    c.pill(b, if on { 0xFF000000 | c.t.accent } else { c.t.track() })
+    let pad = std.num.max(1, c.px(3))
+    let side = b.h - 2 * pad
     let knob = Rect { x: if on { b.x + b.w - pad - side - stretch } else { b.x + pad }, y: b.y + pad, w: side + stretch, h: side }
-    Host.shadow(c.r, knob.x, knob.y + 1, knob.w, knob.h, side / 2, std.num.max(1, c.px(3)), 0x4D000000)
-    c.pill(knob, 0xFFFFFFFF)
+    if on {
+        c.round(b, 7, c.t.ink())
+        c.round(knob, 4, if c.t.light() { 0xFFFFFF } else { c.t.background })
+        return
+    }
+    c.well(b, 7)
+    c.key(knob, 4)
 }
 
 // Large figures sit closer together than words do. Gives back how wide they are.
@@ -216,15 +197,11 @@ fn Canvas.figures_width(c: Canvas, s: str, tight: i32) -> i32 needs { Host } {
     wide
 }
 
-fn Ui.round(u: Ui, b: Rect, radius: i32, rgb: u32) needs { Host } { u.s.canvas.round(u.screen(b), radius, rgb) }
-
-// The program's own pictures, in the order native/icons.c keeps them.
+// The program's own pictures, in the order native/icons.c keeps them. Its sign comes after them.
 @derive(Copy, Eq, Show)
-enum Picture { Files, Terminal, Settings, Monitor, Calculator, Notes, Web, Mail, Music, Photos, Video, App,
-    Folder, Page, Text, Pdf, Archive, Code, Sound, Movie, Image, Sheet }
+enum Picture { Files, Terminal, Settings, Monitor, Calculator, Notes, Web, Mail, Music, Photos, Video, App }
 
-const PICTURES: [Picture; 22] = [.Files, .Terminal, .Settings, .Monitor, .Calculator, .Notes, .Web, .Mail, .Music, .Photos, .Video, .App,
-    .Folder, .Page, .Text, .Pdf, .Archive, .Code, .Sound, .Movie, .Image, .Sheet]
+const PICTURES: [Picture; 12] = [.Files, .Terminal, .Settings, .Monitor, .Calculator, .Notes, .Web, .Mail, .Music, .Photos, .Video, .App]
 
 priv fn Picture.to_i32(p: Picture) -> i32 {
     for i in 0..PICTURES.len { if PICTURES[i] == p { return i.to_i32() } }
@@ -260,9 +237,6 @@ fn Canvas.icon(c: Canvas, b: Rect, size: i32, ink: u32, icon: Icon) needs { Host
         .Restore => Host.symbol(r, x, y, side, [
             41,19, 29,19, 29,7, 255, 29,19, 41,7, 255, 7,29, 19,29, 19,41, 255, 19,29, 7,41,
         ], ink),
-        .Files => Host.symbol(r, x, y, side, [
-            5,14, 6,11, 9,10, 17,10, 22,15, 39,15, 42,16, 43,19, 43,34, 42,37, 39,38, 9,38, 6,37, 5,34, 5,14,
-        ], ink),
         .Settings => Host.symbol(r, x, y, side, [
             5,14, 24,14, 254, 30,14, 6, 255, 36,14, 43,14, 255, 5,34, 12,34, 254, 18,34, 6, 255, 24,34, 43,34,
         ], ink),
@@ -288,7 +262,7 @@ fn Canvas.icon(c: Canvas, b: Rect, size: i32, ink: u32, icon: Icon) needs { Host
         .Apps => Host.symbol(r, x, y, side, [
             252, 7,7, 14,14, 4, 252, 27,7, 14,14, 4, 252, 7,27, 14,14, 4, 252, 27,27, 14,14, 4,
         ], ink),
-        .Mark => Host.symbol(r, x, y, side, [254, 24,24, 17, 254, 27,21, 13], ink),
+        .Mark => Host.symbol(r, x, y, side, [PICTURES.len.to_u8()], ink),
         .Bolt => Host.symbol(r, x, y, side, [27,4, 12,27, 23,27, 20,44, 36,20, 25,20, 27,4], ink),
         .Enter => Host.symbol(r, x, y, side, [38,12, 38,22, 253, 32,22, 6, 0, 18, 255, 32,28, 10,28, 255, 18,20, 10,28, 18,36], ink),
         .Up => Host.symbol(r, x, y, side, [24,39, 24,9, 255, 12,21, 24,9, 36,21], ink),
@@ -296,22 +270,21 @@ fn Canvas.icon(c: Canvas, b: Rect, size: i32, ink: u32, icon: Icon) needs { Host
         .Right => Host.symbol(r, x, y, side, [18,11, 31,24, 18,37], ink),
         .Choose => Host.symbol(r, x, y, side, [16,19, 24,11, 32,19, 255, 16,29, 24,37, 32,29], ink),
         .Disk => Host.symbol(r, x, y, side, [252, 6,26, 36,12, 3, 255, 7,27, 12,10, 36,10, 41,27, 255, 34,32, 34,32], ink),
-        .List => Host.symbol(r, x, y, side, [8,12, 40,12, 255, 8,24, 40,24, 255, 8,36, 40,36], ink),
-        .Windows => Host.symbol(r, x, y, side, [252, 6,8, 36,32, 5, 255, 24,8, 24,40, 255, 24,24, 42,24], ink),
+        .Windows => Host.symbol(r, x, y, side, [252, 7,8, 13,32, 3, 252, 28,8, 13,13, 3, 252, 28,29, 13,11, 3], ink),
+        .Look => Host.symbol(r, x, y, side, [254, 24,24, 17, 255, 24,7, 24,41], ink),
+        .Bar => Host.symbol(r, x, y, side, [252, 6,8, 36,32, 5, 255, 6,17, 42,17], ink),
+        .Speaker => Host.symbol(r, x, y, side, [252, 13,6, 22,36, 4, 254, 24,29, 6, 255, 24,14, 24,14], ink),
+        .Headphones => Host.symbol(r, x, y, side, [253, 24,25, 16, 36, 72, 252, 8,28, 7,12, 3, 252, 33,28, 7,12, 3], ink),
+        .Keys => Host.symbol(r, x, y, side, [
+            253, 12,12, 6, 18, 72, 253, 36,12, 6, 36, 90, 253, 12,36, 6, 0, 54, 253, 36,36, 6, 54, 108,
+            255, 18,12, 18,36, 255, 30,12, 30,36, 255, 12,18, 36,18, 255, 12,30, 36,30,
+        ], ink),
         .Keyboard => Host.symbol(r, x, y, side, [
             252, 6,11, 36,26, 4, 255, 14,20, 14,20, 255, 21,20, 21,20, 255, 27,20, 27,20, 255, 34,20, 34,20, 255, 16,29, 32,29,
         ], ink),
-        .Keys => Host.symbol(r, x, y, side, [252, 6,6, 23,23, 6, 255, 36,16, 39,17, 41,20, 41,36, 40,39, 37,41, 20,41, 17,39, 16,36], ink),
         .Info => Host.symbol(r, x, y, side, [254, 24,24, 18, 255, 24,23, 24,33, 255, 24,15, 24,15], ink),
-        .Palette => Host.symbol(r, x, y, side, [
-            254, 24,24, 18, 255, 15,25, 15,25, 255, 20,16, 20,16, 255, 30,16, 30,16, 255, 34,25, 34,25,
-        ], ink),
         .Plus => Host.symbol(r, x, y, side, [24,10, 24,38, 255, 10,24, 38,24], ink),
         .Minus => Host.symbol(r, x, y, side, [10,24, 38,24], ink),
-        .Trash => Host.symbol(r, x, y, side, [8,13, 40,13, 255, 18,13, 18,8, 30,8, 30,13, 255, 12,13, 14,40, 34,40, 36,13, 255, 20,21, 20,32, 255, 28,21, 28,32], ink),
-        .Folder => Host.symbol(r, x, y, side, [
-            5,14, 6,11, 9,10, 17,10, 22,15, 39,15, 42,16, 43,19, 43,34, 42,37, 39,38, 9,38, 6,37, 5,34, 5,14,
-        ], ink),
         .Mic => Host.symbol(r, x, y, side, [252, 17,4, 14,24, 7, 253, 24,22, 13, 0, 36, 255, 24,35, 24,43, 255, 16,43, 32,43], ink),
     }
 }
@@ -334,15 +307,8 @@ fn Canvas.level(c: Canvas, bar: Rect, percent: i32, ink: u32) needs { Host } {
     if full > 0 { c.pill(Rect { w: std.num.max(full, std.num.min(bar.h, bar.w)), ..bar }, 0xFF000000 | ink) }
 }
 
-fn Canvas.slider(c: Canvas, bar: Rect, percent: i32, ink: u32) needs { Host } {
-    c.level(bar, percent, ink)
-    c.knob(bar.x + bar.w * std.num.clamp(percent, 0, 100) / 100, bar.y + bar.h / 2, 16)
-}
-
-fn Canvas.knob(c: Canvas, x: i32, y: i32, size: i32) needs { Host } {
-    let side = c.px(size)
-    let at = Rect { x: x - side / 2, y: y - side / 2, w: side, h: side }
-    Host.shadow(c.r, at.x, at.y + c.px(1), side, side, side / 2, std.num.max(1, c.px(5)), 0x66000000)
-    c.pill(at, 0xFFFFFFFF)
-    if c.t.light() { c.ring(at, side / 2, c.hair(), 0x1F000000) }
+// What a slider is held by.
+fn Canvas.grip(c: Canvas, x: i32, y: i32) needs { Host } {
+    let (w, h) = (c.px(11), c.px(18))
+    c.key_of(Rect { x: x - w / 2, y: y - h / 2, w, h }, 4, if c.t.light() { 0xFFFFFF } else { 0xDCDCE0 })
 }

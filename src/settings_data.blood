@@ -21,7 +21,7 @@ fn page_index(p: Page) -> u64 {
 
 fn page_icon(p: Page) -> Icon {
     match p {
-        .Appearance => .Palette, .Displays => .Display, .Windows => .Windows, .Panel => .List, .Keyboard => .Keyboard,
+        .Appearance => .Look, .Displays => .Display, .Windows => .Windows, .Panel => .Bar, .Keyboard => .Keyboard,
         .Shortcuts => .Keys, .Apps => .Apps, .LockPower => .Lock, .Network => .Network, .Sound => .Sound, .About => .Info,
     }
 }
@@ -55,7 +55,7 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Appearance, title: "Accent", keywords: "color colour highlight blue violet pink orange green graphite", section: "theme", key: "accent" },
         SettingDef { page: .Appearance, title: "Wallpaper", keywords: "background image picture folds", section: "theme", key: "wallpaper" },
         SettingDef { page: .Appearance, title: "Reduce motion", keywords: "animation transitions", section: "panel", key: "reduce_motion" },
-        SettingDef { page: .Appearance, title: "Window gap", keywords: "padding margin spacing", section: "layout", key: "gap" },
+        SettingDef { page: .Appearance, title: "Space between tiles", keywords: "window gap padding margin spacing", section: "layout", key: "gap" },
         SettingDef { page: .Appearance, title: "Font", keywords: "typeface family inter", section: "theme", key: "font" },
         SettingDef { page: .Appearance, title: "Size of other apps", keywords: "density fractional zoom scale", section: "theme", key: "app_scale" },
         SettingDef { page: .Displays, title: "Arrangement of displays", keywords: "monitors screens order primary left right", section: "display", key: "order" },
@@ -66,7 +66,7 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Windows, title: "Width of the first window", keywords: "split percent master tile", section: "layout", key: "split_percent" },
         SettingDef { page: .Panel, title: "Show the top bar", keywords: "waybar hide show panel", section: "panel", key: "show" },
         SettingDef { page: .Panel, title: "24-hour clock", keywords: "time am pm format", section: "panel", key: "clock_24h" },
-        SettingDef { page: .Panel, title: "Reminders of the keys", keywords: "hints bottom bar", section: "panel", key: "hints" },
+        SettingDef { page: .Panel, title: "Show the keys at the foot of the screen", keywords: "hints reminders bottom bar", section: "panel", key: "hints" },
         SettingDef { page: .Keyboard, title: "Mod key", keywords: "super alt ctrl modifier", section: "keyboard", key: "mod" },
         SettingDef { page: .Keyboard, title: "Keyboard layout", keywords: "xkb language us de", section: "keyboard", key: "layout" },
         SettingDef { page: .Keyboard, title: "Keyboard variant", keywords: "xkb dvorak colemak", section: "keyboard", key: "variant" },

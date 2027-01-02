@@ -8,6 +8,7 @@ priv const STEPS_WIDE: i32 = 270
 priv const PANEL_PAD: i32 = 36
 priv const TOP: i32 = 92
 priv const LIST_MOST: u64 = 6
+priv const DRIVES_MOST: u64 = 3
 
 // SDL's texture that can be drawn onto.
 priv const ONTO: i32 = 2
@@ -37,6 +38,8 @@ struct InstallerWindow {
     still: Option<(Texture, i32, i32, bool)> = .None
     map: Option<(Texture, i32, i32, u32)> = .None
     listed: u64 = 0
+    // The first disk in sight, when there are more than fit.
+    top_drive: u64 = 0
     wish: Wish = .None
 }
 
@@ -367,10 +370,24 @@ priv fn InstallerWindow.draw_disk(mut app: InstallerWindow, mut u: Ui, r: Rect) 
     if drives.is_empty() { return }
     // Three disks or more are shown in flatter rows, so that what follows keeps its place.
     let tall = if drives.len() > 2 { 46 } else { 72 }
-    let shown = std.num.min(drives.len(), 3)
-    for i in 0..shown {
+    let shown = std.num.min(drives.len(), DRIVES_MOST)
+    let last = drives.len() - shown
+    if u.kind == KEY_DOWN && (u.key == KEY_ARROW_DOWN || u.key == KEY_ARROW_UP) {
+        let to = if u.key == KEY_ARROW_DOWN { std.num.min(app.x.drive + 1, drives.len() - 1) } else { app.x.drive - std.num.min(app.x.drive, 1) }
+        if to != app.x.drive { app.x.choose_drive(to); u.refresh() }
+        app.top_drive = std.num.clamp(app.top_drive, to + 1 - std.num.min(to + 1, shown), to)
+        u.kind = 0
+    }
+    if u.over(Rect { h: shown.to_i32() * (tall + 8), ..r }) {
+        if u.wheel > 0 { app.top_drive += 1 }
+        if u.wheel < 0 && app.top_drive > 0 { app.top_drive -= 1 }
+    }
+    app.top_drive = std.num.min(app.top_drive, last)
+    if last > 0 { u.caption_right(Rect { y: r.y - 48, h: 24, ..r }, t.muted, "${app.top_drive + 1} to ${app.top_drive + shown} of ${drives.len()}") }
+    for place in 0..shown {
+        let i = app.top_drive + place
         let d = drives[i]
-        let b = Rect { y: r.y + i.to_i32() * (tall + 8), h: tall, ..r }
+        let b = Rect { y: r.y + place.to_i32() * (tall + 8), h: tall, ..r }
         let focused = u.reach(DRIVES + i, b)
         let here = app.x.drive == i
         if focused { u.focus_ring(b, 13) }

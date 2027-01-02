@@ -1,0 +1,110 @@
+namespace vampire
+
+// What a key types in the person's layout, for the places where Vampire itself takes text. Apps get the keys as they are.
+
+@repr(transparent) @derive(Copy) struct XkbContext { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct XkbKeymap { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct XkbState { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct ComposeTable { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct ComposeState { priv raw: u64 }
+
+extern service Xkb {
+    fn context(flags: i32) -> Option<XkbContext> = "xkb_context_new"
+    fn free_context(c: XkbContext) = "xkb_context_unref"
+    fn keymap(c: XkbContext, names: Option<std.ffi.CStr>, flags: i32) -> Option<XkbKeymap> = "xkb_keymap_new_from_names"
+    fn free_keymap(k: XkbKeymap) = "xkb_keymap_unref"
+    fn state(k: XkbKeymap) -> Option<XkbState> = "xkb_state_new"
+    fn free_state(s: XkbState) = "xkb_state_unref"
+    fn symbol(s: XkbState, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    fn text(s: XkbState, key: u32, mut out: [u8]) -> i32 = "xkb_state_key_get_utf8"
+    fn update(s: XkbState, key: u32, direction: i32) -> u32 = "xkb_state_update_key"
+    fn active(s: XkbState, modifier: std.ffi.CStr, which: i32) -> i32 = "xkb_state_mod_name_is_active"
+    fn modifiers(s: XkbState, which: i32) -> u32 = "xkb_state_serialize_mods"
+    fn layout(s: XkbState, which: i32) -> u32 = "xkb_state_serialize_layout"
+    fn set(s: XkbState, pressed: u32, latched: u32, locked: u32, l_pressed: u32, l_latched: u32, l_locked: u32) -> u32 = "xkb_state_update_mask"
+    fn compose_table(c: XkbContext, @ptr locale: [u8], flags: i32) -> Option<ComposeTable> = "xkb_compose_table_new_from_locale"
+    fn free_table(t: ComposeTable) = "xkb_compose_table_unref"
+    fn compose(t: ComposeTable, flags: i32) -> Option<ComposeState> = "xkb_compose_state_new"
+    fn free_compose(s: ComposeState) = "xkb_compose_state_unref"
+    fn feed(s: ComposeState, symbol: u32) -> i32 = "xkb_compose_state_feed"
+    fn progress(s: ComposeState) -> i32 = "xkb_compose_state_get_status"
+    fn composed(s: ComposeState, mut out: [u8]) -> i32 = "xkb_compose_state_get_utf8"
+    fn forget(s: ComposeState) = "xkb_compose_state_reset"
+}
+
+priv const LOCKED_MODIFIERS: i32 = 4
+priv const LOCKED_LAYOUT: i32 = 64
+priv const KEY_TAKEN: i32 = 1
+priv const COMPOSING: i32 = 1
+priv const COMPOSED: i32 = 2
+
+// Opened at the first key, since reading a layout takes longer than a frame.
+struct Typing { priv keys: Option<Keys> = .None }
+
+@derive(Copy)
+priv struct Keys { keymap: XkbKeymap, state: XkbState, compose: Option<ComposeState> }
+
+priv fn Keys.open() -> Option<Keys> needs { Xkb, std.sys.Env } {
+    let context = Xkb.context(0) ?? return .None
+    defer Xkb.free_context(context)
+    let keymap = Xkb.keymap(context, .None, 0) ?? return .None
+    let .Some(state) = Xkb.state(keymap) else {
+        Xkb.free_keymap(keymap)
+        return .None
+    }
+    .Some(Keys { keymap, state, compose: compose_in(context, locale()) })
+}
+
+// Accents typed in two strokes depend on the language.
+priv fn compose_in(context: XkbContext, locale: str) -> Option<ComposeState> needs { Xkb } {
+    let table = Xkb.compose_table(context, "$locale\0", 0) ?? return .None
+    defer Xkb.free_table(table)
+    Xkb.compose(table, 0)
+}
+
+priv fn locale() -> str needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] { if std.sys.Env.var(name) is .Some(value) && !value.is_empty() { return value } }
+    "C"
+}
+
+fn Typing.close(mut t: Typing) needs { Xkb } {
+    let .Some(k) = std.mem.take(mut t.keys) else { return }
+    if k.compose is .Some(c) { Xkb.free_compose(c) }
+    Xkb.free_state(k.state)
+    Xkb.free_keymap(k.keymap)
+}
+
+// The text of a key as Linux numbers it, which xkb counts from 8. A key going up types nothing.
+fn Typing.key(mut t: Typing, code: u32, down: bool) -> str needs { Xkb, std.sys.Env } {
+    if t.keys is .None { t.keys = Keys.open() }
+    let .Some(k) = t.keys else { return "" }
+    let text = if down { k.typed(code + 8) } else { "" }
+    let _ = Xkb.update(k.state, code + 8, if down { 1 } else { 0 })
+    text
+}
+
+priv fn Keys.typed(k: Keys, key: u32) -> str needs { Xkb } {
+    let out: [u8; 64] = [0; 64]
+    defer out.fill(0)
+    let size = Xkb.text(k.state, key, mut out)
+    if k.compose is .Some(c) && Xkb.feed(c, Xkb.symbol(k.state, key)) == KEY_TAKEN {
+        let progress = Xkb.progress(c)
+        if progress == COMPOSED { size = Xkb.composed(c, mut out) } else if progress >= COMPOSING { return "" }
+    }
+    if size < 1 || size >= 64 || out[0] < ' ' || out[0] == 127 { return "" }
+    std.text.from_utf8_slice(out[..size.to_u64()]) ?? ""
+}
+
+fn Typing.caps(t: Typing) -> bool needs { Xkb } {
+    if t.keys is .Some(k) { Xkb.active(k.state, c"Lock", LOCKED_MODIFIERS) > 0 } else { false }
+}
+
+// Keys let go while another window had the keyboard are no longer held. Caps Lock and the layout stay as they are.
+fn Typing.release(mut t: Typing) needs { Xkb } {
+    let .Some(k) = t.keys else { return }
+    let fresh = Xkb.state(k.keymap) ?? return
+    let _ = Xkb.set(fresh, 0, 0, Xkb.modifiers(k.state, LOCKED_MODIFIERS), 0, 0, Xkb.layout(k.state, LOCKED_LAYOUT))
+    Xkb.free_state(k.state)
+    t.keys = .Some(Keys { state: fresh, ..k })
+    if k.compose is .Some(c) { Xkb.forget(c) }
+}

@@ -2,24 +2,24 @@ namespace vampire
 
 const SPOT: Rect = Rect { x: 10, y: 10, w: 200, h: 36 }
 
-fn offscreen() -> Ui needs { Host, Linux, std.sys.Fs, std.sys.Env } fails { std.Malformed } {
+fn offscreen() -> Ui needs { Toolkit, std.sys.Fs, std.sys.Env } fails { std.Malformed } {
     let _ = Host.hint(c"SDL_VIDEO_DRIVER", "offscreen\0")
     let _ = Host.hint(c"SDL_RENDER_DRIVER", "software\0")
     let .Some(u) = Ui.open("vampire-test", "Test", 640, 480) else { fail std.Malformed { at: 0 } }
     u
 }
 
-fn Ui.feed(mut u: Ui, kind: i32, e: Event) needs { Host, std.sys.Fs, std.sys.Env } {
+fn Ui.feed(mut u: Ui, kind: i32, e: Event) needs { Toolkit, std.sys.Fs, std.sys.Env } {
     u.again = false
     u.later = .Some((kind, e))
     assert u.next()
 }
 
-fn Ui.press(mut u: Ui, key: i32, mods: i32) needs { Host, std.sys.Fs, std.sys.Env } { u.feed(3, Event { key, mods }) }
+fn Ui.press(mut u: Ui, key: i32, mods: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(3, Event { key, mods }) }
 
-fn Ui.push(mut u: Ui, x: i32, y: i32) needs { Host, std.sys.Fs, std.sys.Env } { u.feed(5, Event { x, y, code: 272 }) }
+fn Ui.push(mut u: Ui, x: i32, y: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(5, Event { x, y, code: 272 }) }
 
-fn Ui.release(mut u: Ui, x: i32, y: i32) needs { Host, std.sys.Fs, std.sys.Env } { u.feed(6, Event { x, y, code: 272 }) }
+fn Ui.release(mut u: Ui, x: i32, y: i32) needs { Toolkit, std.sys.Fs, std.sys.Env } { u.feed(6, Event { x, y, code: 272 }) }
 
 fn Ui.type_key(mut u: Ui, mut text: str, key: i32, mods: i32, typed: str) -> bool needs { Host } {
     u.key = key
@@ -29,7 +29,7 @@ fn Ui.type_key(mut u: Ui, mut text: str, key: i32, mods: i32, typed: str) -> boo
 }
 
 test "editing moves by whole characters and replaces the selection" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         let text = "aéz"
         u.caret = text.len()
@@ -58,7 +58,7 @@ test "editing moves by whole characters and replaces the selection" {
 }
 
 test "Tab walks the widgets in order and wraps, Shift+Tab goes back" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         let seen: Vec<u64> = []
         for mods in [0i32, 0, 0, SHIFT] {
@@ -73,7 +73,7 @@ test "Tab walks the widgets in order and wraps, Shift+Tab goes back" {
 }
 
 test "a menu takes the click that would have hit the button under it" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         assert u.next()
         u.show_menu(7, SPOT, ["One", "Two", "Three"], 0)
@@ -93,7 +93,7 @@ test "a menu takes the click that would have hit the button under it" {
 }
 
 test "a menu cancels when released on another row or outside without picking" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         assert u.next()
         u.show_menu(7, SPOT, ["One", "Two", "Three"], 0)
@@ -115,7 +115,7 @@ test "a menu cancels when released on another row or outside without picking" {
 }
 
 test "a menu follows the arrow keys, wraps, and Escape closes it without a choice" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         assert u.next()
         u.show_menu(7, SPOT, ["One", "Two"], 1)
@@ -133,7 +133,7 @@ test "a menu follows the arrow keys, wraps, and Escape closes it without a choic
 }
 
 test "a slider follows the pointer while held, keeps to its steps and stops at the ends" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         let value = 0i32
         u.push(110, 28)
@@ -158,7 +158,7 @@ test "a slider follows the pointer while held, keeps to its steps and stops at t
 }
 
 test "what lies behind a dialog cannot be pressed" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         u.push(50, 20)
         u.blocked = true
@@ -173,7 +173,7 @@ test "what lies behind a dialog cannot be pressed" {
 }
 
 test "a button activates only on release inside itself" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         let other = Rect { y: 60, ..SPOT }
         u.push(50, 20)
@@ -191,7 +191,7 @@ test "a button activates only on release inside itself" {
 }
 
 test "a button cancels when released outside or on blur" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         let other = Rect { y: 60, ..SPOT }
         u.push(50, 20)
@@ -215,7 +215,7 @@ test "a button cancels when released outside or on blur" {
 }
 
 test "a scrolled list stays within its content" {
-    provide { Host, Linux, std.sys.MemFs, std.sys.Env.Test } {
+    provide { Toolkit, std.sys.MemFs, std.sys.Env.Test } {
         let u = offscreen()?
         let area = Rect { x: 0, y: 0, w: 200, h: 100 }
         let at = 0i32

@@ -89,7 +89,7 @@ fn cover(c: Canvas, d: Desktop, w: i32, h: i32, here: bool) needs { Host } {
     c.cap(Rect { x: box.x + box.w - c.px(35), y: box.y + c.px(11), w: c.px(22), h: c.px(22) })
     let beside = Rect { x: box.x + box.w + c.px(18), w: std.num.max(0, w - side - box.x - box.w - c.px(18)), ..box }
     if !l.naming { words.words(beside, blend(t.muted, t.text, 170), l.user) }
-    let line = if !l.status.is_empty() { l.status.clone() } else if Host.caps() { "Caps Lock is on" } else { "" }
+    let line = if !l.status.is_empty() { l.status.clone() } else if d.caps { "Caps Lock is on" } else { "" }
     words.words(under, if l.status.is_empty() || l.busy() { blend(t.muted, t.text, 120) } else { t.text }, line)
     if d.greeter { d.sign_in_choices(c, w, h, l) }
 }

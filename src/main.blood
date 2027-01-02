@@ -14,7 +14,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
         "session" if args.len() == 1 => provide { Machine } { run(.Session) },
         "--greeter" if args.len() == 1 => provide { Machine } { run(.Greeter) },
         "--preview" if args.len() == 1 => provide { Machine } { run(.Preview) },
-        "settings" => provide { Host, Linux, Ctl.Live, Pictures, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } { settings_app(args) },
+        "settings" => provide { Toolkit, Ctl.Live, Pictures, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } { settings_app(args) },
         "auth" => provide { Auth, std.sys.Host } { authenticate(args)? },
         "ctl" if args.len() > 1 => control(args)?,
         "check" if args.len() <= 2 => check_config(if args.len() == 2 { [args[1].clone()] } else { config_paths() }),
@@ -35,8 +35,11 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
     }
 }
 
+// What a window of Vampire's own needs.
+layer Toolkit = { Host, Linux, Xkb }
+
 // What the running desktop may reach. Settings and the small commands get less.
-layer Machine = { Host, Outputs, Wayland, Linux, Shots, Sound, std.sys.Host, std.os.EpollSys, std.os.Libc }
+layer Machine = { Toolkit, Outputs, Wayland, Shots, Sound, std.sys.Host, std.os.EpollSys, std.os.Libc }
 
 @derive(Copy, Eq)
 enum Mode { Desktop, Session, Greeter, Preview }

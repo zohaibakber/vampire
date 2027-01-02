@@ -1,0 +1,40 @@
+namespace vampire
+
+// Linux's numbers for these keys.
+priv const A: u32 = 30
+priv const LEFT_SHIFT: u32 = 42
+priv const CAPS_LOCK: u32 = 58
+priv const APOSTROPHE: u32 = 40
+priv const E_KEY: u32 = 18
+priv const ESCAPE: u32 = 1
+
+test "keys type the layout's text, and Shift and Caps Lock change it" {
+    provide { Xkb, std.sys.Env.Empty } {
+        let t = Typing {}
+        defer t.close()
+        assert t.key(A, true) == "a" && t.key(A, false) == ""
+        assert t.key(LEFT_SHIFT, true) == "" && t.key(A, true) == "A"
+        // The window lost the keyboard, so Shift is no longer held.
+        t.release()
+        assert t.key(A, true) == "a" && !t.caps()
+        let _ = t.key(CAPS_LOCK, true)
+        let _ = t.key(CAPS_LOCK, false)
+        t.release()
+        assert t.caps() && t.key(A, true) == "A"
+        assert t.key(ESCAPE, true) == ""
+    }
+}
+
+test "an accent waits for its letter" {
+    provide { Xkb, Linux, std.sys.Env.Fixed(std.sys.EnvMap.from_in(.Exact, [("LANG", "en_US.UTF-8")])?) } {
+        // The keyboard library reads the layout from the process itself.
+        set_variable("XKB_DEFAULT_LAYOUT", "us")
+        set_variable("XKB_DEFAULT_VARIANT", "intl")
+        let t = Typing {}
+        defer t.close()
+        let typed = [t.key(APOSTROPHE, true), t.key(E_KEY, true)]
+        forget_variable("XKB_DEFAULT_LAYOUT")
+        forget_variable("XKB_DEFAULT_VARIANT")
+        assert typed == ["", "é"]
+    }
+}

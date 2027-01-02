@@ -55,6 +55,7 @@ struct Desktop {
     pressed: Action = .Ignore
     pressed_window: u64 = 0
     confirm_after: u64 = 0
+    caps: bool = false
     close_after: u64 = 0
     fade: Fade = Fade {}
     now: u64 = 0

@@ -22,6 +22,7 @@ struct Ui {
     key: i32 = 0
     mods: i32 = 0
     typed: str = ""
+    priv typing: Typing = Typing {}
     x: i32 = -1
     y: i32 = -1
     wheel: i32 = 0
@@ -67,7 +68,7 @@ fn Ui.firm_width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.firm().width
 fn Ui.caption_width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.caption().width(s) * 14 + u.s.size - 1) / u.s.size }
 fn Ui.width(u: Ui, s: str) -> i32 needs { Host } { (u.s.canvas.width(s) * 14 + u.s.size - 1) / u.s.size }
 
-fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, Linux, std.sys.Fs, std.sys.Env } {
+fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Toolkit, std.sys.Fs, std.sys.Env } {
     let _ = Host.hint(c"SDL_APP_ID", "$id\0")
     let _ = Host.hint(c"SDL_MOUSE_FOCUS_CLICKTHROUGH", "1\0")
     let paths = config_paths()
@@ -91,7 +92,7 @@ fn Ui.open(id: str, title: str, w: i32, h: i32) -> Option<Ui> needs { Host, Linu
     .Some(Ui { win, s, paths, clip: Rect { x: 0, y: 0, w, h } })
 }
 
-fn Ui.next(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
+fn Ui.next(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
     u.kind = 0
     u.typed = ""
     u.wheel = 0
@@ -113,7 +114,7 @@ fn Ui.next(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
     true
 }
 
-priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
+priv fn Ui.event(mut u: Ui) -> bool needs { Toolkit, std.sys.Fs, std.sys.Env } {
     let e = Event {}
     if u.later is .Some(kept) {
         u.kind = kept.0
@@ -139,7 +140,7 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
         QUIT => return false,
         KEY_DOWN | KEY_UP => {
             u.mods = e.mods
-            let typed = if e.code > 0 { Host.typed(e.code.to_u32(), u.kind == KEY_DOWN).to_str() ?? "" } else { "" }
+            let typed = if e.code > 0 { u.typing.key(e.code.to_u32(), u.kind == KEY_DOWN) } else { "" }
             if u.kind == KEY_DOWN {
                 u.key = e.key
                 if e.on == 0 && e.mods & (CTRL | ALT | SUPER) == 0 { u.typed = typed }
@@ -175,7 +176,7 @@ priv fn Ui.event(mut u: Ui) -> bool needs { Host, std.sys.Fs, std.sys.Env } {
             u.armed = 0
             u.held = false
             u.preedit = ""
-            Host.forget_keys()
+            u.typing.release()
         },
         FOCUSED => {
             u.active = true
@@ -231,13 +232,20 @@ fn Ui.end(mut u: Ui) needs { Host } {
     if u.kind == 0 || !u.again { let _ = Host.present(u.s.canvas.r) }
 }
 
-fn Ui.close(mut u: Ui) needs { Host } {
+fn Ui.close(mut u: Ui) needs { Toolkit } {
+    u.typing.close()
     u.s.canvas.close_styles()
     Host.close_font(u.s.canvas.font)
     Host.destroy_engine(u.s.canvas.engine)
     Host.destroy_renderer(u.s.canvas.r)
     Host.quit_fonts()
     Host.quit()
+}
+
+priv fn pasted() -> str needs { Host } {
+    let text = Host.paste() ?? return ""
+    defer Host.free_text(text)
+    text.to_str() ?? ""
 }
 
 fn Ui.theme(u: Ui) -> Theme { u.s.canvas.t }
@@ -622,7 +630,7 @@ fn Ui.edit(mut u: Ui, mut text: str) -> bool needs { Host } {
             if u.key == 'c' { return false }
         },
         'v' if control => {
-            for letter in (Host.paste().to_str() ?? "").chars() { if letter >= 32 { insert.push_char(letter) } }
+            for letter in pasted().chars() { if letter >= 32 { insert.push_char(letter) } }
             if insert.is_empty() { return false }
         },
         KEY_ARROW_LEFT | KEY_ARROW_RIGHT | KEY_HOME | KEY_END => {

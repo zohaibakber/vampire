@@ -40,8 +40,9 @@ extern service Host {
     fn text_input(win: Window, on: bool, x: i32, y: i32, w: i32, h: i32, cursor: i32) = "vp_text_input"
     fn text_event() -> std.ffi.CStr = "vp_text"
     fn clip(r: Renderer, rect: ClipRect) -> bool = "SDL_SetRenderClipRect"
-    fn copy(text: [u8]) -> bool = "text_copy"
-    fn paste() -> std.ffi.CStr = "text_paste"
+    fn copy(@ptr text: [u8]) -> bool = "SDL_SetClipboardText"
+    fn paste() -> Option<std.ffi.CStr> = "SDL_GetClipboardText"
+    fn free_text(text: std.ffi.CStr) = "SDL_free"
     fn retitle(win: Window, @ptr title: [u8]) -> bool = "SDL_SetWindowTitle"
     fn minimum(win: Window, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
     fn destroy_window(win: Window) = "SDL_DestroyWindow"
@@ -62,9 +63,6 @@ extern service Host {
     fn watch(fd: i32) -> bool = "vp_watch"
     fn ticks() -> u64 = "SDL_GetTicks"
 
-    fn typed(code: u32, down: bool) -> std.ffi.CStr = "text_key"
-    fn caps() -> bool = "text_caps"
-    fn forget_keys() = "text_reset"
 
     fn picture(data: [u8], w: i32, h: i32, turn: u32) -> Option<Surface> = "picture_decode"
     fn free_picture(s: Surface) = "SDL_DestroySurface"

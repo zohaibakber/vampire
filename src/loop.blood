@@ -45,6 +45,7 @@ linear struct Loop {
     next: u64 = 3
     launcher_pid: Option<u32> = .None
     started: Started = Started.new()
+    priv typing: Typing = Typing {}
     launcher_start: LauncherStart = .Idle
 }
 
@@ -351,8 +352,9 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
     if ((kind > EXPOSED && kind < SLEEPING) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
     if (kind >= KEY_DOWN && kind <= WHEEL) || touching { l.input_at = Host.ticks() }
     let typed = if (kind == KEY_DOWN || kind == KEY_UP) && event.code > 0 {
-        Host.typed(event.code.to_u32(), kind == KEY_DOWN).to_str() ?? ""
+        l.typing.key(event.code.to_u32(), kind == KEY_DOWN)
     } else { "" }
+    l.d.caps = l.typing.caps()
     if event.mods & (CTRL | ALT | SUPER) != 0 { typed = "" }
     if kind == KEY_DOWN || kind == KEY_UP { l.mods = event.mods }
     let dragging = l.serve && Wayland.dragging()
@@ -417,7 +419,7 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
                 if Wayland.dragging() { l.cancel_drag() }
                 l.touch.cancel(true)
                 l.pointer.release()
-                Host.forget_keys()
+                l.typing.release()
                 Wayland.forget_keys()
             }
             return .Redraw

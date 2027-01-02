@@ -206,6 +206,7 @@ priv fn settle(p: Plan, files_id: str) needs { Machine } fails { Failed } {
         "systemd-firstboot", "--root=$TARGET", "--setup-machine-id", "--hostname=${p.host}", "--locale=${p.locale}",
         "--timezone=${p.zone}",
     ])?
+    Machine.write("$TARGET$MADE", Machine.run(["env", "TZ=${p.zone}", "date", TO_THE_MINUTE], "")?, false)?
     Machine.write("$TARGET/etc/vconsole.conf", keyboard(Machine.read(KEYBOARDS)?, p.layout), false)?
     if p.locale != LOCALE {
         Machine.write("$TARGET/etc/locale.gen", "$LOCALE UTF-8\n${p.locale} UTF-8\n", false)?

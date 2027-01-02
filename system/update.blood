@@ -2,6 +2,9 @@
 namespace vampire_system
 
 priv const TOP: str = "/run/vampire/top"
+/// Each version says itself when it was made, because a copy of a file system keeps the dates of the first one.
+const MADE: str = "/etc/vampire/made"
+const TO_THE_MINUTE: str = "+%F %H:%M"
 
 @derive(std.Json)
 pub struct Version {
@@ -76,7 +79,7 @@ priv fn publish_version(boot: str, running: u64, version: u64) needs { Machine }
 
     let options = for_version(Machine.read("/etc/kernel/cmdline")?, version)
     Machine.write("$root/etc/kernel/cmdline", "$options\n", false)?
-    Machine.write("$root/etc/vampire/made-from", "$running\n", false)?
+    Machine.write("$root$MADE", Machine.run(["date", TO_THE_MINUTE], "")?, false)?
     inside(version, ["pacman", "--sync", "--refresh", "--sysupgrade", "--noconfirm"])?
     // pacman has already had it made when the kernel changed.
     if !Machine.exists("$root$START_FILE") { inside(version, ["/usr/bin/vampire-system", "start-file"])? }
@@ -148,8 +151,8 @@ pub fn versions() -> Vec<Version> needs { Machine } fails { Failed } {
     let all: Vec<Version> = []
     for number in numbers(Machine.list("$TOP/versions")?) {
         if !whole.contains(number) { continue }
-        let made = Machine.run(["stat", "--format=%w", "$TOP/versions/$number"], "")?
-        all.push(Version { number, made: made[0..std.num.min(16, made.len())].clone(), running: number == running, next: number == next })
+        let made = Machine.read("$TOP/versions/$number$MADE") ?? ""
+        all.push(Version { number, made: made.trim(), running: number == running, next: number == next })
     }
     all
 }

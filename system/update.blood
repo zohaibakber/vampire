@@ -106,6 +106,10 @@ pub fn update() -> u64 needs { Machine } fails { Failed } {
     let boot = boot_path()?
     let version = std.num.max(next_version(numbers(Machine.list("$TOP/versions")?)), running + 1)
     publish_version(boot, running, version)?
+    // The start-up menu is brought up to date here and not at every start.
+    do(["bootctl", "--graceful", "--quiet", "update"]) catch {
+        Failed { reason, .. } => Machine.tell("Version $version is ready, but the start-up menu is still the old one ($reason)."),
+    }
     prune_versions(boot, running, version)
     version
 }

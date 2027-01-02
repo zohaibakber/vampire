@@ -142,10 +142,18 @@ jobs:
             sleep=15 shot=password type=moonlight key=ret "wait=vm: over" shot=desktop off
           grep -q "^vm: done" /tmp/installed/serial.log
 
+      - name: Update it, start the new version and go back
+        working-directory: tools/vm
+        run: |
+          "$RUNNER_TEMP/vm" /tmp/updated update.service /tmp/disk.img -- \
+            sleep=15 type=moonlight key=ret "wait=vm: updated" sleep=25 type=moonlight key=ret \
+            "wait=vm: going back" sleep=25 type=moonlight key=ret "wait=vm: over" off
+          grep -q "^vm: done" /tmp/updated/serial.log
+
       - name: What the machines said
         if: always()
         run: |
-          for log in /tmp/live /tmp/install /tmp/installed; do
+          for log in /tmp/live /tmp/install /tmp/installed /tmp/updated; do
             echo "::group::$log"
             tail -c 60000 "$log/serial.log" 2>/dev/null || true
             echo "::endgroup::"

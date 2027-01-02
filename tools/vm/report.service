@@ -13,7 +13,7 @@ ExecStart=/bin/sh -ec '\
     sleep 4; \
     systemd-analyze; \
     systemd-analyze critical-chain --no-pager; \
-    systemd-analyze blame --no-pager | head -40; \
+    systemd-analyze blame --no-pager | grep service | head -25; \
     systemctl --failed --no-pager --plain; \
     free -m; \
     df -h; \

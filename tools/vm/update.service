@@ -1,0 +1,19 @@
+# Updates the installed system, starts the new version, goes back to the first one, and says at each start which one runs.
+[Unit]
+After=graphical.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+StandardOutput=file:/dev/ttyS0
+StandardError=file:/dev/ttyS0
+ExecStart=/bin/sh -ec '\
+    all=$(vampire-system versions); \
+    echo "$all"; \
+    case "$(echo "$all" | grep running | cut -d" " -f1):$(echo "$all" | wc -l)" in \
+    1:1) time vampire-system update; vampire-system versions; echo vm: updated; systemctl reboot;; \
+    2:2) echo vm: runs the update; vampire-system back 1; echo vm: going back; systemctl reboot;; \
+    1:2) echo vm: runs the first again; echo vm: done; echo vm: over;; \
+    *) echo vm: over;; \
+    esac'
+ExecStopPost=/bin/sh -c 'test $SERVICE_RESULT = success || echo vm: over'

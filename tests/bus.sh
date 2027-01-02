@@ -68,7 +68,7 @@ struct Driver {
 }
 
 // The desktop's side of the bus, as the loop runs it.
-linear struct Link { bus: SystemBus, queue: Queue }
+linear struct BusSide { bus: SystemBus, queue: Queue }
 
 fn Driver.count(d: Driver, id: u32) -> u64 {
     [seen for seen in d.heard if seen == id].len()
@@ -79,7 +79,7 @@ fn check(ok: bool, what: str) needs { std.sys.Stdio } {
     assert ok
 }
 
-fn Driver.send(mut d: Driver, mut h: Link) needs { std.sys.Net, std.os.EpollSys } {
+fn Driver.send(mut d: Driver, mut h: BusSide) needs { std.sys.Net, std.os.EpollSys } {
     let ops = std.mem.take(mut d.net.outbox)
     ops.append_move(std.mem.take(mut d.blue.outbox))
     for op in move ops {
@@ -93,7 +93,7 @@ fn Driver.send(mut d: Driver, mut h: Link) needs { std.sys.Net, std.os.EpollSys 
 
 fn Driver.unsent(mut d: Driver, id: u32) { if id >= 100 && id < 200 { d.net.unsent(id) } else { d.blue.unsent(id) } }
 
-fn Driver.until(mut d: Driver, mut h: Link, what: str, done: Driver -> bool) needs { std.sys.Host, std.os.EpollSys } {
+fn Driver.until(mut d: Driver, mut h: BusSide, what: str, done: Driver -> bool) needs { std.sys.Host, std.os.EpollSys } {
     let deadline = d.turns + 200
     loop {
         d.send(mut h)
@@ -122,7 +122,7 @@ fn row(rows: Vec<Row>, title: str) -> Row {
     rows.get_cloned(find_row(rows, title)) ?? Row { title: "" }
 }
 
-fn restart_svc(mut h: Link, name: str) needs { std.sys.Net, std.os.EpollSys } {
+fn restart_svc(mut h: BusSide, name: str) needs { std.sys.Net, std.os.EpollSys } {
     let _ = h.bus.call(900, bus_fields(["org.vampire.TestControl", "/org/vampire/TestControl", "org.vampire.TestControl", "RestartService", "s", name.clone()]).view_of(), 0, h.queue)
 }
 
@@ -131,9 +131,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let queue = Queue.open() catch { std.os.Errno { .. } => return 1 }
         let bus = SystemBus.open(system_bus_path(std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? ""), queue)
         check(bus.live(), "bus init")
-        let h = Link { bus: move bus, queue: move queue }
+        let h = BusSide { bus: move bus, queue: move queue }
         defer {
-            let Link { bus: b, queue: q } = move h
+            let BusSide { bus: b, queue: q } = move h
             SystemBus.close(move b)
             Queue.close(move q)
         }

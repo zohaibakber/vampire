@@ -300,6 +300,8 @@ priv fn SettingsApp.draw_display(app: SettingsApp, u: Ui, r: Rect, d: DisplayInf
     let t = u.theme()
     u.round(r, 8, t.far())
     if app.capes[if t.light() { 1u64 } else { 0 }] is .Some(tex) { draw_filling(u, tex, r, 8) }
+    // The name stands on an even ground.
+    u.film(r, 8, if t.light() { 0x99F4F4F6 } else { 0x80000000 })
     u.ring(r, 8, 1, t.veil(if u.over(r) { 60 } else { 28 }, if u.over(r) { 60 } else { 28 }))
     if chosen { u.ring(inset(r, -3), 11, 2, 0xFF000000 | t.ink()) } else if focused { u.focus_ring(r, 8) }
     let two_lines = r.h >= 56
@@ -314,7 +316,7 @@ priv fn SettingsApp.commit_order(mut app: SettingsApp, from_slot: u64, to_slot: 
     app.due.append_move(move plan_display_order(names))
 }
 
-priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+priv fn SettingsApp.draw_arrangement(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, std.tasks.Tasks } {
     let .Some(canvas) = c.row(190) else { return }
     c.gap(14)
     let t = u.theme()
@@ -515,7 +517,7 @@ priv fn SettingsApp.draw_brightness(mut app: SettingsApp, mut u: Ui, mut c: Colu
     u.label_line(r, u.theme().muted, "$now%")
 }
 
-fn SettingsApp.draw_displays(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ctl } {
+fn SettingsApp.draw_displays(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host, Ctl, std.tasks.Tasks } {
     if !app.displays_connected || app.displays.is_empty() {
         remark(u, mut c, if app.displays_connected { "There is no display to show here." } else { "Displays can be changed from inside a Vampire desktop." })
         return

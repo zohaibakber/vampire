@@ -62,7 +62,7 @@ fn map_pixels(w: i32, h: i32, rgb: u32) -> Vec<u32> {
     out
 }
 
-fn InstallerWindow.draw(mut app: InstallerWindow, mut u: Ui) needs { Host } {
+fn InstallerWindow.draw(mut app: InstallerWindow, mut u: Ui) needs { Host, std.tasks.Tasks } {
     let t = u.theme()
     let (w, h) = (pixels(u.s.size, u.w), pixels(u.s.size, u.h))
     let p = Rect { x: 0, y: 0, w: std.num.min(PANEL_WIDE, u.w - 24), h: std.num.min(PANEL_TALL, u.h - 24) }
@@ -101,7 +101,7 @@ priv fn InstallerWindow.title(app: InstallerWindow) -> str {
 }
 
 // Made once and shown with one copy, so that a key costs only what it changes.
-priv fn InstallerWindow.draw_still(mut app: InstallerWindow, mut u: Ui, w: i32, h: i32, p: Rect) needs { Host } {
+priv fn InstallerWindow.draw_still(mut app: InstallerWindow, mut u: Ui, w: i32, h: i32, p: Rect) needs { Host, std.tasks.Tasks } {
     let light = u.theme().light()
     let r = u.s.canvas.r
     let fresh = if app.still is .Some(s) { s.1 != w || s.2 != h || s.3 != light } else { true }
@@ -124,7 +124,7 @@ priv fn InstallerWindow.draw_still(mut app: InstallerWindow, mut u: Ui, w: i32, 
     let _ = Host.draw_texture(r, s.0, whole, whole)
 }
 
-priv fn draw_panel(mut u: Ui, w: i32, h: i32, p: Rect) needs { Host } {
+priv fn draw_panel(mut u: Ui, w: i32, h: i32, p: Rect) needs { Host, std.tasks.Tasks } {
     let t = u.theme()
     u.s.light = t.light()
     u.s.fit(w, h)

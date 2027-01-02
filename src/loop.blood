@@ -305,7 +305,7 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if l.d.standalone && idle > 0 && l.d.overlay != .Locked && now - l.input_at > idle { l.lock() }
 }
 
-priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, Shots, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland, Shots, std.sys.Clock, std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
     let slot = l.d.screens[at].slot
     let w = l.d.screens[at].w
     let h = l.d.screens[at].h

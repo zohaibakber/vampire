@@ -6,14 +6,14 @@ namespace vampire
 priv const ACROSS: i32 = 1040
 
 // The wallpaper as it is now. The cape is worked out once for each look.
-fn SettingsApp.ground(mut app: SettingsApp, u: Ui, light: bool) -> Option<Texture> needs { Host } {
+fn SettingsApp.ground(mut app: SettingsApp, u: Ui, light: bool) -> Option<Texture> needs { Host, std.tasks.Tasks } {
     let i = if light { 1u64 } else { 0 }
     let c = u.s.canvas
     if app.capes[i] is .None { app.capes[i] = hang_cape(c.r, c.px(660), c.px(412), light) }
     app.capes[i]
 }
 
-fn SettingsApp.backdrop(mut app: SettingsApp, u: Ui, wants: std.sync.Channel<str>) -> Option<Texture> needs { Host } {
+fn SettingsApp.backdrop(mut app: SettingsApp, u: Ui, wants: std.sync.Channel<str>) -> Option<Texture> needs { Host, std.tasks.Tasks } {
     let path = app.cfg.wallpaper.clone()
     if path == FOLDS { return app.ground(u, u.theme().light()) }
     let i = app.thumbs.find_index({ th => th.path == path })?
@@ -27,7 +27,7 @@ fn SettingsApp.ask_for(mut app: SettingsApp, i: u64, wants: std.sync.Channel<str
     let _ = wants.try_send(app.thumbs[i].path.clone())
 }
 
-fn SettingsApp.draw_preview(mut app: SettingsApp, mut u: Ui, mut column: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_preview(mut app: SettingsApp, mut u: Ui, mut column: Column, wants: std.sync.Channel<str>) needs { Host, std.tasks.Tasks } {
     let shown = column.row(column.w * 50 / 100)
     column.gap(16)
     let .Some(r) = shown else { return }

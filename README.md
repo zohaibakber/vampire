@@ -4,7 +4,7 @@ Wayland desktop for Arch Linux, written in [Blood](https://github.com/anomalyco/
 
 ```sh
 sudo pacman -S --needed clang git make pkgconf wayland wayland-protocols sdl3 sdl3_ttf \
-  libxkbcommon libxcb libinput systemd-libs pam fontconfig libpulse libdrm mesa \
+  libxkbcommon libxcb libinput systemd-libs pam fontconfig libdrm mesa \
   libglvnd libjpeg-turbo libwebp noto-fonts foot cairo librsvg curl freetype2 harfbuzz \
   hicolor-icon-theme libpng vulkan-icd-loader xdg-utils
 blood toolchain install 0.0.30

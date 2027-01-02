@@ -490,10 +490,7 @@ class TestControl(dbus.service.Object):
     def RestartService(self, service_name):
         name = str(service_name)
         target = self.nm if name == NM_SERVICE else self.bt
-        old = target.bus_name
-        del old
         target.bus_name = None
-        self.bt.bus.release_name(name)
 
         def reown():
             target.bus_name = dbus.service.BusName(name, target.bus)
@@ -504,10 +501,10 @@ class TestControl(dbus.service.Object):
 
 def main():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
-    bus = dbus.SystemBus()
-    nm = FakeNM(bus)
-    bt = FakeBlueZ(bus)
-    TestControl(bus, nm, bt)
+    # The three services must have distinct unique owners, as on a desktop.
+    nm = FakeNM(dbus.SystemBus(private=True))
+    bt = FakeBlueZ(dbus.SystemBus(private=True))
+    TestControl(dbus.SystemBus(private=True), nm, bt)
     print("READY", flush=True)
     GLib.MainLoop().run()
 

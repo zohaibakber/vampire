@@ -226,7 +226,7 @@ fn SettingsApp.poll_displays(mut app: SettingsApp, mut u: Ui) needs { Host, Ctl,
     u.wake = if u.wake < 0 { 200 } else { std.num.min(u.wake, 200) }
     if now < app.displays_at { return }
     app.displays_at = now + 200
-    let raw = if Ctl.query("displays") == 0 { Ctl.reply().to_str() ?? "" } else { "" }
+    let raw = Ctl.ask("displays") ?? ""
     let connected = !raw.is_empty()
     if connected == app.displays_connected && raw == app.displays_raw { return }
     app.displays_connected = connected
@@ -507,7 +507,7 @@ priv fn SettingsApp.draw_brightness(mut app: SettingsApp, mut u: Ui, mut c: Colu
     let long = std.num.min(130, r.w * 38 / 100)
     if u.slider(3050, Rect { x: r.x + r.w - 58 - long - 12, y: r.y, w: long + 24, h: r.h }, mut now, 1, 100, 1) {
         app.backlight.percent = now
-        if Ctl.send("brightness $now") != 0 {
+        if (try Ctl.ask("brightness $now")).is_err() {
             app.status = "The brightness could not be changed."
             app.status_error = true
         }

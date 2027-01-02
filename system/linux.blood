@@ -42,7 +42,11 @@ pub layer Machine.Linux: Machine needs { std.sys.Process, std.sys.Fs, std.sys.Un
         for entry in entries { names.push(entry.name.clone()) }
         names
     }
-    fn remove(path: str) { std.sys.Fs.remove(path) ?? () }
+    fn remove(path: str) fails { Failed } {
+        std.sys.Fs.remove(path) catch {
+            e => if e.kind != .NotFound { fail said(path, e) },
+        }
+    }
     fn rename(from: str, to: str) fails { Failed } { std.sys.Fs.rename(from, to) catch { e => fail said(to, e) } }
     fn copy(from: str, to: str) fails { Failed } {
         try {

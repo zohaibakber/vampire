@@ -1,0 +1,281 @@
+namespace vampire
+
+priv fn turns(mut s: Sockets, count: u64) needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.os.EpollSys, std.os.Libc } {
+    for _ in 0..count { s.hear(0) }
+}
+
+priv fn asks(path: str, text: str) -> std.os.Fd needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    std.sys.Net.send(fd, text) ?? ()
+    fd
+}
+
+priv fn answer(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let out = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut out, 4096) ?? 0) > 0 {}
+    out.to_str() ?? ""
+}
+
+test "the control socket queues commands in order and answers what the displays are" {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("ctl")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Sockets.open(dir.path(), "")?
+        defer Sockets.close(move s)
+        s.control.displays = "eDP-1 on"
+
+        let first = asks(s.control.path, "lock\n")?
+        defer std.sys.Net.close_quiet(move first)
+        let second = asks(s.control.path, "workspace 2\n")?
+        defer std.sys.Net.close_quiet(move second)
+        turns(mut s, 4)
+        assert answer(first) == "ok\n" && answer(second) == "ok\n"
+        assert s.control.next() == .Some("lock")
+        assert s.control.next() == .Some("workspace 2")
+        assert s.control.next() == .None
+
+        let displays = asks(s.control.path, "displays\n")?
+        defer std.sys.Net.close_quiet(move displays)
+        turns(mut s, 2)
+        assert answer(displays) == "ok\neDP-1 on"
+        assert s.control.next() == .None
+    }
+}
+
+test "a line arrives in pieces, and one without an end is turned away" {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("ctl")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Sockets.open(dir.path(), "")?
+        defer Sockets.close(move s)
+
+        let slow = asks(s.control.path, "lo")?
+        defer std.sys.Net.close_quiet(move slow)
+        turns(mut s, 2)
+        assert s.control.next() == .None
+        std.sys.Net.send(slow, "ck\n")?
+        turns(mut s, 1)
+        assert s.control.next() == .Some("lock")
+        assert answer(slow) == "ok\n"
+
+        let endless = asks(s.control.path, std.text.repeat("x", 2000))?
+        defer std.sys.Net.close_quiet(move endless)
+        turns(mut s, 3)
+        assert answer(endless) == ""
+        assert s.control.next() == .None
+    }
+}
+
+test "the login screen and the preview take no commands" {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let s = Sockets.open("", "")?
+        defer Sockets.close(move s)
+        turns(mut s, 1)
+        assert s.control.path == "" && s.control.next() == .None
+    }
+}
+
+test "without a desktop a question fails at once" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Empty, Ctl.Live } {
+            assert (try Ctl.ask("lock")) == .Err(.NotRunning)
+        }
+    }
+}
+
+// Wraps real sockets to force deterministic WouldBlock and small partial writes in send_from.
+priv layer PartialNet(calls: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Net needs { std.sys.Net } {
+    fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.socket(family, kind)? }
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.listen(addr, options)? }
+    fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.accept(listener)? }
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.accept_nonblocking(listener)? }
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.connect(addr, timeout)? }
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { std.sys.Net.connect_start(addr)? }
+    fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.connect_finish(fd)? }
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } { std.sys.Net.set_nonblocking(fd, on)? }
+    fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } { std.sys.Net.local_port(fd)? }
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { std.sys.Net.send(fd, bytes)? }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, r#from: u64) -> u64 fails { std.sys.IoError } {
+        if r#from > tx.len() { fail std.sys.IoError { kind: .Invalid, path: "" } }
+        if r#from == tx.len() { return 0 }
+        let n = std.sync.Shared.with(calls) { a => a.fetch_add(1, .SeqCst) }
+        if n % 3 == 0 { fail std.sys.IoError { kind: .WouldBlock, path: "" } }
+        let end = std.num.min(r#from + 1, tx.len())
+        let chunk = std.bytes.Bytes.with_capacity(end - r#from)
+        chunk.push_bytes(tx.view_of()[r#from..end])
+        std.sys.Net.send_from(fd, chunk, 0)?
+    }
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_vectored2(fd, a, b)? }
+    fn try_sendfile_os(fd: std.os.Fd, file: std.sys.NativeFileFd, offset: u64, len: u64) -> Option<u64> fails { std.sys.IoError } {
+        std.sys.Net.try_sendfile_os(fd, file, offset, len)?
+    }
+    fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { std.sys.Net.native_fd(fd) }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+    }
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { std.sys.Net.readable(fd)? }
+    fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.shutdown_write(fd)? }
+    fn bind(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError } { std.sys.Net.bind(fd, addr)? }
+    fn send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_to(fd, addr, bytes)? }
+    fn recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } {
+        std.sys.Net.recv_from(fd, mut into, max)?
+    }
+    fn local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { std.sys.Net.local_addrs()? }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.close(move fd)? }
+}
+
+priv fn drain_nonblocking(mut s: Sockets, fd: std.os.Fd, chunk: u64, max_steps: u64) -> (str, u64)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.os.EpollSys, std.os.Libc }
+    fails { std.Malformed }
+{
+    let out = std.bytes.Bytes.new()
+    let turns_used: u64 = 0
+    for _ in 0..max_steps {
+        let got = std.sys.Net.recv_upto(fd, mut out, chunk) catch {
+            std.sys.IoError { kind, .. } => {
+                assert kind == .WouldBlock
+                s.hear(0)
+                turns_used += 1
+                continue
+            },
+        }
+        if got == 0 { return (out.to_str()?, turns_used) }
+        s.hear(0)
+        turns_used += 1
+    }
+    assert false
+    ("", turns_used)
+}
+
+priv fn large_displays(min_bytes: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(min_bytes + 64)
+    let i: u64 = 0
+    while out.len() < min_bytes {
+        out.push_str("DP-1 mode ")
+        out.push_u64(i)
+        out.push_str(" 1920x1080@60000 active\n")
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+test "partial writes and WouldBlock deliver exact replies without reprocessing commands" {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("ctl")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let calls = std.sync.Shared.new_atomic(0u64)
+        defer std.sync.Shared.release_atomic(move calls)
+        provide { PartialNet(calls) } {
+            let s = Sockets.open(dir.path(), "")?
+            defer Sockets.close(move s)
+            let snapshot = "eDP-1 on\nHDMI-A-1 off\nDP-1 1920x1080\n"
+            s.control.displays = snapshot.clone()
+
+            // A command reply hits WouldBlock at offset 0, then partial writes across EPOLLOUT wakeups.
+            let cmd = asks(s.control.path, "workspace 2\nworkspace 9\n")?
+            defer std.sys.Net.close_quiet(move cmd)
+            std.sys.Net.shutdown_write(cmd)?
+            std.sys.Net.set_nonblocking(cmd, true)?
+            turns(mut s, 2)
+            assert std.sync.Shared.with(calls) { a => a.load(.SeqCst) } == 1
+            assert s.control.next() == .Some("workspace 2")
+
+            let (cmd_reply, cmd_turns) = drain_nonblocking(mut s, cmd, 16, 64)?
+            assert cmd_reply == "ok\n"
+            assert cmd_turns >= 4
+            assert std.sync.Shared.with(calls) { a => a.load(.SeqCst) } == 5
+            assert s.control.next() == .None
+
+            // A displays reply is snapshotted once and delivered byte-for-byte across partial writes.
+            let disp = asks(s.control.path, "displays\nextra\n")?
+            defer std.sys.Net.close_quiet(move disp)
+            std.sys.Net.shutdown_write(disp)?
+            std.sys.Net.set_nonblocking(disp, true)?
+            turns(mut s, 2)
+            s.control.displays = "changed"
+
+            let (disp_reply, disp_turns) = drain_nonblocking(mut s, disp, 16, 256)?
+            assert disp_reply == "ok\n$snapshot"
+            assert disp_turns > 10
+            assert s.control.next() == .None
+        }
+    }
+}
+
+test "kernel nonblocking backpressure delivers a large reply while keeping the loop responsive" {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("ctl")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Sockets.open(dir.path(), "")?
+        defer Sockets.close(move s)
+
+        let slow = std.sys.Unix.connect(s.control.path)?
+        defer std.sys.Net.close_quiet(move slow)
+        let sndbuf = (try std.os.get_option(slow, std.os.SOL_SOCKET, std.os.SO_SNDBUF)).ok() ?? 262144
+        let payload = large_displays(std.num.max(sndbuf.to_u64() * 2, 262144) + 65536)
+        s.control.displays = payload.clone()
+
+        std.sys.Net.send(slow, "displays\n")?
+        std.sys.Net.shutdown_write(slow)?
+        std.sys.Net.set_nonblocking(slow, true)?
+        turns(mut s, 2)
+        s.control.displays = "stale"
+
+        // Send buffer is full and EPOLLIN is disarmed, so epoll does not busy-spin while waiting.
+        assert s.queue.news().is_empty()
+
+        // Another caller still gets served promptly while the large reply waits for EPOLLOUT.
+        let fast = asks(s.control.path, "workspace 3\n")?
+        defer std.sys.Net.close_quiet(move fast)
+        turns(mut s, 2)
+        assert answer(fast) == "ok\n"
+        assert s.control.next() == .Some("workspace 3")
+
+        let (reply, drain_turns) = drain_nonblocking(mut s, slow, 4096, payload.len() / 512 + 256)?
+        assert drain_turns > 1
+        assert reply == "ok\n$payload"
+        assert s.control.next() == .None
+    }
+}
+
+test "backpressured callers stay bounded and disconnected peers free their slots" {
+    provide { Linux, std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("ctl")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let calls = std.sync.Shared.new_atomic(0u64)
+        defer std.sync.Shared.release_atomic(move calls)
+        provide { PartialNet(calls) } {
+            let s = Sockets.open(dir.path(), "")?
+            defer Sockets.close(move s)
+            s.control.displays = std.text.repeat("a", 200)
+
+            let held: Vec<std.os.Fd> = Vec.new_linear()
+            defer Vec.drain_with(move held) { move fd => std.sys.Net.close_quiet(move fd) }
+            for _ in 0..MAX_CALLERS {
+                let fd = asks(s.control.path, "displays\n")?
+                held.push_linear(move fd)
+                turns(mut s, 2)
+            }
+
+            // A 17th caller is turned away while all MAX_CALLERS slots are busy writing.
+            let extra = asks(s.control.path, "workspace 5\n")?
+            defer std.sys.Net.close_quiet(move extra)
+            turns(mut s, 2)
+            assert answer(extra) == ""
+            assert s.control.next() == .None
+
+            // Closing one backpressured peer early triggers write failure and frees its slot.
+            let gone = held.pop_linear()?
+            std.sys.Net.close_quiet(move gone)
+            turns(mut s, 4)
+
+            let after = asks(s.control.path, "workspace 6\n")?
+            defer std.sys.Net.close_quiet(move after)
+            std.sys.Net.set_nonblocking(after, true)?
+            turns(mut s, 2)
+            let (reply, _) = drain_nonblocking(mut s, after, 16, 64)?
+            assert reply == "ok\n"
+            assert s.control.next() == .Some("workspace 6")
+        }
+    }
+}

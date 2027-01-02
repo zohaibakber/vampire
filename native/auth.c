@@ -1,13 +1,9 @@
 #define _GNU_SOURCE
-#include <errno.h>
 #include <pwd.h>
 #include <security/pam_appl.h>
 #include <stdbool.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 static int converse(int n, const struct pam_message **in, struct pam_response **out, void *password) {
@@ -44,35 +40,4 @@ int auth_check(const char *password, size_t len) {
     if (r == PAM_SUCCESS) return 0;
     return r == PAM_AUTH_ERR || r == PAM_USER_UNKNOWN || r == PAM_MAXTRIES || r == PAM_ACCT_EXPIRED
         || r == PAM_PERM_DENIED ? 1 : 2;
-}
-
-static int greetd = -1;
-static char reply[65537];
-
-static bool transfer(bool sending, char *at, size_t n) {
-    while (n) {
-        ssize_t did = sending ? send(greetd, at, n, MSG_NOSIGNAL) : recv(greetd, at, n, 0);
-        if (did < 0 && errno == EINTR) continue;
-        if (did <= 0) return false;
-        at += did;
-        n -= (size_t)did;
-    }
-    return true;
-}
-
-const char *auth_greetd(const char *json, size_t len) {
-    explicit_bzero(reply, sizeof reply);
-    if (greetd < 0) {
-        const char *path = getenv("GREETD_SOCK");
-        struct sockaddr_un to = {.sun_family = AF_UNIX};
-        if (!path || strlen(path) >= sizeof to.sun_path) return reply;
-        strcpy(to.sun_path, path);
-        greetd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (greetd < 0 || connect(greetd, (void *)&to, sizeof to)) return reply;
-    }
-    uint32_t n = (uint32_t)len;
-    if (!transfer(true, (char *)&n, sizeof n) || !transfer(true, (char *)json, len)) return reply;
-    if (!transfer(false, (char *)&n, sizeof n) || n >= sizeof reply || !transfer(false, reply, n))
-        explicit_bzero(reply, sizeof reply);
-    return reply;
 }

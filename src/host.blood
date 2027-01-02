@@ -58,9 +58,6 @@ extern service Host {
     fn sleep_ready() = "vp_sleep_ready"
     fn watch(fd: i32) -> bool = "vp_watch"
     fn ticks() -> u64 = "SDL_GetTicks"
-    fn launch(cmd: [u8]) -> i32 = "vp_launch"
-    fn child_running(pid: i32) -> bool = "vp_child_running"
-    fn failed() -> bool = "vp_child_failed"
 
     fn environment(assignment: [u8]) -> bool = "text_environment"
     fn typed(code: u32, down: bool) -> std.ffi.CStr = "text_key"
@@ -205,6 +202,8 @@ extern service Outputs {
 }
 
 extern service Wayland {
+    fn gpu_buffers() -> bool = "vp_dmabuf"
+    fn x_display() -> Option<std.ffi.CStr> = "vp_x_display"
     fn scale(factor: i32) = "vp_scale"
     fn appearance(dark: bool) = "vp_appearance"
     fn start(r: Renderer, greeter: bool) -> Option<std.ffi.CStr> = "vp_start"
@@ -273,42 +272,8 @@ extern service Wayland {
     fn touch_ime_down(id: i32, screen: i32, x: i32, y: i32) -> bool = "vp_touch_ime_down"
 }
 
-extern service Devices {
-    fn start(events: EventLoop) -> bool = "vp_devices_start"
-    fn news() -> u32 = "vp_devices_news"
-    fn stop() = "vp_devices_stop"
-}
-
-extern service Bus {
-    fn start(events: EventLoop) -> bool = "bus_start"
-    fn stop() = "bus_stop"
-    fn call(id: u32, fields: [u8]) -> bool = "bus_call"
-    fn watch(id: u32, rule: std.ffi.CStr) -> bool = "bus_watch"
-    fn next(mut id: u32, mut ok: bool) -> bool = "bus_next"
-    fn text() -> std.ffi.CStr = "bus_text"
-    fn answer(accept: bool, value: std.ffi.CStr) = "bus_answer"
-}
-
-extern service Jobs {
-    fn start(id: u32, argv: [u8], input: [u8]) -> bool = "job_start"
-    fn id() -> u32 = "job_id"
-    fn status() -> i32 = "job_status"
-    fn output() -> std.ffi.CStr = "job_output"
-}
-
-extern service Ctl {
-    fn start(events: EventLoop) -> bool = "ctl_start"
-    fn stop() = "ctl_stop"
-    fn set_displays(text: [u8]) = "ctl_set_displays"
-    fn next() -> std.ffi.CStr = "ctl_next"
-    fn send(line: [u8]) -> i32 = "ctl_send"
-    fn query(line: [u8]) -> i32 = "ctl_query"
-    fn reply() -> std.ffi.CStr = "ctl_reply"
-}
-
 extern service Auth {
     fn check(password: [u8]) -> i32 = "auth_check"
-    fn greetd(json: [u8]) -> std.ffi.CStr = "auth_greetd"
 }
 
 extern service Sound {

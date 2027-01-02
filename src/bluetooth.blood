@@ -56,6 +56,7 @@ struct BtAsk {
 }
 
 struct Bluetooth {
+    outbox: Vec<BusOp> = []
     started: bool = false
     opened: bool = false
     service_present: bool = false
@@ -71,7 +72,7 @@ struct Bluetooth {
     error_msg: str = ""
 }
 
-fn Bluetooth.start(mut x: Bluetooth) needs { Bus } {
+fn Bluetooth.start(mut x: Bluetooth) {
     let ops: Vec<BusOp> = []
     x.step_start(mut ops)
     x.run(move ops)
@@ -79,15 +80,15 @@ fn Bluetooth.start(mut x: Bluetooth) needs { Bus } {
 
 fn Bluetooth.step_start(mut x: Bluetooth, mut ops: Vec<BusOp>) {
     x.started = true
-    ops.push(.Watch { id: BT_SIG_PROPS, rule: c"type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'" })
-    ops.push(.Watch { id: BT_SIG_ADDED, rule: c"type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'" })
-    ops.push(.Watch { id: BT_SIG_REMOVED, rule: c"type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'" })
-    ops.push(.Watch { id: BT_SIG_OWNER, rule: c"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'" })
+    ops.push(.Watch { id: BT_SIG_PROPS, rule: "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'" })
+    ops.push(.Watch { id: BT_SIG_ADDED, rule: "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'" })
+    ops.push(.Watch { id: BT_SIG_REMOVED, rule: "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'" })
+    ops.push(.Watch { id: BT_SIG_OWNER, rule: "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'" })
     x.register_agent(mut ops)
     x.request_read(mut ops)
 }
 
-fn Bluetooth.open(mut x: Bluetooth) needs { Bus } {
+fn Bluetooth.open(mut x: Bluetooth) {
     let ops: Vec<BusOp> = []
     x.step_open(mut ops)
     x.run(move ops)
@@ -102,7 +103,7 @@ fn Bluetooth.step_open(mut x: Bluetooth, mut ops: Vec<BusOp>) {
     }
 }
 
-fn Bluetooth.close(mut x: Bluetooth) needs { Bus } {
+fn Bluetooth.close(mut x: Bluetooth) {
     let ops: Vec<BusOp> = []
     x.step_close(mut ops)
     x.run(move ops)
@@ -113,7 +114,7 @@ fn Bluetooth.step_close(mut x: Bluetooth, mut ops: Vec<BusOp>) {
     x.stop_discovery(mut ops)
 }
 
-fn Bluetooth.event(mut x: Bluetooth, id: u32, ok: bool, text: str) -> bool needs { Bus } {
+fn Bluetooth.event(mut x: Bluetooth, id: u32, ok: bool, text: str) -> bool {
     let ops: Vec<BusOp> = []
     let changed = x.step_event(id, ok, text, mut ops)
     x.run(move ops)
@@ -126,6 +127,24 @@ fn Bluetooth.step_event(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops:
     changed
 }
 
+priv fn Bluetooth.measure(mut x: Bluetooth, m: Measurement) -> Option<bool> {
+    for device in mut x.devices {
+        if device.path != m.path { continue }
+        if m.interface == BT_DEVICE_IFACE && m.name == "RSSI" && m.value >= -32768 && m.value <= 32767 {
+            let changed = device.rssi != m.value
+            device.rssi = m.value
+            return .Some(changed)
+        }
+        if m.interface == BT_BATTERY_IFACE && m.name == "Percentage" && m.value >= 0 && m.value <= 100 {
+            let changed = device.battery != m.value.to_i32()
+            device.battery = m.value.to_i32()
+            return .Some(changed)
+        }
+        return .None
+    }
+    .None
+}
+
 priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) -> bool {
     match id {
         0 => x.on_agent(text),
@@ -135,6 +154,10 @@ priv fn Bluetooth.apply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops:
             changed
         },
         BT_SIG_PROPS | BT_SIG_ADDED | BT_SIG_REMOVED => {
+            // An outstanding snapshot could overwrite the new value, so queue a fresh one in that case.
+            if id == BT_SIG_PROPS && ok && !x.read.busy && measurement(text) is .Some(m) && x.measure(m) is .Some(changed) {
+                return changed
+            }
             x.request_read(mut ops)
             false
         },
@@ -190,7 +213,7 @@ fn Bluetooth.rows(x: Bluetooth) -> Vec<Row> {
     out
 }
 
-fn Bluetooth.choose(mut x: Bluetooth, row: u64) needs { Bus } {
+fn Bluetooth.choose(mut x: Bluetooth, row: u64) {
     let ops: Vec<BusOp> = []
     x.step_choose(row, mut ops)
     x.run(move ops)
@@ -211,7 +234,7 @@ fn Bluetooth.step_choose(mut x: Bluetooth, row: u64, mut ops: Vec<BusOp>) {
     }
 }
 
-fn Bluetooth.forget(mut x: Bluetooth, row: u64) needs { Bus } {
+fn Bluetooth.forget(mut x: Bluetooth, row: u64) {
     let ops: Vec<BusOp> = []
     x.step_forget(row, mut ops)
     x.run(move ops)
@@ -229,7 +252,7 @@ fn Bluetooth.prompt(x: Bluetooth) -> Option<Prompt> {
     .Some(ask.prompt.clone())
 }
 
-fn Bluetooth.respond(mut x: Bluetooth, accept: bool, value: str) needs { Bus } {
+fn Bluetooth.respond(mut x: Bluetooth, accept: bool, value: str) {
     let ops: Vec<BusOp> = []
     x.step_respond(accept, value, mut ops)
     x.run(move ops)
@@ -258,13 +281,10 @@ fn Bluetooth.take_error(mut x: Bluetooth) -> str {
     std.mem.take(mut x.error_msg)
 }
 
-priv fn Bluetooth.run(mut x: Bluetooth, move ops: Vec<BusOp>) needs { Bus } {
-    for op in move ops {
-        if bus_send(move op) is .Some(id) { x.unsent(id) }
-    }
-}
+priv fn Bluetooth.run(mut x: Bluetooth, move ops: Vec<BusOp>) { x.outbox.append_move(move ops) }
 
-priv fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
+// A call the bus could not take.
+fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
     match id {
         BT_READ => x.read = BusRead {},
         BT_DISCOVER_START => x.discover_requested = false,
@@ -275,6 +295,10 @@ priv fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
         BT_PAIR => {
             x.flow = .None
             x.error_msg = "Could not pair device"
+        },
+        BT_TRUST => {
+            x.flow = .None
+            x.error_msg = "Could not trust device"
         },
         BT_CONNECT => {
             x.flow = .None
@@ -289,9 +313,9 @@ priv fn Bluetooth.unsent(mut x: Bluetooth, id: u32) {
 priv fn Bluetooth.on_call_reply(mut x: Bluetooth, id: u32, ok: bool, text: str, mut ops: Vec<BusOp>) {
     match id {
         BT_PAIR if ok || bt_already_exists(text) => x.advance(.Trusting, mut ops),
-        BT_TRUST => x.advance(.Connecting, mut ops),
+        BT_TRUST if ok => x.advance(.Connecting, mut ops),
         _ => {
-            if id == BT_PAIR || id == BT_CONNECT { x.flow = .None }
+            if id == BT_PAIR || id == BT_TRUST || id == BT_CONNECT { x.flow = .None }
             if id == BT_PAIR { x.asked = .None }
             if !ok { x.error_msg = bus_error(text, "Bluetooth error") }
         },

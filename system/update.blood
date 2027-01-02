@@ -39,20 +39,32 @@ priv fn entries(boot: str) -> Vec<str> needs { Machine } fails { Failed } {
     all
 }
 
-priv fn drop_version(boot: str, version: u64) needs { Machine } fails { Failed } {
-    for name in entries(boot)? { if entry_version(name) == .Some(version) { Machine.remove("$boot/EFI/Linux/$name") } }
+priv fn delete_snapshot(version: u64) needs { Machine } fails { Failed } {
     do(["btrfs", "--quiet", "subvolume", "delete", "--recursive", "$TOP/versions/$version"])?
 }
 
-/// Makes the next version, brings its packages up to date and has the computer start it next time. Gives back its number.
-pub fn update() -> u64 needs { Machine } fails { Failed } {
-    let running = open_disk()?
-    defer { close_disk() }
-    let boot = boot_path()?
-    let version = next_version(numbers(Machine.list("$TOP/versions")?))
+priv fn drop_version(boot: str, version: u64) needs { Machine } fails { Failed } {
+    for name in entries(boot)? {
+        if entry_version(name) == .Some(version) { Machine.remove("$boot/EFI/Linux/$name")? }
+    }
+    delete_snapshot(version)?
+}
+
+// Never leave a start-up entry pointing at a deleted snapshot.
+priv fn rollback(version: u64, entry: Option<str>) needs { Machine } fails { Failed } {
+    if entry is .Some(path) { Machine.remove(path)? }
+    delete_snapshot(version)?
+}
+
+/// Makes `version` from a copy of `running`, updates its packages and publishes it to start next time.
+/// Anything that fails before it is published takes the unfinished copy away.
+priv fn publish_version(boot: str, running: u64, version: u64) needs { Machine } fails { Failed } {
     let root = "$TOP/versions/$version"
     do(["btrfs", "--quiet", "subvolume", "snapshot", "$TOP/versions/$running", root.clone()])?
-    errdefer { drop_version(boot, version) ?? () }
+    let placed: Option<str> = .None
+    errdefer {
+        rollback(version, placed) catch { e => Machine.tell("Could not undo version $version ($e).") }
+    }
 
     let options = for_version(Machine.read("/etc/kernel/cmdline")?, version)
     Machine.write("$root/etc/kernel/cmdline", "$options\n", false)?
@@ -60,10 +72,41 @@ pub fn update() -> u64 needs { Machine } fails { Failed } {
     inside(version, ["pacman", "--sync", "--refresh", "--sysupgrade", "--noconfirm"])?
     // pacman has already had it made when the kernel changed.
     if !Machine.exists("$root$START_FILE") { inside(version, ["/usr/bin/vampire-system", "start-file"])? }
-    place_start_file("$root$START_FILE", entry_path(boot, version, true))?
-    Machine.remove("$root$START_FILE")
+
+    let entry = entry_path(boot, version, true)
+    place_start_file("$root$START_FILE", entry)?
+    placed = .Some(entry)
+    Machine.remove("$root$START_FILE")?
     do(["bootctl", "set-default", ""])?
-    for old in surplus(numbers(Machine.list("$TOP/versions")?), running) { drop_version(boot, old)? }
+}
+
+/// Takes surplus older versions off the disk after `version` is published.
+/// Cleanup failures are reported without undoing the published update.
+priv fn prune_versions(boot: str, running: u64, version: u64) needs { Machine } {
+    let names = Machine.list("$TOP/versions") catch {
+        Failed { step, reason } => {
+            Machine.tell("Version $version was published, but cleanup could not list old versions ($step: $reason).")
+            return
+        },
+    }
+    for old in surplus(numbers(names), running) {
+        if old == running || old == version { continue }
+        drop_version(boot, old) catch {
+            Failed { step, reason } => {
+                Machine.tell("Version $version was published, but cleanup could not remove old version $old ($step: $reason).")
+            },
+        }
+    }
+}
+
+/// Makes the next version, brings its packages up to date and has the computer start it next time. Gives back its number.
+pub fn update() -> u64 needs { Machine } fails { Failed } {
+    let running = open_disk()?
+    defer { close_disk() }
+    let boot = boot_path()?
+    let version = std.num.max(next_version(numbers(Machine.list("$TOP/versions")?)), running + 1)
+    publish_version(boot, running, version)?
+    prune_versions(boot, running, version)
     version
 }
 

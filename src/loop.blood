@@ -11,7 +11,6 @@ const WHEEL: i32 = 8
 const BLURRED: i32 = 9
 const FOCUSED: i32 = 10
 const LEFT: i32 = 11
-const JOB_DONE: i32 = 12
 const SLEEPING: i32 = 13
 const WOKE: i32 = 14
 const LOCK_ASKED: i32 = 15
@@ -23,15 +22,15 @@ const TOUCH_UP: i32 = 22
 const TOUCH_MOTION: i32 = 23
 const TOUCH_CANCEL: i32 = 24
 const TOUCH_CHANGED: i32 = 25
-const DEVICE_NEWS: i32 = 31
 
 @derive(Copy, Eq)
 enum Followed { Nothing, Ours, XClient }
 
-struct Loop {
+linear struct Loop {
     look: Look
     d: Desktop
     serve: bool
+    sockets: Sockets
     services: Services = Services {}
     pointer: Pointer = Pointer {}
     touch: Touch = Touch {}
@@ -44,12 +43,13 @@ struct Loop {
     second_at: u64 = 0
     input_at: u64 = 0
     next: u64 = 3
-    launcher_pid: i32 = 0
+    launcher_pid: Option<u32> = .None
+    started: Started = Started.new()
     launcher_start: LauncherStart = .Idle
 }
 
 fn Loop.run(mut l: Loop) -> u8
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Machine }
 {
     l.services.status.standalone = l.d.standalone
     l.input_at = Host.ticks()
@@ -61,8 +61,11 @@ fn Loop.run(mut l: Loop) -> u8
     l.move_to(l.d.width() / 2, l.d.height() / 2)
     loop {
         if l.serve {
+            l.sockets.hear(Host.ticks())
             if !l.clients() { return 1 }
             l.replies()
+            if std.mem.take(mut l.sockets.verdict) is .Some(verdict) && !l.judged(move verdict) { return 0 }
+            l.send_bus()
         }
         let now = Host.ticks()
         if l.services.turn(mut l.d, now) { l.d.redraw() }
@@ -105,9 +108,8 @@ fn Loop.run(mut l: Loop) -> u8
                 l.d.redraw()
             }
         }
-        let command = if l.serve { Ctl.next().to_str() ?? "" } else { "" }
         let event = Event {}
-        let action = if !command.is_empty() { l.d.outside(command) } else {
+        let action = if l.sockets.control.next() is .Some(command) { l.d.outside(command) } else {
             let ready = Host.ticks()
             let until = std.num.min(l.second_at.saturating_sub(ready), 1000u64).to_i32()
             let wait = if soon is .Some(ms) { ms.to_i32() } else { l.services.wait(ready, until) }
@@ -116,20 +118,21 @@ fn Loop.run(mut l: Loop) -> u8
             l.input(kind, event)
         }
         if !l.perform(action) { return 0 }
+        for launch in std.mem.take(mut l.d.starting) { let _ = l.start(launch) }
     }
 }
 
-priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
+priv fn Loop.plug(mut l: Loop) needs { Host, Outputs, Wayland } {
     l.d.cancel_press()
     Outputs.scan()
     l.light()
 }
 
-priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
+priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland } {
     let outputs = plugged()
     let found = lay_out(outputs, l.d.cfg.displays, Outputs.lid_closed())
     if found.is_empty() {
-        if l.serve && !l.d.greeter { Ctl.set_displays(format_displays(outputs, [])) }
+        l.sockets.control.displays = format_displays(outputs, [])
         return
     }
     if l.serve && Wayland.dragging() { l.cancel_drag() }
@@ -163,7 +166,7 @@ priv fn Loop.light(mut l: Loop) needs { Host, Outputs, Wayland, Ctl } {
         high = std.num.max(high, s.y + s.h)
     }
     Outputs.bounds(wide, high)
-    if l.serve && !l.d.greeter { Ctl.set_displays(format_displays(outputs, l.d.screens)) }
+    l.sockets.control.displays = format_displays(outputs, l.d.screens)
     l.look.trim(l.d.screens)
     l.pointer.screen = l.d.on
     l.move_to(l.at_x, l.at_y)
@@ -275,29 +278,8 @@ priv fn Loop.touched(l: Loop, slot: i32) -> u64 {
     l.d.screens.find_index({ s => s.slot == slot }) ?? l.d.screens.find_index({ s => internal(s.name) }) ?? 0
 }
 
-priv fn Loop.replies(mut l: Loop) needs { Bus, std.sys.Fs } {
-    let id = 0u32
-    let ok = false
-    let news = false
-    while Bus.next(mut id, mut ok) {
-        let text = Bus.text().to_str() ?? ""
-        match id {
-            CAN_SLEEP => {
-                l.d.sleep = if ok { parse_sleep(bus_string(text, 0) ?? "") } else { .Unknown }
-                l.d.redraw_focused()
-            },
-            POWERED => {
-                if !ok { l.d.notice = "The system refused that power action." }
-                l.d.redraw_focused()
-            },
-            _ => if l.services.event(mut l.d, id, ok, text) { news = true },
-        }
-    }
-    if news && l.services.sync(mut l.d) { l.d.redraw() }
-}
-
 priv fn Loop.each_second(mut l: Loop, now: u64)
-    needs { Host, Outputs, Wayland, Bus, Ctl, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Host, Outputs, Wayland, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     if Outputs.changed() { l.plug() }
     let local = local_now()
@@ -312,7 +294,7 @@ priv fn Loop.each_second(mut l: Loop, now: u64)
     if !l.serve || l.d.greeter { return }
     Wayland.touch_present(Host.has_touch())
     if config_stamp(config_paths()) != l.look.stamp { l.reload() }
-    if Host.failed() {
+    if l.started.ended_badly() {
         l.services.notices.post("An app exited with an error", "Its output is in the log.", now)
         l.d.redraw_focused()
     }
@@ -359,10 +341,10 @@ priv fn Loop.frame(mut l: Loop, at: u64) -> bool needs { Host, Outputs, Wayland,
 }
 
 priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Stdio, std.sys.Fs }
+    needs { Machine }
 {
     let touching = kind >= TOUCH_DOWN && kind <= TOUCH_CANCEL
-    if ((kind > EXPOSED && kind < JOB_DONE) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
+    if ((kind > EXPOSED && kind < SLEEPING) || touching) && !l.d.screens[l.d.on].usable() { return .Ignore }
     if (kind >= KEY_DOWN && kind <= WHEEL) || touching { l.input_at = Host.ticks() }
     let typed = if (kind == KEY_DOWN || kind == KEY_UP) && event.code > 0 {
         Host.typed(event.code.to_u32(), kind == KEY_DOWN).to_str() ?? ""
@@ -443,22 +425,12 @@ priv fn Loop.input(mut l: Loop, kind: i32, event: Event) -> Action
             l.pointer.y = -1
             l.pointer.route(l.d)
         },
-        JOB_DONE => {
-            let accepted = l.d.login.finish(Jobs.id(), Jobs.status(), Jobs.output().to_str() ?? "")
-            if accepted && l.d.greeter {
-                l.d.login.remember()
-                return .Exit
-            }
-            if accepted && l.d.overlay == .Locked { l.d.show(.None) }
-            return .Redraw
-        },
         SHOT_SAVED => {
             let what = Shots.text().to_str() ?? ""
             l.services.notices.post(if Shots.ok() { "Screenshot copied and saved" } else { "The screenshot was not saved" }, what, Host.ticks())
             l.d.redraw_focused()
         },
         SOUND_NEWS => if l.services.status.sound_event(Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
-        DEVICE_NEWS => if l.services.status.devices(Devices.news(), Host.ticks()) && l.services.sync(mut l.d) { l.d.redraw() },
         SLEEPING | WOKE | LOCK_ASKED => {
             l.lock()
             l.sleeping = kind == SLEEPING
@@ -615,7 +587,7 @@ priv fn Loop.follow(mut l: Loop, event: Event) needs { Outputs } {
 }
 
 priv fn Loop.perform(mut l: Loop, action: Action) -> bool
-    needs { Host, Outputs, Wayland, Devices, Bus, Jobs, Ctl, Shots, Sound, Notify, Portal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    needs { Machine }
 {
     if action is .Ignore { return true }
     if !l.d.accepts(action, Host.ticks()) { return true }
@@ -640,7 +612,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             return true
         },
         .Submit => {
-            l.d.login.submit(l.d.greeter)
+            if l.d.login.submit(l.d.greeter) is .Some(question) { l.sockets.check(question, Host.ticks()) }
             return true
         },
         _ => {},
@@ -655,33 +627,30 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
         .Power { act } => {
             let shown = request(act, l.d.sleep)
             if shown is .Ask { .. } { l.d.confirm_after = Host.ticks() + SETTLE_MS }
-            if shown == .Asleep && l.d.standalone { power(l.d, .Sleep) } else { l.d.show(shown) }
+            if shown == .Asleep && l.d.standalone { power(mut l.d, .Sleep) } else { l.d.show(shown) }
         },
         .Confirm { act } => {
             if act == .Logout { return false }
-            if l.d.standalone { power(l.d, act) }
+            if l.d.standalone { power(mut l.d, act) }
             else { l.d.notice = "${act_label(act)} is simulated in this window. Nothing was sent to the system." }
         },
         .Run { slot } => {
-            let cmd = l.d.cfg.commands[slot].clone()
-            l.d.launch(cmd)
+            l.d.launch(Launch.line(l.d.cfg.commands[slot]))
         },
         .Terminal => {
-            let cmd = terminal_line(l.d.cfg)
-            if cmd.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
-            else { l.d.launch(cmd) }
+            if l.d.cfg.terminal.is_empty() { l.d.notice = "No terminal found. Set apps.terminal in vampire.toml." }
+            else if !wears_our_colours(l.d.cfg) { l.d.launch(Launch.line(l.d.cfg.terminal)) }
+            else { l.d.launch(foot_launch(l.d.cfg.terminal, l.d.cfg.theme)) }
         },
         .Apps => {
             if l.d.cfg.launcher == "switchblade" { l.launcher(.Toggle) }
             else {
-                let cmd = l.d.cfg.launcher.clone()
-                l.d.launch(cmd)
+                l.d.launch(Launch.line(l.d.cfg.launcher))
             }
         },
         .Files => l.launcher(.Files),
         .Settings => {
-            let cmd = "${shell_path(l.d.program)} settings"
-            l.d.launch(cmd)
+            l.d.launch(Launch { args: [l.d.program.clone(), "settings"] })
         },
         .Reload => {
             l.reload()
@@ -714,7 +683,7 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
             l.d.desks[desk].focus = index
         },
         .Close => {
-            if l.serve && (switchblade_focused() || (l.launcher_start != .Idle && Host.child_running(l.launcher_pid))) {
+            if l.serve && (switchblade_focused() || (l.launcher_start != .Idle && l.launcher_running())) {
                 l.launcher(.Hide)
             } else {
                 l.d.close_after = Host.ticks() + SETTLE_MS
@@ -728,13 +697,13 @@ priv fn Loop.perform(mut l: Loop, action: Action) -> bool
     true
 }
 
-priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { Bus, std.sys.Env } {
+priv fn Loop.show(mut l: Loop, overlay: Overlay) needs { std.sys.Env } {
     if overlay == .Power { query_sleep(mut l.d) }
     l.d.show(overlay)
     l.services.opened(mut l.d)
 }
 
-priv fn Loop.lock(mut l: Loop) needs { Wayland, Bus } {
+priv fn Loop.lock(mut l: Loop) needs { Wayland } {
     if l.serve && Wayland.dragging() { l.cancel_drag() }
     l.touch.cancel(l.serve)
     l.pointer.release()
@@ -751,7 +720,7 @@ priv fn Loop.close_focused(mut l: Loop) needs { Wayland } {
 }
 
 priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
-    needs { Host, Outputs, Wayland, Ctl, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { Host, Outputs, Wayland, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let path = user_config_path()
     let (text, stamp, issue) = read_user_config(path)
@@ -772,7 +741,7 @@ priv fn Loop.set_appearance(mut l: Loop, want_dark: bool)
     }
 }
 
-priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Ctl, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn Loop.reload(mut l: Loop) needs { Host, Outputs, Wayland, Portal, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let paths = config_paths()
     l.look.stamp = config_stamp(paths)
     let (loaded, failed) = load_config(paths, if l.d.standalone { SUPER } else { ALT })
@@ -805,6 +774,13 @@ fn Desktop.outside(mut d: Desktop, command: str) -> Action {
     d.cfg.action(command) ?? .Ignore
 }
 
-fn Desktop.launch(mut d: Desktop, cmd: str) needs { Host } {
-    if Host.launch("$cmd\0") == 0 { d.notice = "Could not start that app." }
+fn Desktop.launch(mut d: Desktop, move launch: Launch) { d.starting.push(move launch) }
+
+// Starts what the desktop asked for. The process id, or none when it could not start.
+fn Loop.start(mut l: Loop, launch: Launch) -> Option<u32> needs { Wayland, std.sys.Process, std.sys.Env } {
+    let x = if Wayland.x_display() is .Some(name) { name.to_str() ?? "" } else { "" }
+    let env = app_environment(std.sys.Env.vars(), l.d.display, x, Wayland.gpu_buffers())
+    let pid = l.started.start(launch, move env)
+    if pid is .None { l.d.notice = "Could not start that app." }
+    pid
 }

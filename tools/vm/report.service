@@ -6,6 +6,8 @@ After=graphical.target
 Type=exec
 StandardOutput=file:/dev/ttyS0
 StandardError=file:/dev/ttyS0
+# The live account and the first installed user both have UID 1000. The desktop has started once its loop answers.
+Environment='ASK=until for s in /run/user/1000/vampire-*.sock; do test -S "$s" && VAMPIRE_SOCKET="$s" vampire ctl displays && break; done; do sleep 1; done'
 ExecStart=/bin/sh -ec '\
     systemctl is-system-running --wait || true; \
     sleep 4; \
@@ -17,6 +19,6 @@ ExecStart=/bin/sh -ec '\
     df -h; \
     ps -eo rss,comm --sort=-rss | head -25; \
     journalctl -b -p warning --no-pager -o short-monotonic | tail -60; \
-    pgrep -x vampire; \
+    timeout 60 setpriv --reuid=1000 --regid=1000 --clear-groups sh -c "$ASK"; \
     echo vm: done'
 ExecStopPost=/usr/bin/echo vm: over

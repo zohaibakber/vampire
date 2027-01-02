@@ -57,24 +57,26 @@ fn request(act: Act, sleep: Sleep) -> Overlay {
 const CAN_SLEEP: u32 = 300
 const POWERED: u32 = 301
 
-fn query_sleep(mut d: Desktop) needs { Bus, std.sys.Env } {
+fn query_sleep(mut d: Desktop) needs { std.sys.Env } {
     if std.sys.Env.var_non_empty("VAMPIRE_SLEEP") is .Some(reply) { d.sleep = parse_sleep(reply) }
-    else if !Bus.call(CAN_SLEEP, logind("CanSuspend", "")) { d.sleep = .Unknown }
+    else { d.outbox.push(.Call { id: CAN_SLEEP, fields: logind("CanSuspend", "") }) }
 }
 
-fn power(d: Desktop, act: Act) needs { Bus } requires d.standalone {
+fn power(mut d: Desktop, act: Act) requires d.standalone {
     let method = match act {
         .Sleep => "Suspend",
         .Restart => "Reboot",
         .Shutdown => "PowerOff",
         .Lock | .Logout => return,
     }
-    let _ = Bus.call(POWERED, logind(method, "b\0true\0"))
+    d.outbox.push(.Call { id: POWERED, fields: logind(method, "b\0true\0") })
 }
 
-priv fn logind(method: str, args: str) -> str {
+priv fn logind(method: str, args: str) -> std.bytes.Bytes {
     let tail = if args.is_empty() { "\0" } else { args }
-    "org.freedesktop.login1\0/org/freedesktop/login1\0org.freedesktop.login1.Manager\0$method\0$tail"
+    let fields = std.bytes.Bytes.new()
+    fields.push_str("org.freedesktop.login1\0/org/freedesktop/login1\0org.freedesktop.login1.Manager\0$method\0$tail")
+    fields
 }
 
 fn act_label(act: Act) -> str {

@@ -96,7 +96,7 @@ priv fn start(out: str, unit: str, disks: Vec<str>) -> Guest needs { std.sys.Hos
         "-device", "virtio-vga,xres=1440,yres=900", "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci", "-device", "qemu-xhci",
         "-nic", "user,model=virtio-net-pci", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware",
         "-serial", "file:$log", "-qmp", "unix:$socket,server=on,wait=off", "-daemonize",
-        "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=ttyS0 console=tty0 systemd.journald.forward_to_console=0",
+        "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=ttyS0 console=tty0 systemd.getty_auto=0",
         "-smbios", credential("systemd.extra-unit.vm.service", unit),
         "-smbios", credential("systemd.unit-dropin.graphical.target", "[Unit]\nWants=vm.service\n"),
     ]

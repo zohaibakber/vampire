@@ -1,0 +1,361 @@
+namespace vampire_system
+
+priv const BOOT_ENTRIES: str = "/efi/EFI/Linux/"
+
+priv struct UpdateState {
+    versions: Vec<str>
+    entries: Vec<str>
+    version_lists: u64 = 0
+}
+
+priv struct UpdateFaults {
+    fail_command: str = ""
+    fail_remove: str = ""
+    fail_rename: bool = false
+    fail_boot_list: bool = false
+    fail_second_version_list: bool = false
+    second_versions: Option<Vec<str>> = .None
+}
+
+priv fn add_unique(mut items: Vec<str>, item: str) {
+    if !items.contains(item) { items.push(item.clone()) }
+}
+
+priv fn boot_name(path: str) -> Option<str> {
+    if !path.starts_with(BOOT_ENTRIES) { return .None }
+    .Some(path[BOOT_ENTRIES.len()..path.len()].clone())
+}
+
+priv fn version_name(path: str) -> Option<str> {
+    let prefix = "$TOP/versions/"
+    if !path.starts_with(prefix) { return .None }
+    .Some(path[prefix.len()..path.len()].clone())
+}
+
+/// Tracks simulated versions and boot entries so tests can verify what survives failures.
+priv service UpdateWorld {
+    fn versions() -> Vec<str>;
+    fn entries() -> Vec<str>;
+    fn add_version(name: str);
+    fn drop_version(name: str);
+    fn add_entry(name: str);
+    fn drop_entry(name: str);
+    fn next_version_list() -> u64;
+}
+
+priv layer UpdateWorld.Tracked(): UpdateWorld {
+    let state: std.sync.Shared<std.sync.Mutex<UpdateState>> = std.sync.Shared.new_mutex<UpdateState>(UpdateState {
+        versions: ["2", "3", "4", "5"],
+        entries: ["vampire-2.efi", "vampire-4.efi", "windows.efi"],
+    })
+    fn versions() -> Vec<str> { std.sync.Shared.with_mutex<UpdateState, Vec<str>>(state, |mut s: UpdateState| -> Vec<str> { s.versions.clone() }) }
+    fn entries() -> Vec<str> { std.sync.Shared.with_mutex<UpdateState, Vec<str>>(state, |mut s: UpdateState| -> Vec<str> { s.entries.clone() }) }
+    fn add_version(name: str) { std.sync.Shared.with_mutex<UpdateState, ()>(state, |mut s: UpdateState| { add_unique(mut s.versions, name) }) }
+    fn drop_version(name: str) { std.sync.Shared.with_mutex<UpdateState, ()>(state, |mut s: UpdateState| { s.versions.retain { item => item != name } }) }
+    fn add_entry(name: str) { std.sync.Shared.with_mutex<UpdateState, ()>(state, |mut s: UpdateState| { add_unique(mut s.entries, name) }) }
+    fn drop_entry(name: str) { std.sync.Shared.with_mutex<UpdateState, ()>(state, |mut s: UpdateState| { s.entries.retain { item => item != name } }) }
+    fn next_version_list() -> u64 {
+        std.sync.Shared.with_mutex<UpdateState, u64>(state, |mut s: UpdateState| -> u64 {
+            s.version_lists += 1
+            s.version_lists
+        })
+    }
+}
+
+/// Wraps `Pretend` with stateful version/boot-entry tracking and targeted simulated faults.
+priv layer Machine.Simulated(move faults: UpdateFaults): Machine needs { Machine, Diary, UpdateWorld } {
+    fn run(argv: [str], input: str) -> str fails { Failed } {
+        let command = std.text.join(argv.to_vec(), " ")
+        if !faults.fail_command.is_empty() && command.contains(faults.fail_command) {
+            Diary.add(command)
+            fail Failed { step: argv[0].clone(), reason: "simulated failure" }
+        }
+        let out = Machine.run(argv, input)?
+        if argv.len() >= 6 && argv[0] == "btrfs" && argv[2] == "subvolume" {
+            if argv[3] == "snapshot" {
+                if version_name(argv[5]) is .Some(name) { UpdateWorld.add_version(name) }
+            }
+            if argv[3] == "delete" {
+                if version_name(argv[5]) is .Some(name) { UpdateWorld.drop_version(name) }
+            }
+        }
+        out
+    }
+    fn list(path: str) -> Vec<str> fails { Failed } {
+        if path == "$TOP/versions" {
+            let count = UpdateWorld.next_version_list()
+            if count >= 2 && faults.fail_second_version_list {
+                fail Failed { step: path.clone(), reason: "simulated list failure" }
+            }
+            if count >= 2 {
+                if faults.second_versions is .Some(custom) { return custom.clone() }
+            }
+            return UpdateWorld.versions()
+        }
+        if path == "/efi/EFI/Linux" {
+            if faults.fail_boot_list { fail Failed { step: path.clone(), reason: "simulated boot list failure" } }
+            return UpdateWorld.entries()
+        }
+        Machine.list(path)?
+    }
+    fn copy(from: str, to: str) fails { Failed } {
+        Machine.copy(from, to)?
+        if boot_name(to) is .Some(name) { UpdateWorld.add_entry(name) }
+    }
+    fn rename(from: str, to: str) fails { Failed } {
+        if faults.fail_rename {
+            Diary.add("rename to $to")
+            fail Failed { step: to.clone(), reason: "simulated rename failure" }
+        }
+        Machine.rename(from, to)?
+        if boot_name(from) is .Some(old) { UpdateWorld.drop_entry(old) }
+        if boot_name(to) is .Some(new_name) { UpdateWorld.add_entry(new_name) }
+    }
+    fn remove(path: str) fails { Failed } {
+        if path == faults.fail_remove { fail Failed { step: path.clone(), reason: "simulated remove failure" } }
+        Machine.remove(path)?
+        if boot_name(path) is .Some(name) { UpdateWorld.drop_entry(name) }
+    }
+    ..
+}
+
+priv fn has_tell(lines: Vec<str>, part: str) -> bool {
+    for line in lines { if line.starts_with("tell ") && line.contains(part) { return true } }
+    false
+}
+
+test "old snapshot removal failure keeps published version and reports post-commit cleanup" {
+    provide {
+        Diary.Kept,
+        UpdateWorld.Tracked,
+        Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { fail_command: "subvolume delete --recursive $TOP/versions/2" }),
+    } {
+        assert update()? == 6
+        let done = Diary.all()
+        assert place(done, "rename to /efi/EFI/Linux/vampire-6+3.efi") is .Some(_)
+        assert place(done, "bootctl set-default ") is .Some(_)
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/6") is .None
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/4") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-6+3.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-4.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/windows.efi") is .None
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/3") is .Some(_)
+        assert has_tell(done, "Version 6 was published")
+        assert has_tell(done, "cleanup could not")
+        assert has_tell(done, "old version 2")
+        assert has_tell(done, "btrfs: simulated failure")
+        assert done[done.len() - 1] == "umount $TOP"
+
+        let kept_versions = UpdateWorld.versions()
+        assert kept_versions.contains("6")
+        assert kept_versions.contains("4")
+        assert kept_versions.contains("2")
+        assert !kept_versions.contains("3")
+
+        let kept_entries = UpdateWorld.entries()
+        assert kept_entries.contains("vampire-6+3.efi")
+        assert kept_entries.contains("vampire-4.efi")
+        assert kept_entries.contains("windows.efi")
+    }
+}
+
+test "boot entry list failure during post-commit pruning keeps published and running versions" {
+    provide {
+        Diary.Kept,
+        UpdateWorld.Tracked,
+        Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { fail_boot_list: true }),
+    } {
+        assert update()? == 6
+        let done = Diary.all()
+        assert place(done, "rename to /efi/EFI/Linux/vampire-6+3.efi") is .Some(_)
+        assert place(done, "bootctl set-default ") is .Some(_)
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/6") is .None
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/4") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-6+3.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-4.efi") is .None
+        assert has_tell(done, "Version 6 was published")
+        assert has_tell(done, "cleanup could not")
+        assert has_tell(done, "simulated boot list failure")
+        assert done[done.len() - 1] == "umount $TOP"
+
+        let kept_versions = UpdateWorld.versions()
+        assert kept_versions.contains("6")
+        assert kept_versions.contains("4")
+
+        let kept_entries = UpdateWorld.entries()
+        assert kept_entries.contains("vampire-6+3.efi")
+        assert kept_entries.contains("vampire-4.efi")
+        assert kept_entries.contains("windows.efi")
+    }
+}
+
+test "version list failure during post-commit pruning keeps published version and reports cleanup failure" {
+    provide {
+        Diary.Kept,
+        UpdateWorld.Tracked,
+        Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { fail_second_version_list: true }),
+    } {
+        assert update()? == 6
+        let done = Diary.all()
+        assert place(done, "rename to /efi/EFI/Linux/vampire-6+3.efi") is .Some(_)
+        assert place(done, "bootctl set-default ") is .Some(_)
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/6") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-6+3.efi") is .None
+        assert has_tell(done, "Version 6 was published")
+        assert has_tell(done, "cleanup could not")
+        assert has_tell(done, "simulated list failure")
+        assert done[done.len() - 1] == "umount $TOP"
+
+        assert UpdateWorld.versions().contains("6")
+        assert UpdateWorld.versions().contains("4")
+        assert UpdateWorld.entries().contains("vampire-6+3.efi")
+        assert UpdateWorld.entries().contains("vampire-4.efi")
+    }
+}
+
+test "pre-commit bootctl set-default failure rolls back new boot entry and snapshot without touching running" {
+    provide {
+        Diary.Kept,
+        UpdateWorld.Tracked,
+        Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { fail_command: "bootctl set-default" }),
+    } {
+        let failed = try {
+            let _ = update()?
+            false
+        } catch {
+            Failed { step, .. } => step == "bootctl"
+        }
+        assert failed
+        let done = Diary.all()
+        let .Some(removed_entry) = place(done, "remove /efi/EFI/Linux/vampire-6+3.efi") else { assert false }
+        let .Some(deleted_snapshot) = place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/6") else { assert false }
+        assert removed_entry < deleted_snapshot
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/4") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-4.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-2.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/windows.efi") is .None
+        assert !has_tell(done, "cleanup could not")
+        assert done[done.len() - 1] == "umount $TOP"
+
+        let kept_versions = UpdateWorld.versions()
+        assert !kept_versions.contains("6")
+        assert kept_versions.contains("4")
+
+        let kept_entries = UpdateWorld.entries()
+        assert !kept_entries.contains("vampire-6+3.efi")
+        assert !kept_entries.contains("vampire-6+3.efi.new")
+        assert kept_entries.contains("vampire-4.efi")
+        assert kept_entries.contains("vampire-2.efi")
+        assert kept_entries.contains("windows.efi")
+    }
+}
+
+test "pre-commit start-file rename failure removes staging file and snapshot while keeping existing entries" {
+    provide {
+        Diary.Kept,
+        UpdateWorld.Tracked,
+        Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { fail_rename: true }),
+    } {
+        let failed = try {
+            let _ = update()?
+            false
+        } catch {
+            Failed { .. } => true
+        }
+        assert failed
+        let done = Diary.all()
+        let .Some(removed_staging) = place(done, "remove /efi/EFI/Linux/vampire-6+3.efi.new") else { assert false }
+        let .Some(deleted_snapshot) = place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/6") else { assert false }
+        assert removed_staging < deleted_snapshot
+        assert place(done, "remove /efi/EFI/Linux/vampire-4.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-2.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/windows.efi") is .None
+        assert done[done.len() - 1] == "umount $TOP"
+
+        assert !UpdateWorld.versions().contains("6")
+        assert UpdateWorld.versions().contains("4")
+        assert !UpdateWorld.entries().contains("vampire-6+3.efi")
+        assert !UpdateWorld.entries().contains("vampire-6+3.efi.new")
+        assert UpdateWorld.entries().contains("vampire-4.efi")
+        assert UpdateWorld.entries().contains("windows.efi")
+    }
+}
+
+test "post-commit pruning never deletes running or newly published version even with unexpected version list" {
+    provide {
+        Diary.Kept,
+        UpdateWorld.Tracked,
+        Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { second_versions: .Some(["2", "4", "6", "7", "8", "9"]) }),
+    } {
+        assert update()? == 6
+        let done = Diary.all()
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/2") is .Some(_)
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/4") is .None
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/6") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-4.efi") is .None
+        assert place(done, "remove /efi/EFI/Linux/vampire-6+3.efi") is .None
+        assert UpdateWorld.versions().contains("4")
+        assert UpdateWorld.versions().contains("6")
+        assert UpdateWorld.entries().contains("vampire-4.efi")
+        assert UpdateWorld.entries().contains("vampire-6+3.efi")
+    }
+}
+
+test "pre-commit package upgrade failure rolls back snapshot without touching boot entries" {
+    provide {
+        Diary.Kept,
+        UpdateWorld.Tracked,
+        Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { fail_command: "pacman --sync" }),
+    } {
+        let failed = try {
+            let _ = update()?
+            false
+        } catch {
+            Failed { step, .. } => step == "systemd-nspawn"
+        }
+        assert failed
+        let done = Diary.all()
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/6") is .Some(_)
+        assert place(done, "btrfs --quiet subvolume delete --recursive $TOP/versions/4") is .None
+        assert place(done, "remove /efi/EFI/Linux/") is .None
+        assert !has_tell(done, "cleanup could not")
+        assert done[done.len() - 1] == "umount $TOP"
+
+        assert !UpdateWorld.versions().contains("6")
+        assert UpdateWorld.versions().contains("4")
+        assert UpdateWorld.entries() == ["vampire-2.efi", "vampire-4.efi", "windows.efi"]
+    }
+}
+
+test "a snapshot stays while its boot entry cannot be removed" {
+    provide {
+        Diary.Kept, UpdateWorld.Tracked, Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults { fail_remove: "/efi/EFI/Linux/vampire-2.efi" }),
+    } {
+        assert update()? == 6
+        assert UpdateWorld.entries().contains("vampire-2.efi") && UpdateWorld.versions().contains("2")
+        assert UpdateWorld.entries().contains("vampire-6+3.efi") && UpdateWorld.versions().contains("6")
+        assert has_tell(Diary.all(), "simulated remove failure")
+    }
+}
+
+test "after an update only retained versions can be selected for rollback" {
+    provide {
+        Diary.Kept, UpdateWorld.Tracked, Pretend(move Computer {}),
+        Machine.Simulated(UpdateFaults {}),
+    } {
+        assert update()? == 6
+        go_back(4)?
+        assert place(Diary.all(), "bootctl set-default vampire-4.efi") is .Some(_)
+        let rejected = try { go_back(2)?; false } catch { Failed { step, .. } => step == "versions" }
+        assert rejected && place(Diary.all(), "bootctl set-default vampire-2.efi") is .None
+        assert UpdateWorld.entries().contains("vampire-6+3.efi")
+    }
+}

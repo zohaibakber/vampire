@@ -164,11 +164,11 @@ test "Host.wait and native code agree on what an event is called" {
     let ours: Vec<(str, i32)> = [
         ("QUIT", QUIT), ("EXPOSED", EXPOSED), ("KEY_DOWN", KEY_DOWN), ("KEY_UP", KEY_UP),
         ("BUTTON_DOWN", BUTTON_DOWN), ("BUTTON_UP", BUTTON_UP), ("MOTION", MOTION), ("WHEEL", WHEEL),
-        ("BLURRED", BLURRED), ("FOCUSED", FOCUSED), ("LEFT", LEFT), ("JOB_DONE", JOB_DONE),
+        ("BLURRED", BLURRED), ("FOCUSED", FOCUSED), ("LEFT", LEFT),
         ("SLEEPING", SLEEPING), ("WOKE", WOKE), ("LOCK_ASKED", LOCK_ASKED), ("DISPLAYS", DISPLAYS),
         ("SOUND", SOUND_NEWS), ("SHOT_SAVED", SHOT_SAVED), ("TOUCH_DOWN", TOUCH_DOWN), ("TOUCH_UP", TOUCH_UP),
         ("TOUCH_MOTION", TOUCH_MOTION), ("TOUCH_CANCEL", TOUCH_CANCEL), ("TOUCH_CHANGED", TOUCH_CHANGED),
-        ("TEXT_INPUT", TEXT_INPUT), ("TEXT_EDIT", TEXT_EDIT), ("DEVICE", DEVICE_NEWS),
+        ("TEXT_INPUT", TEXT_INPUT), ("TEXT_EDIT", TEXT_EDIT),
     ]
     let seen: Vec<i32> = []
     for line in text.split("\n") {
@@ -179,9 +179,9 @@ test "Host.wait and native code agree on what an event is called" {
         assert !seen.contains(number)
         seen.push(number)
         if ours.find_index({ o => o.0 == name }) is .Some(i) { assert ours[i].1 == number }
-        else { assert name == "NONE" || name == "FLIP" || name == "REPLY" || name == "APP_ICON" }
+        else { assert name == "NONE" || name == "FLIP" || name == "APP_ICON" }
     }
-    assert seen.len() == ours.len() + 4
+    assert seen.len() == ours.len() + 3
 }
 
 const SIXTY: u64 = 16_666_666

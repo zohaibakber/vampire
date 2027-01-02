@@ -36,39 +36,34 @@ fn Login.edit(mut l: Login, key: i32, typed: str) {
     l.status = ""
 }
 
-fn Login.submit(mut l: Login, greeter: bool) needs { Jobs } {
-    if l.busy() { return }
+fn Login.submit(mut l: Login, greeter: bool) -> Option<Question> {
+    if l.busy() { return .None }
     if greeter && l.user.is_empty() {
         l.naming = true
         l.status = "Enter your user name"
-        return
+        return .None
     }
     let hint = "Press Enter again to continue without a password"
     if l.secret.is_empty() && l.status != hint {
         l.naming = false
         l.status = hint
-        return
+        return .None
     }
     l.attempts += 1
-    let secret = std.mem.take(mut l.secret)
-    let argv = "/proc/self/exe\0auth\0lock\0"
-    if greeter {
+    l.job = l.attempts
+    l.status = "Checking…"
+    let args: Vec<str> = if !greeter { ["auth", "lock"] } else {
         let exec = if l.session < l.sessions.len() { l.sessions[l.session].exec.clone() } else { "vampire-session" }
-        argv = "/proc/self/exe\0auth\0greet\0${l.user}\0$exec\0"
+        ["auth", "greet", l.user.clone(), exec]
     }
-    if Jobs.start(l.attempts, argv, secret) {
-        l.job = l.attempts
-        l.status = "Checking…"
-    } else {
-        l.status = "Could not start the password check"
-    }
+    .Some(Question { id: l.job, command: std.sys.Command { args, ..std.sys.command("/proc/self/exe") }, secret: std.mem.take(mut l.secret) })
 }
 
-fn Login.finish(mut l: Login, id: u32, status: i32, output: str) -> bool {
+fn Login.finish(mut l: Login, move verdict: Verdict) -> bool {
+    let Verdict { id, status, why } = move verdict
     if id != l.job || l.job == 0 { return false }
     l.job = 0
-    let why = output.trim()
-    l.status = if status == 0 { "" } else if !why.is_empty() { why.clone() }
+    l.status = if status == 0 { "" } else if !why.is_empty() { why }
         else if status == 1 { "That did not match. Try again." }
         else { "The password check failed. See the system log." }
     status == 0
@@ -128,60 +123,16 @@ fn Login.remember(l: Login) needs { std.sys.Fs, std.sys.Stdio } {
     try { std.sys.Fs.write_atomic(REMEMBER, "${l.user}\n$name\n")? } catch { e => std.sys.Stdio.eprintln("cannot remember this login: $e") }
 }
 
-priv fn json(s: str) -> str { std.json.encode(s) }
-
-priv fn field(reply: str, name: str) -> str {
-    let v = try { std.json.Value.parse(reply)? } catch { std.json.Bad { .. } => return "" }
-    if v.get_view(name) is .Some(f) { f.as_str() ?? "" } else { "" }
-}
-
-fn authenticate(args: Vec<str>) -> u8 needs { Auth, std.sys.Stdio } fails { std.sys.IoError } {
-    let bytes = std.sys.Stdio.read_all_bytes(4096) ?? std.bytes.Bytes.new()
-    let password = std.text.from_utf8_lossy(bytes)
-    if args.len() == 2 && args[1] == "lock" {
-        let status = Auth.check("$password\0")
-        if status == 2 { std.sys.Stdio.write_out("The system could not check passwords. See the system log.\n")? }
-        return status.to_u8()
-    }
-    if args.len() != 4 || args[1] != "greet" { return 2 }
-    let (status, why) = greet(args[2], args[3], password)
-    if status != 0 { std.sys.Stdio.write_out("$why\n")? }
+// The helper that the login and lock screens ask, told the password on its standard input.
+fn authenticate(args: Vec<str>) -> u8 needs { Auth, std.sys.Host } fails { std.sys.IoError } {
+    let given = std.sys.Stdio.read_all_bytes(4096) ?? std.bytes.Bytes.new()
+    let password = "${std.text.from_utf8_lossy(given)}\0"
+    given.zeroize()
+    defer std.text.zeroize(mut password)
+    let (status, why): (u8, str) = if args.len() == 2 && args[1] == "lock" {
+        let status = Auth.check(password)
+        (status.to_u8(), if status == 2 { "The system could not check passwords. See the system log." } else { "" })
+    } else if args.len() == 4 && args[1] == "greet" { greet(args[2], args[3], password[..password.len() - 1]) } else { (2, "") }
+    if !why.is_empty() { std.sys.Stdio.write_out("$why\n")? }
     status
 }
-
-priv fn greet(user: str, command: str, password: str) -> (u8, str) needs { Auth } {
-    let reply = ask("{\"type\":\"create_session\",\"username\":${json(user)}}")
-    let used = false
-    for _ in 0..8 {
-        match field(reply, "type") {
-            "success" => {
-                let cmd = json(command)
-                let started = ask("{\"type\":\"start_session\",\"cmd\":[$cmd],\"env\":[]}")
-                if field(started, "type") == "success" { return (0, "") }
-                return (2, "Could not start that desktop")
-            },
-            "auth_message" => {
-                let kind = field(reply, "auth_message_type")
-                if kind == "secret" && !used {
-                    used = true
-                    reply = ask("{\"type\":\"post_auth_message_response\",\"response\":${json(password)}}")
-                } else if kind == "info" || kind == "error" {
-                    reply = ask("{\"type\":\"post_auth_message_response\"}")
-                } else {
-                    let _ = ask("{\"type\":\"cancel_session\"}")
-                    return (2, "This account needs more than a password")
-                }
-            },
-            "error" => {
-                let refused = field(reply, "error_type") == "auth_error"
-                let _ = ask("{\"type\":\"cancel_session\"}")
-                return if refused { (1, "That did not match. Try again.") } else { (2, "The login service refused the request") }
-            },
-            _ => return (2, "The login service is not answering"),
-        }
-    }
-    let _ = ask("{\"type\":\"cancel_session\"}")
-    (2, "The login service asked too many questions")
-}
-
-priv fn ask(request: str) -> str needs { Auth } { Auth.greetd(request).to_str() ?? "" }

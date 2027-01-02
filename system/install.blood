@@ -213,6 +213,8 @@ priv fn settle(p: Plan, files_id: str) needs { Machine } fails { Failed } {
     }
     // Each computer trusts Arch's packages with a key of its own.
     for act in ["--init", "--populate"] { do(["pacman-key", "--gpgdir", "$TARGET/etc/pacman.d/gnupg", act.clone()])? }
+    // That leaves a key agent running, which would hold on to the disk.
+    do(["gpgconf", "--homedir", "$TARGET/etc/pacman.d/gnupg", "--kill", "all"])?
     do(["useradd", "--root", TARGET, "--create-home", "--groups", "wheel", "--shell", "/bin/bash", "--comment", p.name.clone(), p.account.clone()])?
     let _ = Machine.run(["chpasswd", "--root", TARGET], "${p.account}:${p.password}\n")?
     let settings = "$TARGET/etc/vampire/greetd.toml"

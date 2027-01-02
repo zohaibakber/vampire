@@ -16,5 +16,5 @@ ExecStart=/bin/bash -c '\
     within 120 busy && within 60 idle && \
     lsblk --output NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME /dev/vda && echo vm: done'
 ExecStopPost=/usr/bin/ps -eo pid,user,args --sort=start_time
-ExecStopPost=/usr/bin/journalctl -b --no-pager -o short-monotonic -n 120
+ExecStopPost=/usr/bin/journalctl -b --no-pager -o short-monotonic -n 60 --identifier=systemd --identifier=systemd-repart --identifier=vampire --identifier=vampire-system
 ExecStopPost=/usr/bin/echo vm: over

@@ -316,6 +316,11 @@ priv fn InstallerWindow.draw_place(mut app: InstallerWindow, mut u: Ui, r: Rect)
     let _ = u.search_field(CITY, entry, mut app.x.typed, "City or country")
     if app.x.typed != was { app.listed = 0; u.refresh() }
     if open { app.draw_found(mut u, list, found, count) }
+    else if u.focus == CITY && found.is_empty() && !app.x.typed.trim().is_empty() {
+        let none = Rect { h: ROW_TALL + 10, ..list }
+        u.s.canvas.card(u.screen(none), R_TRAY)
+        u.text(Rect { x: none.x + 17, w: none.w - 34, ..none }, t.muted, "That city isn't listed. Type your country, or press the map.")
+    }
 }
 
 priv fn InstallerWindow.draw_found(mut app: InstallerWindow, mut u: Ui, list: Rect, found: Vec<u64>, count: u64) needs { Host } {

@@ -3,10 +3,10 @@ Package {
     version: "0.1.0"
     entry: "vampire.main"
     ffi: Ffi {
-        symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bind", "pidfd_open", "setenv", "unsetenv", "isatty", "dup2", "xkb_*", "font_*", "tj3*", "WebP*", "auth_*", "rsvg_*", "cairo_*", "g_object_unref", "memcpy", "sound_*", "out_*", "scene_*", "clipboard_*", "statvfs"]
+        symbols: ["SDL_*", "TTF_*", "vp_*", "seat_*", "bind", "pidfd_open", "setenv", "unsetenv", "isatty", "dup2", "xkb_*", "asset_*", "Fc*", "tj3*", "WebP*", "auth_*", "rsvg_*", "cairo_*", "g_object_unref", "memcpy", "sound_*", "out_*", "scene_*", "clipboard_*", "statvfs"]
         linux: Link {
             c_flags: ["-I/usr/include/librsvg-2.0", "-I/usr/include/cairo", "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include", "-I/usr/include/gdk-pixbuf-2.0"]
-            c_sources: ["native/host.c", "native/output.c", "native/kms.c", "native/screen.c", "native/scale.c", "native/present.c", "native/scene.c", "native/wayland.c", "native/region.c", "native/xwayland.c", "native/dmabuf.c", "native/layer.c", "native/seat.c", "native/ime.c", "native/clipboard.c", "native/decoration.c", "native/font.c", "native/icons.c", "native/auth.c", "native/session.c", "native/sound.c"]
+            c_sources: ["native/host.c", "native/output.c", "native/kms.c", "native/screen.c", "native/scale.c", "native/present.c", "native/scene.c", "native/wayland.c", "native/region.c", "native/xwayland.c", "native/dmabuf.c", "native/layer.c", "native/seat.c", "native/ime.c", "native/clipboard.c", "native/decoration.c", "native/assets.c", "native/icons.c", "native/auth.c", "native/session.c", "native/sound.c"]
             libs: ["SDL3", "SDL3_ttf", "wayland-server", "xcb", "xcb-composite", "xcb-xfixes", "xkbcommon", "systemd", "fontconfig", "pam", "input", "udev", "pulse", "gbm", "turbojpeg", "webp", "rsvg-2", "cairo", "glib-2.0", "gobject-2.0"]
         }
     }

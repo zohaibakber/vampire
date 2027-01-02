@@ -249,7 +249,7 @@ test "every command in the shared table parses and every named key round-trips" 
 }
 
 test "font families, evdev.lst parser, shortcuts, search and about parsers" {
-    let f = parse_font_families("Noto Sans\nDejaVu Sans\nNoto Sans\nsans-serif\n  \nAdwaita Sans\n")
+    let f = family_choices(["Noto Sans", "DejaVu Sans", "Noto Sans", "sans-serif", "  ", "Adwaita Sans"])
     assert f == ["sans-serif", "serif", "monospace", "Adwaita Sans", "DejaVu Sans", "Noto Sans"]
 
     let sample = "! layout\n  us  English (US)\n  de  German\n! variant\n  dvorak  us: English (Dvorak)\n! option\n  caps  Caps\n  caps:escape  Make Caps Lock Escape\n"

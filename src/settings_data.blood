@@ -118,23 +118,6 @@ fn plan_appearance(dark: bool) -> Vec<TomlChange> {
     [.SetText { at: TomlKey { section: "theme", key: "appearance" }, value: if dark { "dark" } else { "light" } }]
 }
 
-fn parse_font_families(raw: str) -> Vec<str> {
-    let seen = Set.new<str>()
-    let out: Vec<str> = []
-    for g in ["sans-serif", "serif", "monospace"] {
-        let _ = seen.insert(g.clone())
-        out.push(g.clone())
-    }
-    let extra: Vec<str> = []
-    for line in raw.lines() {
-        let name = line.trim()
-        if !name.is_empty() && seen.insert(name.clone()) { extra.push(name) }
-    }
-    extra.sort_by { a, b => std.text.cmp(std.text.lower(a), std.text.lower(b)) }
-    out.append_move(move extra)
-    out
-}
-
 @derive(Eq, Show)
 struct XkbItem { code: str, desc: str, parent: str = "" }
 

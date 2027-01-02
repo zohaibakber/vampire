@@ -442,7 +442,7 @@ priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wa
         if app.list == .Wallpaper { app.draw_wallpapers(mut u, mut c, wants); return }
         let items: Vec<(str, str, bool)> = []
         if app.list == .Font {
-            if app.fonts.is_empty() { app.fonts = parse_font_families(Host.font_families().to_str() ?? "") }
+            if app.fonts.is_empty() { app.fonts = family_choices(font_families()) }
             for f in app.fonts { items.push((f.clone(), f.clone(), f == app.cfg.font)) }
         } else { items = app.xkb_items(app.list) }
         let .Some(chosen) = app.draw_choices(mut u, mut c, items) else { return }
@@ -519,7 +519,6 @@ fn settings_app(args: Vec<str>) -> u8
     std.sync.Channel.release(move seen)
     for cape in app.capes { if cape is .Some(tex) { Host.free_texture(tex) } }
     for thumb in app.thumbs { if thumb.tex is .Some(tex) { Host.free_texture(tex) } }
-    Host.free_font_families()
     u.close()
     0
 }

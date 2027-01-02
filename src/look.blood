@@ -29,8 +29,8 @@ priv const CLOCK: f32 = 138.0
 
 fn points(size: i32, at: f32) -> f32 { size.to_f32() * at / 14.0 }
 
-fn Canvas.close_styles(mut c: Canvas) needs { Host } {
-    for f in [c.heading, c.small, c.strong, c.lead, c.caps, c.page, c.figure, c.sum, c.big] { if f is .Some(font) { Host.close_font(font) } }
+fn Canvas.close_styles(mut c: Canvas) needs { Fonts } {
+    for f in [c.heading, c.small, c.strong, c.lead, c.caps, c.page, c.figure, c.sum, c.big] { if f is .Some(font) { font.close() } }
     c.heading = .None
     c.small = .None
     c.strong = .None
@@ -42,21 +42,21 @@ fn Canvas.close_styles(mut c: Canvas) needs { Host } {
     c.big = .None
 }
 
-fn Canvas.styles(mut c: Canvas, family: str) needs { Host } {
+fn Canvas.styles(mut c: Canvas, family: str) needs { Fonts } {
     c.close_styles()
-    c.heading = Host.heading("$family\0", points(c.size, TITLE))
-    c.strong = Host.medium("$family\0", points(c.size, LABEL))
-    c.lead = Host.font("$family\0", points(c.size, TYPED), true)
-    c.small = Host.font("$family\0", points(c.size, SMALL), true)
-    c.caps = Host.keycaps("$family\0", points(c.size, KEY))
-    c.page = Host.display("$family\0", points(c.size, PAGE), true)
+    c.heading = open_font(family, points(c.size, TITLE), .Semibold)
+    c.strong = open_font(family, points(c.size, LABEL), .Medium)
+    c.lead = open_font(family, points(c.size, TYPED), .Regular)
+    c.small = open_font(family, points(c.size, SMALL), .Regular)
+    c.caps = open_plain_font(family, points(c.size, KEY), .Medium)
+    c.page = open_font(family, points(c.size, PAGE), .Display)
 }
 
 // Large figures are only opened where they are shown, by the desktop.
-fn Canvas.large(mut c: Canvas, family: str) needs { Host } {
-    c.figure = Host.display("$family\0", points(c.size, FIGURE), false)
-    c.sum = Host.display("$family\0", points(c.size, SUM), false)
-    c.big = Host.display("$family\0", points(c.size, CLOCK), false)
+fn Canvas.large(mut c: Canvas, family: str) needs { Fonts } {
+    c.figure = open_plain_font(family, points(c.size, FIGURE), .Display)
+    c.sum = open_plain_font(family, points(c.size, SUM), .Display)
+    c.big = open_plain_font(family, points(c.size, CLOCK), .Display)
 }
 
 fn Canvas.page_title(c: Canvas) -> Canvas { Canvas { font: c.page ?? c.font, ..c } }
@@ -67,11 +67,11 @@ fn Canvas.firm(c: Canvas) -> Canvas { Canvas { font: c.strong ?? c.font, ..c } }
 fn Canvas.caption(c: Canvas) -> Canvas { Canvas { font: c.small ?? c.font, ..c } }
 fn Canvas.keycaps(c: Canvas) -> Canvas { Canvas { font: c.caps ?? c.font, ..c } }
 
-fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, Pictures, std.sys.Fs } {
+fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, Fonts, Pictures, std.sys.Fs } {
     s.canvas.t = cfg.theme
     if cfg.font != s.family || cfg.font_size != s.size {
-        let .Some(font) = Host.font("${cfg.font}\0", points(cfg.font_size, TEXT), true) else { return false }
-        Host.close_font(s.canvas.font)
+        let .Some(font) = open_font(cfg.font, points(cfg.font_size, TEXT), .Regular) else { return false }
+        s.canvas.font.close()
         s.canvas.font = font
         s.canvas.size = cfg.font_size
         let desktop = s.canvas.big is .Some(_)

@@ -1,0 +1,182 @@
+namespace vampire
+
+// Inter comes with Vampire. Any other family, and letters Inter lacks, come from the system's fonts.
+
+@repr(transparent) @derive(Copy) struct FontPattern { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct CharSet { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct FontSet { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct NameSet { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Stream { priv raw: u64 }
+
+extern service Fonts {
+    fn own(which: i32, mut size: u64) -> std.ffi.Ptr<u8> = "asset_font"
+    fn stream(from: std.ffi.Ptr<u8>, size: u64) -> Option<Stream> = "SDL_IOFromConstMem"
+    fn open_own(from: Stream, close: bool, size: f32) -> Option<Font> = "TTF_OpenFontIO"
+    fn open(properties: u32) -> Option<Font> = "TTF_OpenFontWithProperties"
+    fn close(f: Font) = "TTF_CloseFont"
+    fn forget_words(f: Font) = "scene_font_closing"
+    fn hinting(f: Font, how: i32) = "TTF_SetFontHinting"
+    fn has(f: Font, letter: u32) -> bool = "TTF_FontHasGlyph"
+    fn add_spare(f: Font, spare: Font) -> bool = "TTF_AddFallbackFont"
+    fn properties(f: Font) -> u32 = "TTF_GetFontProperties"
+    fn new_properties() -> u32 = "SDL_CreateProperties"
+    fn free_properties(p: u32) = "SDL_DestroyProperties"
+    fn set_text(p: u32, name: std.ffi.CStr, value: std.ffi.CStr) -> bool = "SDL_SetStringProperty"
+    fn set_float(p: u32, name: std.ffi.CStr, value: f32) -> bool = "SDL_SetFloatProperty"
+    fn set_number(p: u32, name: std.ffi.CStr, value: i64) -> bool = "SDL_SetNumberProperty"
+    fn set_font(p: u32, name: std.ffi.CStr, value: Font) -> bool = "SDL_SetPointerProperty"
+    fn get_font(p: u32, name: std.ffi.CStr, otherwise: Option<Font>) -> Option<Font> = "SDL_GetPointerProperty"
+
+    fn pattern() -> FontPattern = "FcPatternCreate"
+    fn free_pattern(p: FontPattern) = "FcPatternDestroy"
+    fn add_family(p: FontPattern, what: std.ffi.CStr, @ptr value: [u8]) -> i32 = "FcPatternAddString"
+    fn add_number(p: FontPattern, what: std.ffi.CStr, value: i32) -> i32 = "FcPatternAddInteger"
+    fn add_flag(p: FontPattern, what: std.ffi.CStr, value: i32) -> i32 = "FcPatternAddBool"
+    fn add_letters(p: FontPattern, what: std.ffi.CStr, value: CharSet) -> i32 = "FcPatternAddCharSet"
+    fn get_text(p: FontPattern, what: std.ffi.CStr, n: i32, mut value: Option<std.ffi.CStr>) -> i32 = "FcPatternGetString"
+    fn get_number(p: FontPattern, what: std.ffi.CStr, n: i32, mut value: i32) -> i32 = "FcPatternGetInteger"
+    fn letters() -> CharSet = "FcCharSetCreate"
+    fn add_letter(s: CharSet, letter: u32) -> i32 = "FcCharSetAddChar"
+    fn free_letters(s: CharSet) = "FcCharSetDestroy"
+    fn by_the_rules(config: u64, p: FontPattern, kind: i32) -> i32 = "FcConfigSubstitute"
+    fn by_default(p: FontPattern) = "FcDefaultSubstitute"
+    fn closest(config: u64, p: FontPattern, mut outcome: i32) -> Option<FontPattern> = "FcFontMatch"
+    fn names() -> NameSet = "FcObjectSetCreate"
+    fn add_name(s: NameSet, what: std.ffi.CStr) -> i32 = "FcObjectSetAdd"
+    fn free_names(s: NameSet) = "FcObjectSetDestroy"
+    fn all(config: u64, p: FontPattern, names: NameSet) -> Option<FontSet> = "FcFontList"
+    fn free_all(s: FontSet) = "FcFontSetDestroy"
+    fn set_head(mut to: FontSetHead, from: FontSet, bytes: u64) -> u64 = "memcpy"
+    fn set_fonts(@ptr mut to: [u64], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn nth_text(p: u64, what: std.ffi.CStr, n: i32, mut value: Option<std.ffi.CStr>) -> i32 = "FcPatternGetString"
+}
+
+@repr(C) @derive(Copy) struct FontSetHead { count: i32 = 0, room: i32 = 0, fonts: u64 = 0 }
+
+@derive(Copy) enum Face { Regular, Medium, Semibold, Display }
+
+fn Face.weight(f: Face) -> i32 {
+    match f { .Regular => 80, .Medium => 100, .Semibold | .Display => 180 }
+}
+
+// Where a font keeps the next one to close.
+priv const NEXT: std.ffi.CStr = c"vampire.next"
+
+// Letters sit where the font spaces them and not on whole pixels, which is what keeps small text even.
+priv const LIGHT_SUBPIXEL: i32 = 4
+
+// One letter of each script that the system may have another font for.
+priv const SCRIPTS: [u32; 18] = [0x2022, 0x2026, 0x23FB, 0x221A, 0x0416, 0x03A9, 0x05D0, 0x0627, 0x0905,
+    0x0995, 0x0BA4, 0x0C24, 0x0E01, 0x10D0, 0x0531, 0x4E2D, 0x3042, 0xAC00]
+
+// For figures and the names of keys, whose few letters every font has.
+fn open_plain_font(family: str, size: f32, face: Face) -> Option<Font> needs { Fonts } { first_font(family, size, face, mut []) }
+
+priv fn first_font(family: str, size: f32, face: Face, mut used: Vec<str>) -> Option<Font> needs { Fonts } {
+    if std.text.lower(family) != "inter" && system_font(family, .None, size, face.weight(), mut used) is .Some(font) { return .Some(font) }
+    own_font(face, size)
+}
+
+// With other fonts behind it for the letters it lacks.
+fn open_font(family: str, size: f32, face: Face) -> Option<Font> needs { Fonts } {
+    let used: Vec<str> = []
+    let font = first_font(family, size, face, mut used) ?? return .None
+    let last = font
+    for letter in SCRIPTS {
+        if Fonts.has(font, letter) { continue }
+        let .Some(spare) = system_font(family, .Some(letter), size, face.weight(), mut used) else { continue }
+        if !Fonts.add_spare(font, spare) {
+            Fonts.close(spare)
+            continue
+        }
+        let _ = Fonts.set_font(Fonts.properties(last), NEXT, spare)
+        last = spare
+    }
+    .Some(font)
+}
+
+fn Font.close(f: Font) needs { Fonts } {
+    let at: Option<Font> = .Some(f)
+    while at is .Some(font) {
+        at = Fonts.get_font(Fonts.properties(font), NEXT, .None)
+        Fonts.forget_words(font)
+        Fonts.close(font)
+    }
+}
+
+priv fn own_font(face: Face, size: f32) -> Option<Font> needs { Fonts } {
+    let bytes = 0u64
+    let data = Fonts.own(match face { .Regular => 0, .Medium => 1, .Semibold => 2, .Display => 3 }, mut bytes)
+    let font = Fonts.open_own(Fonts.stream(data, bytes) ?? return .None, true, size) ?? return .None
+    Fonts.hinting(font, LIGHT_SUBPIXEL)
+    .Some(font)
+}
+
+// The system's closest font, unless it is in `used` already.
+priv fn system_font(family: str, letter: Option<u32>, size: f32, weight: i32, mut used: Vec<str>) -> Option<Font> needs { Fonts } {
+    let want = Fonts.pattern()
+    defer Fonts.free_pattern(want)
+    let _ = Fonts.add_family(want, c"family", "$family\0")
+    let _ = Fonts.add_number(want, c"weight", weight)
+    let _ = Fonts.add_flag(want, c"scalable", 1)
+    let _ = Fonts.add_flag(want, c"color", 0)
+    let letters = Fonts.letters()
+    defer Fonts.free_letters(letters)
+    if letter is .Some(l) {
+        let _ = Fonts.add_letter(letters, l)
+        let _ = Fonts.add_letters(want, c"charset", letters)
+    }
+    let _ = Fonts.by_the_rules(0, want, 0)
+    Fonts.by_default(want)
+    let outcome = 0i32
+    let found = Fonts.closest(0, want, mut outcome) ?? return .None
+    defer Fonts.free_pattern(found)
+    let path: Option<std.ffi.CStr> = .None
+    if Fonts.get_text(found, c"file", 0, mut path) != 0 { return .None }
+    let file = path ?? return .None
+    let index = 0i32
+    let _ = Fonts.get_number(found, c"index", 0, mut index)
+    let which = "${file.to_str() ?? return .None}:${index & 0xFFFF}"
+    if used.contains(which) { return .None }
+    used.push(which)
+    let p = Fonts.new_properties()
+    defer Fonts.free_properties(p)
+    let _ = Fonts.set_text(p, c"SDL_ttf.font.create.filename", file)
+    let _ = Fonts.set_float(p, c"SDL_ttf.font.create.size", size)
+    let _ = Fonts.set_number(p, c"SDL_ttf.font.create.face", (index & 0xFFFF).to_i64())
+    let font = Fonts.open(p) ?? return .None
+    Fonts.hinting(font, LIGHT_SUBPIXEL)
+    .Some(font)
+}
+
+fn font_families() -> Vec<str> needs { Fonts } {
+    let want = Fonts.pattern()
+    defer Fonts.free_pattern(want)
+    let _ = Fonts.add_flag(want, c"scalable", 1)
+    let _ = Fonts.add_flag(want, c"color", 0)
+    let names = Fonts.names()
+    defer Fonts.free_names(names)
+    let _ = Fonts.add_name(names, c"family")
+    let out: Vec<str> = ["Inter"]
+    let all = Fonts.all(0, want, names) ?? return out
+    defer Fonts.free_all(all)
+    let head = FontSetHead {}
+    let _ = Fonts.set_head(mut head, all, std.mem.size_of<FontSetHead>())
+    let fonts: Vec<u64> = Vec.filled(head.count.to_u64(), 0)
+    let _ = Fonts.set_fonts(mut fonts[..], head.fonts, head.count.to_u64() * 8)
+    for font in fonts {
+        let name: Option<std.ffi.CStr> = .None
+        if Fonts.nth_text(font, c"family", 0, mut name) == 0 && name is .Some(n) { out.push(n.to_str() ?? continue) }
+    }
+    out
+}
+
+// Families by name, after the three that the system picks for.
+fn family_choices(names: [str]) -> Vec<str> {
+    let out: Vec<str> = ["sans-serif", "serif", "monospace"]
+    let extra: Vec<str> = [name.trim().clone() for name in names if !name.trim().is_empty() && !out.contains(name.trim())]
+    extra.sort_by { a, b => std.text.cmp(std.text.lower(a), std.text.lower(b)) }
+    extra.dedup()
+    out.append_move(move extra)
+    out
+}

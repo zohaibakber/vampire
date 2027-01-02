@@ -1,0 +1,17 @@
+namespace vampire
+
+test "Inter opens from the program itself, with spare fonts behind it or without" {
+    provide { Host, Fonts } {
+        assert Host.fonts()
+        defer Host.quit_fonts()
+        for face in [Face.Regular, .Medium, .Semibold, .Display] {
+            let .Some(font) = open_plain_font("inter", 20.0, face) else { fail std.Malformed { at: 0 } }
+            assert Fonts.has(font, 'A') && Host.tall(font) > 20
+            font.close()
+        }
+        let .Some(font) = open_font("No such family", 20.0, .Regular) else { fail std.Malformed { at: 0 } }
+        assert Fonts.has(font, 'A')
+        font.close()
+        assert font_families().contains("Inter")
+    }
+}

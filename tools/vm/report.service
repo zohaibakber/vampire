@@ -1,17 +1,22 @@
+# What a started system says about itself. It counts as started once its shell runs, so that it is no part of the start-up it measures.
 [Unit]
 After=graphical.target
 
 [Service]
-Type=oneshot
+Type=exec
 StandardOutput=file:/dev/ttyS0
 StandardError=file:/dev/ttyS0
-ExecStartPre=/usr/bin/sleep 6
-ExecStart=/usr/bin/systemd-analyze
-ExecStart=/usr/bin/systemd-analyze critical-chain --no-pager
-ExecStart=/usr/bin/systemd-analyze blame --no-pager
-ExecStart=/usr/bin/systemctl --failed --no-pager --plain
-ExecStart=/usr/bin/free -m
-ExecStart=/usr/bin/df -h
-ExecStart=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic
-ExecStart=/usr/bin/echo vm: done
+ExecStart=/bin/sh -ec '\
+    systemctl is-system-running --wait || true; \
+    sleep 4; \
+    systemd-analyze; \
+    systemd-analyze critical-chain --no-pager; \
+    systemd-analyze blame --no-pager | head -40; \
+    systemctl --failed --no-pager --plain; \
+    free -m; \
+    df -h; \
+    ps -eo rss,comm --sort=-rss | head -25; \
+    journalctl -b -p warning --no-pager -o short-monotonic | tail -60; \
+    pgrep -x vampire; \
+    echo vm: done'
 ExecStopPost=/usr/bin/echo vm: over

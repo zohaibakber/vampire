@@ -10,5 +10,5 @@ StandardInput=data
 ExecStart=/usr/bin/vampire-system install
 ExecStart=/usr/bin/lsblk --output NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME /dev/vda
 ExecStart=/usr/bin/echo vm: done
-ExecStopPost=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic
+ExecStopPost=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic -n 60
 ExecStopPost=/usr/bin/echo vm: over

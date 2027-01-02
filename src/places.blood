@@ -1,0 +1,118 @@
+namespace vampire
+
+// Where a computer can be: the cities that time zones are named after, and the map they are shown on.
+
+@derive(Eq, Show)
+struct City {
+    name: str
+    country: str
+    zone: str
+    // Degrees north and east.
+    north: f32
+    east: f32
+}
+
+// A position such as +2452+06703 or -775000+1663600: degrees, minutes and sometimes seconds.
+priv fn degrees(text: str, whole: u64) -> Option<f32> {
+    if text.len() < whole + 3 || !text.is_ascii() { return .None }
+    let most = std.num.parse_f32(text[1..whole + 1]) ?? return .None
+    let minutes = std.num.parse_f32(text[whole + 1..whole + 3]) ?? return .None
+    let at = most + minutes / 60.0
+    .Some(if text.starts_with("-") { -at } else { at })
+}
+
+priv fn position(text: str) -> Option<(f32, f32)> {
+    if text.is_empty() { return .None }
+    let rest = text[1..text.len()]
+    let split = 1 + (rest.find("+") ?? rest.find("-") ?? return .None)
+    let .Some(north) = degrees(text[0..split], 2) else { return .None }
+    let .Some(east) = degrees(text[split..text.len()], 3) else { return .None }
+    .Some((north, east))
+}
+
+// Reads zone.tab and iso3166.tab, which come with every Linux system.
+fn parse_cities(zones: str, countries: str) -> Vec<City> {
+    let names: Map<str, str> = Map.new()
+    for line in countries.lines() {
+        let parts = line.split("\t")
+        if !line.starts_with("#") && parts.len() >= 2 { names.insert(parts[0].clone(), parts[1].clone()) }
+    }
+    let cities: Vec<City> = []
+    for line in zones.lines() {
+        let parts = line.split("\t")
+        if line.starts_with("#") || parts.len() < 3 { continue }
+        let .Some((north, east)) = position(parts[1]) else { continue }
+        let zone = parts[2]
+        let from = if (try zone.rfind("/")) is .Ok(slash) { slash + 1 } else { 0u64 }
+        let name = zone[from..].clone().replace("_", " ")
+        cities.push(City { name, country: names.get(parts[0]) ?? "", zone: zone.clone(), north, east })
+    }
+    cities.sort_by_key({ c => c.name.clone() })
+    cities
+}
+
+// The cities that match what was typed, best first: a city that starts with it, a country that does, then any that has it.
+fn search_cities(cities: [City], typed: str) -> Vec<u64> {
+    let wanted = std.text.lower(typed.trim())
+    let best: Vec<u64> = []
+    let good: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for i in 0..cities.len() {
+        let city = std.text.lower(cities[i].name)
+        let country = std.text.lower(cities[i].country)
+        if city.starts_with(wanted) { best.push(i) }
+        else if country.starts_with(wanted) { good.push(i) }
+        else if city.contains(wanted) || country.contains(wanted) { rest.push(i) }
+    }
+    best.append_move(move good)
+    best.append_move(move rest)
+    best
+}
+
+const MAP_WIDE: i32 = 128
+const MAP_TALL: i32 = 48
+priv const NORTH_MOST: f32 = 80.0
+priv const SOUTH_MOST: f32 = -56.0
+
+// Land on a grid of 128 by 48, a row to each pair and the west first. Made from Natural Earth's map, which is in the public domain.
+priv const LAND: [(u64, u64); 48] = [
+    (0x00000095fbffff80, 0x0e00000008000000), (0x00000349201fff80, 0x000006007f806000), (0x00000e2aa80fff00, 0x00001007fffc0000),
+    (0x03f021f27f07ff00, 0x01e000ffffffff80), (0xc3ffffffe387f000, 0x07fe7fffffffffff), (0x21ffffffeb87c0e0, 0x0ff7fffffffffffe),
+    (0x07fffffe0c038000, 0x3cffffffffffff7c), (0x0381fffe0fc00000, 0x2cffffffffffc040), (0x01007fff87c00002, 0x11ffffffffff81c0),
+    (0x00003fffeff00007, 0x3fffffffffffe180), (0x00003ffffff00000, 0xffffffffffffc000), (0x00000fffff880001, 0xffffffffffffa000),
+    (0x00000fffff000000, 0xf7c7bfffffff2000), (0x00000ffffe000007, 0x8dc99ffffffc0000), (0x00000ffff8000007, 0x013f9fffffc00000),
+    (0x000007fff8000000, 0xf007ffffffe4c000), (0x000003fff0000007, 0xf007ffffffe20000), (0x000000ffe0000007, 0xffffffffffe00000),
+    (0x000001780000001f, 0xfff79fffffe00000), (0x000000b80000001f, 0xfff7d0ffffc00000), (0x000000381000003f, 0xfffbf87f7f000000),
+    (0x0000001c8200003f, 0xfff9f83c7c000000), (0x000000070000003f, 0xfffde0381c000000), (0x00000000c000003f, 0xffff80181e000000),
+    (0x000000000740001f, 0xffffc01004280000), (0x000000000fe0001f, 0xffffc00810180000), (0x000000000ff80005, 0x3fff800028400000),
+    (0x000000000ffc0000, 0x1fff000018c00000), (0x000000001ffe0000, 0x1ffe000009e10000), (0x000000001fffc000, 0x0ffc00000c21e000),
+    (0x000000001ffff000, 0x0ffc000002007800), (0x000000000fffe000, 0x07fc000000080800), (0x0000000007ffe000, 0x07fc40000001a000),
+    (0x0000000007ffc000, 0x0ffc4000000f3000), (0x0000000001ffc000, 0x0ff8c000001ff001), (0x0000000001ffc000, 0x07f08000003ff820),
+    (0x0000000001ff0000, 0x07f8800000fffc00), (0x0000000001fe0000, 0x07f0000000fffc00), (0x0000000001fc0000, 0x03e00000007ffe00),
+    (0x0000000001fc0000, 0x03c00000007dfc00), (0x0000000003e80000, 0x0000000000407c04), (0x0000000003f00000, 0x0000000000003802),
+    (0x0000000003c00000, 0x0000000000000002), (0x0000000003800000, 0x0000000000000000), (0x0000000007000000, 0x0000000000000018),
+    (0x0000000007000000, 0x0000008000000000), (0x0000000007200000, 0x0000000000000000), (0x0000000003800000, 0x0000000000000000),
+]
+
+fn is_land(column: i32, row: i32) -> bool {
+    if column < 0 || column >= MAP_WIDE || row < 0 || row >= MAP_TALL { return false }
+    let (west, east) = LAND[row.to_u64()]
+    let half = if column < 64 { west } else { east }
+    half >> (63 - column % 64).to_u32() & 1 == 1
+}
+
+// Where a city lies on the map, in parts of its width and its height.
+fn City.on_map(c: City) -> (f32, f32) { ((c.east + 180.0) / 360.0, (NORTH_MOST - c.north) / (NORTH_MOST - SOUTH_MOST)) }
+
+fn nearest_city(cities: [City], x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = std.f32.MAX
+    for i in 0..cities.len() {
+        let (cx, cy) = cities[i].on_map()
+        let across = (cx - x) * 360.0
+        let down = (cy - y) * (NORTH_MOST - SOUTH_MOST)
+        let far = across * across + down * down
+        if far < least { least = far; best = .Some(i) }
+    }
+    best
+}

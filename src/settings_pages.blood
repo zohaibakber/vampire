@@ -88,8 +88,10 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, w
     app.slider_row(mut u, mut c, "Space between tiles", key("layout", "gap"), 2120, 0, 32, 1, app.cfg.gap, app.base_cfg.gap, { v => "$v" }, { v => "$v" })
     app.toggle_row(mut u, mut c, "Reduce motion", key("panel", "reduce_motion"), 2110, app.cfg.reduce_motion)
     let own = app.cfg.app_scale != 0
+    // Left alone, other apps grow with the text.
+    let alone = Config { app_scale: app.base_cfg.app_scale, ..app.cfg.clone() }.scale() * 100 / 120
     app.slider_row(mut u, mut c, "Size of other apps", key("theme", "app_scale"), 2130, 100, 300, 5, config_int(app.cfg, "theme", "app_scale"),
-        config_int(app.base_cfg, "theme", "app_scale"), { v => if own { "$v%" } else { "Auto" } }, { v => "${v / 100}.${v / 10 % 10}${v % 10}" })
+        std.num.min(300, alone), { v => if own { "$v%" } else { "Auto" } }, { v => "${v / 100}.${v / 10 % 10}${v % 10}" })
     if app.line(mut u, mut c, "Font", key("theme", "font"), 1201) is .Some(r) {
         if choice(mut u, 1201, r, app.cfg.font) { app.open_list(.Font) }
     }

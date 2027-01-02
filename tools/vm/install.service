@@ -7,7 +7,7 @@ Type=exec
 StandardOutput=file:/dev/ttyS0
 StandardError=file:/dev/ttyS0
 ExecStart=/bin/sh -ec '\
-    until pgrep -f "vampire install" >/dev/null; do sleep 1; done; \
+    until pgrep -f "[v]ampire install" >/dev/null; do sleep 1; done; \
     sleep 3; \
     echo vm: asking; \
     until mountpoint -q /run/vampire/target; do sleep 1; done; \

@@ -35,8 +35,20 @@ Everything is installed by pacman. `packaging/` has one PKGBUILD for each part: 
 
 `image/` describes a disk image that starts from a USB stick, for [mkosi](https://github.com/systemd/mkosi) 27. Put the built packages in `image/mkosi.packages/` and run `mkosi build` there. Computers need UEFI, with Secure Boot off.
 
-`tools/vm` starts an image in QEMU and keeps what it shows:
+Started from the stick, the computer runs Vampire itself and opens the installer. It asks where you are, which disk, and who you are, and writes nothing before its last button. Beside Windows it takes only space that is already free.
+
+An installed system lives in numbered versions. An update works on a copy of the running one, so nothing changes under your hands, and the last three stay to go back to:
 
 ```sh
-cd tools/vm && blood run -- /tmp/vm ../../image/mkosi.output/vampire.raw -- "wait=report is complete" shot=desktop off
+sudo vampire-system update      # make the next version, to start the next time
+sudo vampire-system versions    # list them
+sudo vampire-system back 4      # start an earlier one from now on
+```
+
+A version that does not come up is given up after a few tries, and the one before it starts.
+
+`tools/vm` starts an image in QEMU with a service to run inside it, works the keyboard, and keeps what the machine shows and says. This starts the stick and asks it how it is:
+
+```sh
+cd tools/vm && blood run -- /tmp/vm report.service ../../image/mkosi.output/vampire.raw -- "wait=vm: over" shot=desktop off
 ```

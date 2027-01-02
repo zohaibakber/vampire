@@ -5,7 +5,7 @@ priv fn drive(holds: Holds, beside: bool) -> Drive {
 }
 
 priv fn installing(move drives: Vec<Drive>) -> Installer {
-    let x = Installer { cities: [City { name: "Karachi", country: "Pakistan", zone: "Asia/Karachi", north: 24.9, east: 67.0 }] }
+    let x = Installer { cities: [City { name: "Karachi", country: "Pakistan", zone: "Asia/Karachi", north: 24.9, east: 67.0, sought: "karachi" }] }
     x.hear(.Drives(drives))
     x
 }
@@ -73,8 +73,8 @@ test "the person is told what is wrong and not what is plain to see" {
 
 test "a city brings its keyboard, unless one was chosen" {
     let x = Installer { cities: [
-        City { name: "Berlin", country: "Germany", zone: "Europe/Berlin", north: 52.5, east: 13.4 }
-        City { name: "Karachi", country: "Pakistan", zone: "Asia/Karachi", north: 24.9, east: 67.0 }
+        City { name: "Berlin", country: "Germany", zone: "Europe/Berlin", north: 52.5, east: 13.4, sought: "berlin" }
+        City { name: "Karachi", country: "Pakistan", zone: "Asia/Karachi", north: 24.9, east: 67.0, sought: "karachi" }
     ], layouts: [XkbItem { code: "fr", desc: "French" }] }
     x.choose_city(0)
     assert x.layout == "de"

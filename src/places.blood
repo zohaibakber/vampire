@@ -1,6 +1,6 @@
 namespace vampire
 
-// Where a computer can be: the cities that time zones are named after, and the map they are shown on.
+// Where a computer can be: its larger cities, and the map they are shown on.
 
 @derive(Eq, Show)
 struct City {
@@ -10,59 +10,45 @@ struct City {
     // Degrees north and east.
     north: f32
     east: f32
+    // What a search looks through: the name without accents, the name and the country, in small letters.
+    sought: str
 }
 
-// A position such as +2452+06703 or -775000+1663600: degrees, minutes and sometimes seconds.
-priv fn degrees(text: str, whole: u64) -> Option<f32> {
-    if text.len() < whole + 3 || !text.is_ascii() { return .None }
-    let most = std.num.parse_f32(text[1..whole + 1]) ?? return .None
-    let minutes = std.num.parse_f32(text[whole + 1..whole + 3]) ?? return .None
-    let at = most + minutes / 60.0
-    .Some(if text.starts_with("-") { -at } else { at })
-}
-
-priv fn position(text: str) -> Option<(f32, f32)> {
-    if text.is_empty() { return .None }
-    let rest = text[1..text.len()]
-    let split = 1 + (rest.find("+") ?? rest.find("-") ?? return .None)
-    let .Some(north) = degrees(text[0..split], 2) else { return .None }
-    let .Some(east) = degrees(text[split..text.len()], 3) else { return .None }
-    .Some((north, east))
-}
-
-// Reads zone.tab and iso3166.tab, which come with every Linux system.
-fn parse_cities(zones: str, countries: str) -> Vec<City> {
+// Reads packaging/cities.tsv, which has the largest cities first, and iso3166.tab, which comes with every Linux system.
+fn parse_cities(places: str, countries: str) -> Vec<City> {
     let names: Map<str, str> = Map.new()
     for line in countries.lines() {
         let parts = line.split("\t")
         if !line.starts_with("#") && parts.len() >= 2 { names.insert(parts[0].clone(), parts[1].clone()) }
     }
     let cities: Vec<City> = []
-    for line in zones.lines() {
+    for line in places.lines() {
         let parts = line.split("\t")
-        if line.starts_with("#") || parts.len() < 3 { continue }
-        let .Some((north, east)) = position(parts[1]) else { continue }
-        let zone = parts[2]
-        let from = if (try zone.rfind("/")) is .Ok(slash) { slash + 1 } else { 0u64 }
-        let name = zone[from..].clone().replace("_", " ")
-        cities.push(City { name, country: names.get(parts[0]) ?? "", zone: zone.clone(), north, east })
+        if line.starts_with("#") || parts.len() < 5 { continue }
+        let north = std.num.parse_f32(parts[3]) ?? continue
+        let east = std.num.parse_f32(parts[4]) ?? continue
+        let country = names.get(parts[1]) ?? ""
+        let plain = if parts.len() > 5 { parts[5] } else { parts[0] }
+        cities.push(City {
+            name: parts[0].clone(), country, zone: parts[2].clone(), north, east
+            sought: "${std.text.lower(plain)}\t${std.text.lower(parts[0])}\t${std.text.lower(country)}"
+        })
     }
-    cities.sort_by_key({ c => c.name.clone() })
     cities
 }
 
-// The cities that match what was typed, best first: a city that starts with it, a country that does, then any that has it.
+// The cities that match what was typed: those that start with it, then those of a country that does, then any that has it.
 fn search_cities(cities: [City], typed: str) -> Vec<u64> {
     let wanted = std.text.lower(typed.trim())
+    let inside = "\t$wanted"
     let best: Vec<u64> = []
-    let good: Vec<u64> = []
     let rest: Vec<u64> = []
+    let good: Vec<u64> = []
     for i in 0..cities.len() {
-        let city = std.text.lower(cities[i].name)
-        let country = std.text.lower(cities[i].country)
-        if city.starts_with(wanted) { best.push(i) }
-        else if country.starts_with(wanted) { good.push(i) }
-        else if city.contains(wanted) || country.contains(wanted) { rest.push(i) }
+        let all = cities[i].sought
+        if all.starts_with(wanted) { best.push(i) }
+        else if all.contains(inside) { good.push(i) }
+        else if all.contains(wanted) { rest.push(i) }
     }
     best.append_move(move good)
     best.append_move(move rest)
@@ -104,6 +90,7 @@ fn is_land(column: i32, row: i32) -> bool {
 // Where a city lies on the map, in parts of its width and its height.
 fn City.on_map(c: City) -> (f32, f32) { ((c.east + 180.0) / 360.0, (NORTH_MOST - c.north) / (NORTH_MOST - SOUTH_MOST)) }
 
+// The largest city close to a place on the map, or the nearest one when none is close.
 fn nearest_city(cities: [City], x: f32, y: f32) -> Option<u64> {
     let best: Option<u64> = .None
     let least = std.f32.MAX
@@ -112,6 +99,7 @@ fn nearest_city(cities: [City], x: f32, y: f32) -> Option<u64> {
         let across = (cx - x) * 360.0
         let down = (cy - y) * (NORTH_MOST - SOUTH_MOST)
         let far = across * across + down * down
+        if far < 2.0 { return .Some(i) }
         if far < least { least = far; best = .Some(i) }
     }
     best

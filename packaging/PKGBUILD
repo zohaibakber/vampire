@@ -44,7 +44,7 @@ package() {
     install -Dm644 vampire-settings.desktop -t "$pkgdir/usr/share/applications"
     install -Dm644 vampire.portal -t "$pkgdir/usr/share/xdg-desktop-portal/portals"
     install -Dm644 vampire-portals.conf -t "$pkgdir/usr/share/xdg-desktop-portal"
-    install -Dm644 vampire.toml -t "$pkgdir/usr/share/vampire"
+    install -Dm644 vampire.toml cities.tsv -t "$pkgdir/usr/share/vampire"
     install -Dm644 switchblade.toml "$pkgdir/usr/share/switchblade/providers.d/vampire.toml"
     install -Dm644 vampire.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/vampire.conf"
     install -Dm644 vampire.pam "$pkgdir/etc/pam.d/vampire"

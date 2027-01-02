@@ -63,7 +63,7 @@ fn install_app(args: Vec<str>) -> u8
     }
     let _ = Host.fullscreen(u.win, true)
     let app = InstallerWindow { x: Installer {
-        cities: parse_cities(std.sys.Fs.read_text("/usr/share/zoneinfo/zone.tab") ?? "", std.sys.Fs.read_text("/usr/share/zoneinfo/iso3166.tab") ?? "")
+        cities: parse_cities(std.sys.Fs.read_text("/usr/share/vampire/cities.tsv") ?? "", std.sys.Fs.read_text("/usr/share/zoneinfo/iso3166.tab") ?? "")
         layouts: parse_evdev_lst(std.sys.Fs.read_text("/usr/share/X11/xkb/rules/evdev.lst") ?? "").layouts
     }, wish: .Look }
     let _ = Host.watch(fd.borrow().raw_fd())

@@ -1,7 +1,7 @@
 namespace vampire
 
-priv const ZONES: str = "# comment\nPK\t+2452+06703\tAsia/Karachi\nAR\t-3436-05827\tAmerica/Argentina/Buenos_Aires\nIN\t+2232+08822\tAsia/Kolkata\nAQ\t-775000+1663600\tAntarctica/McMurdo"
-priv const COUNTRIES: str = "#code\tname\nPK\tPakistan\nAR\tArgentina\nIN\tIndia\nAQ\tAntarctica"
+priv const PLACES: str = "# comment\nKarachi\tPK\tAsia/Karachi\t24.87\t66.99\nBogotá\tCO\tAmerica/Bogota\t4.60\t-74.09\tBogota\nLahore\tPK\tAsia/Karachi\t31.56\t74.35\nHyderabad\tPK\tAsia/Karachi\t25.38\t68.37\nbroken\tPK\tAsia/Karachi\tx\ty"
+priv const COUNTRIES: str = "#code\tname\nPK\tPakistan\nCO\tColombia"
 
 priv fn city_names(cities: Vec<City>, found: Vec<u64>) -> Vec<str> {
     let out: Vec<str> = []
@@ -10,30 +10,31 @@ priv fn city_names(cities: Vec<City>, found: Vec<u64>) -> Vec<str> {
 }
 
 test "cities come with their country and where they are" {
-    let cities = parse_cities(ZONES, COUNTRIES)
-    assert city_names(cities, search_cities(cities, "")) == ["Buenos Aires", "Karachi", "Kolkata", "McMurdo"]
-    assert cities[1].country == "Pakistan"
-    assert cities[1].zone == "Asia/Karachi"
-    assert cities[1].north > 24.8 && cities[1].north < 24.9
-    assert cities[0].north < -34.5 && cities[0].east < -58.4
-    assert cities[3].east > 166.5 && cities[3].east < 166.7
+    let cities = parse_cities(PLACES, COUNTRIES)
+    assert city_names(cities, search_cities(cities, "")) == ["Karachi", "Bogotá", "Lahore", "Hyderabad"]
+    assert cities[2].country == "Pakistan"
+    assert cities[2].zone == "Asia/Karachi"
+    assert cities[1].east < -74.0
 }
 
-test "a search puts cities first, then countries" {
-    let cities = parse_cities(ZONES, COUNTRIES)
-    assert city_names(cities, search_cities(cities, " ka")) == ["Karachi", "Kolkata"]
-    assert city_names(cities, search_cities(cities, "k")) == ["Karachi", "Kolkata"]
-    assert city_names(cities, search_cities(cities, "ar")) == ["Buenos Aires", "Karachi", "McMurdo"]
+test "a search puts cities first, then countries, and does without accents" {
+    let cities = parse_cities(PLACES, COUNTRIES)
+    assert city_names(cities, search_cities(cities, " LA")) == ["Lahore"]
+    assert city_names(cities, search_cities(cities, "pak")) == ["Karachi", "Lahore", "Hyderabad"]
+    assert city_names(cities, search_cities(cities, "bogota")) == ["Bogotá"]
+    assert city_names(cities, search_cities(cities, "bogotá")) == ["Bogotá"]
+    assert city_names(cities, search_cities(cities, "h")) == ["Hyderabad", "Karachi", "Lahore"]
     assert search_cities(cities, "zzz").is_empty()
 }
 
-test "the map has land where there is land, and a place on it finds its city" {
-    let cities = parse_cities(ZONES, COUNTRIES)
-    let (x, y) = cities[1].on_map()
-    let found = nearest_city(cities, x + 0.01, y)
-    assert found == .Some(1)
-    let (ix, iy) = cities[2].on_map()
-    assert is_land((ix * 128.0).to_i32(), (iy * 48.0).to_i32())
+test "the map has land where there is land, and a press finds the largest city close by" {
+    let cities = parse_cities(PLACES, COUNTRIES)
+    let (x, y) = cities[2].on_map()
+    assert nearest_city(cities, x + 0.002, y) == .Some(2)
+    let (hx, hy) = cities[3].on_map()
+    assert nearest_city(cities, hx, hy) == .Some(3)
+    assert nearest_city(cities, hx - 0.002, hy) == .Some(0)
+    assert is_land((x * 128.0).to_i32(), (y * 48.0).to_i32())
     assert !is_land(0, 24)
     assert !is_land(-1, 0) && !is_land(0, MAP_TALL)
 }

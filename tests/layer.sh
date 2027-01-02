@@ -82,7 +82,7 @@ start_client() {
 start_client app
 read -r left top <<<"$(xwininfo -name Vampire |
     awk '/Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { print x, $NF }')"
-await 'background layer below the windows' is_pixel 2 12 '#203040'
+await 'background layer below the windows' is_pixel 2 400 '#192633'
 await 'window above the background layer' is_pixel 500 332 '#00A000'
 await 'top layer above the desktop' is_pixel 500 1 '#FF00FF'
 await 'keyboard on the window' keyboard app app

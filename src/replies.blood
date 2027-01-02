@@ -4,6 +4,8 @@ namespace vampire
 
 fn Loop.replies(mut l: Loop) needs { Host, std.sys.Fs } {
     let news = false
+    l.services.notices.running = l.sockets.session.live()
+    l.services.notices.inbox.append_move(std.mem.take(mut l.sockets.session.news))
     for reply in std.mem.take(mut l.sockets.bus.replies) {
         let BusReply { id, ok, text } = reply
         match id {
@@ -25,7 +27,15 @@ fn Loop.replies(mut l: Loop) needs { Host, std.sys.Fs } {
 }
 
 // Hands the bus what the desktop asked for. What the bus cannot take fails at once.
-fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys, std.sys.Fs } {
+fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Process, std.os.EpollSys } {
+    for op in std.mem.take(mut l.services.notices.outbox) {
+        match op {
+            .Closed { id, reason } => l.sockets.session.closed_notice(id, reason, l.sockets.queue),
+            .Invoked { id, key } => l.sockets.session.invoked(id, key, l.sockets.queue),
+            .Player { name, method } => l.sockets.session.player(name, method, l.sockets.queue),
+        }
+    }
+    if std.mem.take(mut l.services.look_changed) && l.sockets.session.publish(l.services.look, l.sockets.queue) { l.follow_in_gtk() }
     let ops = std.mem.take(mut l.d.outbox)
     ops.append_move(l.services.outgoing())
     let refused: Vec<u32> = []
@@ -47,6 +57,15 @@ fn Loop.send_bus(mut l: Loop) needs { Host, std.sys.Net, std.os.EpollSys, std.sy
     // There will be no readable socket to wake us for those replies.
     if !l.sockets.bus.replies.is_empty() { l.replies() }
     if !refused.is_empty() { l.services.refused(mut l.d, refused) }
+}
+
+// GTK apps that read no portal follow GNOME's own setting, in a Vampire session or when asked to.
+priv fn Loop.follow_in_gtk(mut l: Loop) needs { std.sys.Env, std.sys.Process } {
+    let desktop = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? ""
+    if !desktop.contains("Vampire") && std.sys.Env.var("VAMPIRE_SYNC_GSETTINGS") != .Some("1") { return }
+    let scheme = if l.services.look.dark { "prefer-dark" } else { "prefer-light" }
+    let gsettings = Launch { args: ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme] }
+    if l.started.start(gsettings, app_environment(std.sys.Env.vars(), l.d.display, "", true)) is .Some(pid) { l.started.hush(pid) }
 }
 
 fn Services.refused(mut v: Services, mut d: Desktop, ids: [u32]) needs { std.sys.Fs } {

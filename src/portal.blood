@@ -1,7 +1,0 @@
-namespace vampire
-
-extern service Portal {
-    fn start(events: EventLoop) -> bool = "portal_start"
-    fn stop() = "portal_stop"
-    fn publish(dark: bool, accent: u32, reduce_motion: bool) = "portal_publish"
-}

@@ -1,0 +1,423 @@
+namespace vampire
+
+// The session's message bus. Vampire answers here for notifications and for the settings portal, and follows media players.
+
+priv const NOTICES_PATH: str = "/org/freedesktop/Notifications"
+priv const NOTICES: str = "org.freedesktop.Notifications"
+priv const PLAYER_PATH: str = "/org/mpris/MediaPlayer2"
+priv const PLAYER: str = "org.mpris.MediaPlayer2.Player"
+priv const PLAYER_PREFIX: str = "org.mpris.MediaPlayer2."
+priv const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+priv const PORTAL_FRONT: str = "org.freedesktop.portal.Settings"
+priv const PORTAL_BACK: str = "org.freedesktop.impl.portal.Settings"
+priv const PORTAL_FRONT_NAME: str = "org.freedesktop.portal.Desktop"
+priv const PORTAL_BACK_NAME: str = "org.freedesktop.impl.portal.desktop.vampire"
+priv const APPEARANCE: str = "org.freedesktop.appearance"
+priv const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+priv const SETTINGS: [str; 4] = ["color-scheme", "accent-color", "contrast", "reduced-motion"]
+
+priv const MAX_NEWS: u64 = 128
+priv const MAX_ACTIONS: u64 = 8
+priv const MAX_APP: u64 = 256
+priv const MAX_SUMMARY: u64 = 512
+priv const MAX_BODY: u64 = 4096
+priv const MAX_ACTION: u64 = 128
+priv const DO_NOT_QUEUE: str = "4"
+
+enum NoticeNews {
+    Arrived { note: Notice, timeout: i32 }
+    Withdrawn { id: u32 }
+    PlayerSeen { name: str, owner: str, status: str }
+    PlayerGone { name: str }
+    PlayerStatus { owner: str, status: str }
+}
+
+// What the desktop tells apps about its look.
+@derive(Copy, Eq, Show)
+struct Appearance { dark: bool = true, accent: u32 = 0, reduce: bool = false }
+
+priv enum Pending { Name { name: str }, Activatable, Players, Probe { name: str } }
+
+// Closed when the session has no bus; notifications and the portal then stay quiet.
+linear struct SessionBus {
+    priv link: BusLink
+    priv pending: Vec<(u32, Pending)> = []
+    priv owned: Vec<str> = []
+    priv last_id: u32 = 0
+    priv look: Appearance = Appearance {}
+    priv published: bool = false
+    news: Vec<NoticeNews> = []
+}
+
+// Where the session bus listens: DBUS_SESSION_BUS_ADDRESS, or the usual socket in the runtime folder.
+fn session_bus_path(address: str, runtime: str) -> str {
+    if address.starts_with("unix:") { system_bus_path(address) } else if runtime.is_empty() { "" } else { std.path.join(runtime, "bus") }
+}
+
+fn SessionBus.closed() -> SessionBus { SessionBus { link: BusLink.closed() } }
+
+fn SessionBus.open(path: str, q: Queue) -> SessionBus needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } {
+    let b = SessionBus { link: BusLink.open(path, q) }
+    if !b.link.live() { return b }
+    b.request(NOTICES, q)
+    b.request(PORTAL_BACK_NAME, q)
+    b.expect(b.link.send(daemon_call("ListActivatableNames", "", []), q), .Activatable)
+    b.watch("type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2'", q)
+    b.watch("type='signal',path='$PLAYER_PATH',interface='$PROPERTIES',member='PropertiesChanged',arg0='$PLAYER'", q)
+    b.expect(b.link.send(daemon_call("ListNames", "", []), q), .Players)
+    b
+}
+
+fn SessionBus.live(b: SessionBus) -> bool { b.link.live() }
+
+// Whether the bus has yet to say which names are ours.
+fn SessionBus.naming(b: SessionBus) -> bool {
+    b.link.live() && b.pending.find_index({ p => p.1 is .Name { .. } | .Activatable }) is .Some(_)
+}
+
+fn SessionBus.close(move b: SessionBus) needs { std.sys.Net } {
+    let SessionBus { link, .. } = move b
+    BusLink.close(move link)
+}
+
+fn SessionBus.hear(mut b: SessionBus, fd: i32, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    for m in b.link.hear(fd, q) { b.take(m, q) }
+    if b.link.dropped() {
+        b.owned.clear()
+        b.pending.clear()
+        b.published = false
+    }
+}
+
+// Notifications
+
+fn SessionBus.closed_notice(mut b: SessionBus, id: u32, reason: u32, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if b.owns(NOTICES) { b.signal(NOTICES_PATH, NOTICES, "NotificationClosed", "uu", ["$id", "$reason"], q) }
+}
+
+fn SessionBus.invoked(mut b: SessionBus, id: u32, key: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if b.owns(NOTICES) && key.len() < MAX_ACTION { b.signal(NOTICES_PATH, NOTICES, "ActionInvoked", "us", ["$id", key.clone()], q) }
+}
+
+// Play, pause or skip on a media player, which answers nothing.
+fn SessionBus.player(mut b: SessionBus, name: str, method: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !b.link.live() || name.is_empty() || name.len() >= MAX_APP || method.is_empty() || method.len() >= 32 { return }
+    let _ = b.link.send(Message { kind: MESSAGE_CALL, destination: name.clone(), path: PLAYER_PATH, interface: PLAYER, member: method.clone(), wants_reply: false }, q)
+}
+
+priv fn SessionBus.tell(mut b: SessionBus, move news: NoticeNews, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if b.news.len() >= MAX_NEWS {
+        let at = b.news.find_index({ n => n is .Arrived { .. } }) ?? 0
+        if move (b.news.remove(at) ?? return) is .Arrived { note, .. } { b.closed_notice(note.id, CLOSED_UNDEFINED, q) }
+    }
+    b.news.push(move news)
+}
+
+priv fn SessionBus.notify(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let (body, at) = (m.body[..], 0u64)
+    let arrived = read_notice(body, mut at) catch { std.Malformed { .. } => return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Not a notification", q) }
+    let (note, replaces, timeout) = arrived
+    if replaces != 0 { note.id = replaces }
+    else {
+        b.last_id = if b.last_id == std.u32.MAX { 1 } else { b.last_id + 1 }
+        note.id = b.last_id
+    }
+    b.reply(m, "u", ["${note.id}"], q)
+    b.tell(.Arrived { note, timeout }, q)
+}
+
+priv fn read_notice(data: [u8], mut at: u64) -> (Notice, u32, i32) fails { std.Malformed } {
+    let note = Notice { id: 0, app: clip(read_text(data, mut at)?, MAX_APP) }
+    let replaces = read_u32(data, mut at)?
+    let _icon = read_text(data, mut at)?
+    note.summary = clip(read_text(data, mut at)?, MAX_SUMMARY)
+    note.body = clip(read_text(data, mut at)?, MAX_BODY)
+    let actions_end = read_array(data, mut at, "s")?
+    while at < actions_end {
+        let key = read_text(data, mut at)?
+        let label = if at < actions_end { read_text(data, mut at)? } else { "" }
+        if note.actions.len() < MAX_ACTIONS { note.actions.push(NoticeAction { key: clip(key, MAX_ACTION), label: clip(label, MAX_ACTION) }) }
+    }
+    let hints_end = read_array(data, mut at, "{sv}")?
+    while at < hints_end {
+        read_align(data, mut at, 8)?
+        let key = read_text(data, mut at)?
+        let kind = read_signature(data, mut at)?
+        if key == "urgency" && kind == "y" {
+            let level = read_u8(data, mut at)?
+            if level <= 2 { note.urgency = level }
+        } else if key == "transient" && kind == "b" { note.transient = read_u32(data, mut at)? != 0 }
+        else { skip_value(data, mut at, kind, 0)? }
+    }
+    let timeout = read_u32(data, mut at)?
+    (note, replaces, if timeout >= 1 << 31 { -1 } else { timeout.to_i32() })
+}
+
+// Cut to at most `max` bytes without splitting a character.
+fn clip(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let end = max
+    while end > 0 && text.byte(end) & 0xC0 == 0x80 { end -= 1 }
+    text[..end].clone()
+}
+
+priv fn SessionBus.withdraw(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let (body, at) = (m.body[..], 0u64)
+    let .Some(id) = (try read_u32(body, mut at)).ok() else { return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Needs an id", q) }
+    b.reply(m, "", [], q)
+    b.tell(.Withdrawn { id }, q)
+}
+
+priv fn SessionBus.notices_call(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    match m.member {
+        "Notify" if m.signature == "susssasa{sv}i" => b.notify(m, q),
+        "CloseNotification" if m.signature == "u" => b.withdraw(m, q),
+        "GetCapabilities" => b.reply(m, "as", ["3", "body", "actions", "persistence"], q),
+        "GetServerInformation" => b.reply(m, "ssss", ["Vampire", "Vampire", "0.1.0", "1.2"], q),
+        _ => b.unknown(m, q),
+    }
+}
+
+// Media players
+
+priv fn SessionBus.probe(mut b: SessionBus, name: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, "ss", [PLAYER, "PlaybackStatus"]) ?? ()
+    let serial = b.link.send(Message {
+        kind: MESSAGE_CALL, destination: name.clone(), path: PLAYER_PATH, interface: PROPERTIES, member: "Get", signature: "ss", body: body.view_of().to_vec()
+    }, q)
+    b.expect(serial, .Probe { name: name.clone() })
+}
+
+priv fn SessionBus.owner_changed(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let .Some((name, owner)) = owner_change(m) else { return }
+    if !name.starts_with(PLAYER_PREFIX) { return }
+    if owner.is_empty() { return b.tell(.PlayerGone { name }, q) }
+    b.tell(.PlayerSeen { name: name.clone(), owner, status: "" }, q)
+    b.probe(name, q)
+}
+
+priv fn SessionBus.player_changed(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let (body, at) = (m.body[..], 0u64)
+    let status = playback_status(body, mut at) catch { std.Malformed { .. } => return }
+    if status is .Some(s) { b.tell(.PlayerStatus { owner: m.sender.clone(), status: s }, q) }
+}
+
+priv fn playback_status(data: [u8], mut at: u64) -> Option<str> fails { std.Malformed } {
+    if read_text(data, mut at)? != PLAYER { return .None }
+    let end = read_array(data, mut at, "{sv}")?
+    let found: Option<str> = .None
+    while at < end {
+        read_align(data, mut at, 8)?
+        let key = read_text(data, mut at)?
+        let kind = read_signature(data, mut at)?
+        if key == "PlaybackStatus" && kind == "s" { found = .Some(read_text(data, mut at)?) } else { skip_value(data, mut at, kind, 0)? }
+    }
+    found
+}
+
+// The settings portal
+
+// Sends the look to apps that listen. Whether the colour scheme changed, so that GTK's own setting can follow.
+fn SessionBus.publish(mut b: SessionBus, look: Appearance, q: Queue) -> bool needs { std.sys.Net, std.os.EpollSys } {
+    let all = !b.published
+    let changed = [all || look.dark != b.look.dark, all || look.accent != b.look.accent, all, all || look.reduce != b.look.reduce]
+    b.look = look
+    if !b.link.live() { return false }
+    b.published = true
+    for i in 0..4u64 {
+        if !changed[i] { continue }
+        let tokens: Vec<str> = [APPEARANCE, SETTINGS[i]]
+        tokens.append_move(setting_tokens(look, i, true))
+        if b.owns(PORTAL_BACK_NAME) { b.signal(PORTAL_PATH, PORTAL_BACK, "SettingChanged", "ssv", tokens, q) }
+        if b.owns(PORTAL_FRONT_NAME) { b.signal(PORTAL_PATH, PORTAL_FRONT, "SettingChanged", "ssv", tokens, q) }
+    }
+    changed[0]
+}
+
+// A setting's value as tokens, led by its signature when it goes into a variant.
+fn setting_tokens(look: Appearance, key: u64, variant: bool) -> Vec<str> {
+    let value: Vec<str> = match key {
+        0 => ["u", if look.dark { "1" } else { "2" }],
+        1 => ["(ddd)", shade(look.accent, 16), shade(look.accent, 8), shade(look.accent, 0)],
+        3 => ["u", if look.reduce { "1" } else { "0" }],
+        _ => ["u", "0"],
+    }
+    if variant { value } else { value.slice(1, value.len()) }
+}
+
+priv fn shade(rgb: u32, shift: u32) -> str { "${((rgb >> shift) & 255).to_f64() / 255.0}" }
+
+priv fn wanted(pattern: str) -> bool {
+    pattern.is_empty() || pattern == "*" || pattern == APPEARANCE || (pattern.ends_with(".*") && APPEARANCE.starts_with(pattern[..pattern.len() - 1]))
+}
+
+priv fn SessionBus.read_all(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let (body, at) = (m.body[..], 0u64)
+    let patterns: Vec<str> = []
+    let end = read_array(body, mut at, "s") catch { std.Malformed { .. } => return b.refuse(m, "org.freedesktop.DBus.Error.InvalidArgs", "Needs namespaces", q) }
+    while at < end { patterns.push((try read_text(body, mut at)).ok() ?? break) }
+    if !patterns.is_empty() && patterns.find_index({ p => wanted(p) }) is .None { return b.reply(m, "a{sa{sv}}", ["0"], q) }
+    let tokens: Vec<str> = ["1", APPEARANCE, "4"]
+    for i in 0..4u64 {
+        tokens.push(SETTINGS[i].clone())
+        tokens.append_move(setting_tokens(b.look, i, true))
+    }
+    b.reply(m, "a{sa{sv}}", tokens, q)
+}
+
+// The old Read wraps the value in one more variant.
+priv fn SessionBus.read_one(mut b: SessionBus, m: Message, wrapped: bool, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let (body, at) = (m.body[..], 0u64)
+    let space = (try read_text(body, mut at)).ok() ?? ""
+    let key = (try read_text(body, mut at)).ok() ?? ""
+    let .Some(i) = SETTINGS.find_index({ s => s == key }) else { return b.refuse(m, "org.freedesktop.portal.Error.NotFound", "Requested setting not found", q) }
+    if space != APPEARANCE { return b.refuse(m, "org.freedesktop.portal.Error.NotFound", "Requested setting not found", q) }
+    let value = setting_tokens(b.look, i, true)
+    let tokens: Vec<str> = if wrapped { ["v"] } else { [] }
+    tokens.append_move(move value)
+    b.reply(m, "v", tokens, q)
+}
+
+priv fn SessionBus.portal_call(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    match m.member {
+        "ReadAll" if m.signature == "as" => b.read_all(m, q),
+        "Read" if m.signature == "ss" => b.read_one(m, m.interface == PORTAL_FRONT, q),
+        "ReadOne" if m.signature == "ss" && m.interface == PORTAL_FRONT => b.read_one(m, false, q),
+        _ => b.unknown(m, q),
+    }
+}
+
+priv fn SessionBus.properties(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let (body, at) = (m.body[..], 0u64)
+    let interface = (try read_text(body, mut at)).ok() ?? ""
+    let ours = m.path == PORTAL_PATH && (interface == PORTAL_FRONT || interface == PORTAL_BACK)
+    let property = (try read_text(body, mut at)).ok() ?? ""
+    match m.member {
+        "Get" if ours && property == "version" => b.reply(m, "v", ["u", "2"], q),
+        "GetAll" if ours => b.reply(m, "a{sv}", ["1", "version", "u", "2"], q),
+        "GetAll" => b.reply(m, "a{sv}", ["0"], q),
+        _ => b.refuse(m, "org.freedesktop.DBus.Error.UnknownProperty", "No such property", q),
+    }
+}
+
+// Some clients read what an object offers before they call it.
+priv fn SessionBus.introspect(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let inside = if m.path == NOTICES_PATH {
+        let methods = [("Notify", "susssasa{sv}i", "u"), ("CloseNotification", "u", ""), ("GetCapabilities", "", "as"), ("GetServerInformation", "", "ssss")]
+        describe(NOTICES, methods, [("NotificationClosed", "uu"), ("ActionInvoked", "us")], "")
+    } else if m.path == PORTAL_PATH {
+        let version = "<property name=\"version\" type=\"u\" access=\"read\"/>"
+        let back = [("ReadAll", "as", "a{sa{sv}}"), ("Read", "ss", "v")]
+        let front = [("ReadAll", "as", "a{sa{sv}}"), ("Read", "ss", "v"), ("ReadOne", "ss", "v")]
+        let changed = [("SettingChanged", "ssv")]
+        "${describe(PORTAL_BACK, back, changed, version)}${describe(PORTAL_FRONT, front, changed, version)}"
+    } else { "" }
+    b.reply(m, "s", ["<node>$inside</node>"], q)
+}
+
+priv fn describe(interface: str, methods: [(str, str, str)], signals: [(str, str)], more: str) -> str {
+    let out = "<interface name=\"$interface\">$more"
+    for (name, takes, gives) in methods {
+        out.push("<method name=\"$name\">${arguments(takes, " direction=\"in\"")}${arguments(gives, " direction=\"out\"")}</method>")
+    }
+    for (name, carries) in signals { out.push("<signal name=\"$name\">${arguments(carries, "")}</signal>") }
+    out.push("</interface>")
+    out
+}
+
+priv fn arguments(signature: str, direction: str) -> str {
+    let out = ""
+    let at = 0u64
+    while single_type(signature, at) is .Some(size) {
+        out.push("<arg type=\"${signature[at..at + size]}\"$direction/>")
+        at += size
+    }
+    out
+}
+
+// Dispatch
+
+priv fn SessionBus.take(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    match m.kind {
+        MESSAGE_RETURN | MESSAGE_ERROR => {
+            let .Some(i) = b.pending.find_index({ p => p.0 == m.reply_to }) else { return }
+            let (_, asked) = b.pending.remove(i) ?? return
+            if m.kind == MESSAGE_RETURN { b.answered(asked, m, q) }
+        },
+        MESSAGE_SIGNAL if m.member == "NameOwnerChanged" && m.sender == DAEMON => b.owner_changed(m, q),
+        MESSAGE_SIGNAL if m.member == "PropertiesChanged" && m.path == PLAYER_PATH => b.player_changed(m, q),
+        MESSAGE_CALL if m.path == NOTICES_PATH && m.interface == NOTICES => b.notices_call(m, q),
+        MESSAGE_CALL if m.path == PORTAL_PATH && (m.interface == PORTAL_FRONT || m.interface == PORTAL_BACK) => b.portal_call(m, q),
+        MESSAGE_CALL if m.interface == PROPERTIES => b.properties(m, q),
+        MESSAGE_CALL if m.interface == "org.freedesktop.DBus.Introspectable" => b.introspect(m, q),
+        MESSAGE_CALL if m.interface == "org.freedesktop.DBus.Peer" && m.member == "Ping" => b.reply(m, "", [], q),
+        MESSAGE_CALL => b.unknown(m, q),
+        _ => {},
+    }
+}
+
+priv fn SessionBus.answered(mut b: SessionBus, move asked: Pending, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let (body, at) = (m.body[..], 0u64)
+    match move asked {
+        .Name { name } => if ((try read_u32(body, mut at)).ok() ?? 0) is 1 | 4 { b.owned.push(name) },
+        // A portal that can be started on demand must keep its name, or file choosers and screen sharing never start.
+        .Activatable => if !texts(body, mut at).contains(PORTAL_FRONT_NAME) { b.request(PORTAL_FRONT_NAME, q) },
+        .Players => for name in texts(body, mut at) { if name.starts_with(PLAYER_PREFIX) { b.probe(name, q) } },
+        .Probe { name } => {
+            let kind = (try read_signature(body, mut at)).ok() ?? ""
+            if kind == "s" && (try read_text(body, mut at)).ok() is .Some(status) { b.tell(.PlayerSeen { name, owner: m.sender.clone(), status }, q) }
+        },
+    }
+}
+
+priv fn texts(data: [u8], mut at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let end = (try read_array(data, mut at, "s")).ok() ?? return out
+    while at < end { out.push((try read_text(data, mut at)).ok() ?? break) }
+    out
+}
+
+// Sending
+
+priv fn SessionBus.owns(b: SessionBus, name: str) -> bool { b.owned.contains(name) }
+
+priv fn SessionBus.expect(mut b: SessionBus, serial: u32, move asked: Pending) { b.pending.push((serial, move asked)) }
+
+priv fn SessionBus.request(mut b: SessionBus, name: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, "su", [name.clone(), DO_NOT_QUEUE]) ?? ()
+    b.expect(b.link.send(daemon_call("RequestName", "su", body.view_of().to_vec()), q), .Name { name: name.clone() })
+}
+
+priv fn SessionBus.watch(mut b: SessionBus, rule: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let body = std.bytes.Bytes.new()
+    put_text(mut body, rule)
+    let _ = b.link.send(daemon_call("AddMatch", "s", body.view_of().to_vec()), q)
+}
+
+priv fn SessionBus.reply(mut b: SessionBus, m: Message, signature: str, tokens: Vec<str>, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !m.wants_reply { return }
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, signature, tokens) ?? ()
+    let _ = b.link.send(Message { kind: MESSAGE_RETURN, reply_to: m.serial, destination: m.sender.clone(), signature: signature.clone(), body: body.view_of().to_vec(), wants_reply: false }, q)
+}
+
+priv fn SessionBus.refuse(mut b: SessionBus, m: Message, name: str, text: str, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    if !m.wants_reply { return }
+    let body = std.bytes.Bytes.new()
+    put_text(mut body, text)
+    let _ = b.link.send(Message {
+        kind: MESSAGE_ERROR, reply_to: m.serial, destination: m.sender.clone(), error: name.clone(), signature: "s", body: body.view_of().to_vec(), wants_reply: false
+    }, q)
+}
+
+priv fn SessionBus.unknown(mut b: SessionBus, m: Message, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    b.refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "No such method here", q)
+}
+
+priv fn SessionBus.signal(mut b: SessionBus, path: str, interface: str, member: str, signature: str, tokens: Vec<str>, q: Queue) needs { std.sys.Net, std.os.EpollSys } {
+    let body = std.bytes.Bytes.new()
+    write_body(mut body, signature, tokens) ?? ()
+    let _ = b.link.send(Message { kind: MESSAGE_SIGNAL, path: path.clone(), interface: interface.clone(), member: member.clone(), signature: signature.clone(), body: body.view_of().to_vec(), wants_reply: false }, q)
+}

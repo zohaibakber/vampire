@@ -167,31 +167,31 @@ right_pid=${pids[-1]}
 
 pointer move 500 300
 sleep 0.2
-await 'the installed icon for the Wayland app' is_pixel 179 12 '#12EF34'
-lit=$(pixel 49 18)
-plain=$(pixel 78 18)
+await 'the installed icon for the Wayland app' is_pixel 228 18 '#12EF34'
+lit=$(pixel 46 18)
+plain=$(pixel 87 18)
 [[ $lit != "$plain" ]] || { echo 'FAIL: workspace 1 is not marked' >&2; exit 1; }
-pointer move 78 18
-await 'hover to light the workspace button' differs 78 18 "$plain"
-hover=$(pixel 78 18)
+pointer move 101 18
+await 'hover to light the workspace button' differs 87 18 "$plain"
+hover=$(pixel 87 18)
 pointer down
 sleep 0.2
-is_pixel 49 18 "$lit" && focused right || { echo 'FAIL: the bar acted before release' >&2; exit 1; }
-pointer move 78 300
+is_pixel 46 18 "$lit" && focused right || { echo 'FAIL: the bar acted before release' >&2; exit 1; }
+pointer move 101 300
 pointer up
 sleep 0.3
-is_pixel 49 18 "$lit" && focused right ||
+is_pixel 46 18 "$lit" && focused right ||
     { echo 'FAIL: releasing away from a button still activated it' >&2; exit 1; }
 
-tap 86 18
-await 'workspace 2 marked' differs 78 18 "$plain"
-is_pixel 49 18 "$lit" && { echo 'FAIL: two workspaces are marked' >&2; exit 1; }
+tap 101 18
+await 'workspace 2 marked' differs 87 18 "$plain"
+is_pixel 46 18 "$lit" && { echo 'FAIL: two workspaces are marked' >&2; exit 1; }
 await 'its empty desktop to hold no focus' eval '! focused right'
-tap 57 18
+tap 60 18
 await 'focus back on workspace 1' focused right
 
 tap 240 36
-tap 71 18
+tap 80 18
 tap 22 34
 sleep 0.3
 kill -0 "$right_pid" && focused right ||
@@ -210,16 +210,16 @@ await 'the power menu from the bar' eval '! focused right'
 "$tmp/probe" key Escape
 await 'focus back from the power menu' focused right
 
-tap 205 18
+tap 255 18
 await 'the window name to maximize' has right 'ready 1024 614'
 tiled=$(count right 'ready 508 614')
-tap 205 18
+tap 255 18
 await 'the window name to tile again' seen right 'ready 508 614' $((tiled + 1))
 
-tap 247 18
+tap 297 18
 await 'the close button to close the focused window' eval '! kill -0 "$right_pid" 2>/dev/null'
 await 'the other window to take the space' has left 'ready 1024 614'
-await 'the icon to leave the bar on close' differs 179 12 '#12EF34'
+await 'the icon to leave the bar on close' differs 228 18 '#12EF34'
 echo 'PASS: bar buttons hit, highlight and act only on release.'
 
 # Run with the bundled Linux client and a software Vulkan driver on Xvfb.

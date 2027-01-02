@@ -118,6 +118,7 @@ priv fn write_value(mut out: std.bytes.Bytes, kind: str, tokens: [str], mut next
         'i' => out.push_u32_le(((std.num.parse_i64(token) ?? fail std.Malformed { at: 0 }) & 0xFFFF_FFFF).to_u32()),
         'u' => out.push_u32_le((std.num.parse_u64(token) ?? fail std.Malformed { at: 0 }).to_u32()),
         't' => out.push_u64_le(std.num.parse_u64(token) ?? fail std.Malformed { at: 0 }),
+        'd' => out.push_u64_le(std.f64.to_bits(std.num.parse_f64(token)?)),
         'v' => {
             if single_type(token, 0) != .Some(token.len()) { fail std.Malformed { at: 0 } }
             put_signature(mut out, token)
@@ -169,6 +170,7 @@ fn Message.encode(m: Message, serial: u32) -> std.bytes.Bytes {
     put_field(mut out, FIELD_MEMBER, "s", m.member)
     put_field(mut out, FIELD_ERROR, "s", m.error)
     put_field(mut out, FIELD_DESTINATION, "s", m.destination)
+    put_field(mut out, FIELD_SENDER, "s", m.sender)
     if m.reply_to != 0 {
         pad(mut out, 8)
         out.push_byte(FIELD_REPLY_SERIAL)
@@ -238,10 +240,9 @@ fn Message.decode(data: [u8]) -> Message fails { std.Malformed } {
     m
 }
 
-// A cursor over a message body. Offsets count from the start of the body, which the wire keeps 8-aligned.
-struct Wire { data: [u8], at: u64 }
-
-priv fn read_align(data: [u8], mut at: u64, to: u64) fails { std.Malformed } {
+// Each of these reads one value at `at` and moves past it. Offsets count from the start of the body, which the wire
+// keeps 8-aligned.
+fn read_align(data: [u8], mut at: u64, to: u64) fails { std.Malformed } {
     let next = (at + to - 1) / to * to
     if next > data.len() { fail std.Malformed { at } }
     at = next
@@ -254,14 +255,14 @@ priv fn read_take(data: [u8], mut at: u64, count: u64) -> [u8] fails { std.Malfo
     data[start..at]
 }
 
-priv fn read_u8(data: [u8], mut at: u64) -> u8 fails { std.Malformed } { read_take(data, mut at, 1)?[0] }
+fn read_u8(data: [u8], mut at: u64) -> u8 fails { std.Malformed } { read_take(data, mut at, 1)?[0] }
 
 priv fn read_u16(data: [u8], mut at: u64) -> u16 fails { std.Malformed } {
     read_align(data, mut at, 2)?
     std.bytes.load_u16_le(read_take(data, mut at, 2)?, 0)
 }
 
-priv fn read_u32(data: [u8], mut at: u64) -> u32 fails { std.Malformed } {
+fn read_u32(data: [u8], mut at: u64) -> u32 fails { std.Malformed } {
     read_align(data, mut at, 4)?
     std.bytes.load_u32_le(read_take(data, mut at, 4)?, 0)
 }
@@ -280,15 +281,17 @@ priv fn read_text_bytes(data: [u8], mut at: u64) -> [u8] fails { std.Malformed }
     text
 }
 
-priv fn read_text(data: [u8], mut at: u64) -> str fails { std.Malformed } {
+fn read_text(data: [u8], mut at: u64) -> str fails { std.Malformed } {
     std.text.from_utf8_slice(read_text_bytes(data, mut at)?) ?? fail std.Malformed { at }
 }
 
-fn Wire.text(mut w: Wire) -> str fails { std.Malformed } {
-    let at = w.at
-    let text = read_text(w.data, mut at)?
-    w.at = at
-    text
+// Where the array that starts at `at` ends, with `at` moved to its first element.
+fn read_array(data: [u8], mut at: u64, element: [u8]) -> u64 fails { std.Malformed } {
+    if element.is_empty() { fail std.Malformed { at } }
+    let size = read_u32(data, mut at)?.to_u64()
+    read_align(data, mut at, alignment(element[0]))?
+    if size > data.len() - at { fail std.Malformed { at } }
+    at + size
 }
 
 priv fn read_signature_bytes(data: [u8], mut at: u64) -> [u8] fails { std.Malformed } {
@@ -300,11 +303,11 @@ priv fn read_signature_bytes(data: [u8], mut at: u64) -> [u8] fails { std.Malfor
     text
 }
 
-priv fn read_signature(data: [u8], mut at: u64) -> str fails { std.Malformed } {
+fn read_signature(data: [u8], mut at: u64) -> str fails { std.Malformed } {
     std.text.from_utf8_slice(read_signature_bytes(data, mut at)?) ?? fail std.Malformed { at }
 }
 
-priv fn skip_value(data: [u8], mut at: u64, kind: [u8], depth: u64) fails { std.Malformed } {
+fn skip_value(data: [u8], mut at: u64, kind: [u8], depth: u64) fails { std.Malformed } {
     if depth > MAX_DEPTH || kind.is_empty() { fail std.Malformed { at } }
     match kind[0] {
         'y' => { let _ = read_u8(data, mut at)? },
@@ -330,11 +333,7 @@ priv fn skip_value(data: [u8], mut at: u64, kind: [u8], depth: u64) fails { std.
         },
         'a' => {
             let element = kind[1..]
-            if element.is_empty() { fail std.Malformed { at } }
-            let size = read_u32(data, mut at)?.to_u64()
-            read_align(data, mut at, alignment(element[0]))?
-            if size > data.len() - at { fail std.Malformed { at } }
-            let end = at + size
+            let end = read_array(data, mut at, element)?
             if element.len() == 1 && element[0] == 'y' {
                 at = end
                 return
@@ -420,13 +419,9 @@ priv fn write_json_value(data: [u8], mut at: u64, mut out: std.bytes.Bytes, kind
 }
 
 priv fn write_json_array(data: [u8], mut at: u64, mut out: std.bytes.Bytes, element: [u8], depth: u64) fails { std.Malformed } {
-    if element.is_empty() { fail std.Malformed { at } }
-    let size = read_u32(data, mut at)?.to_u64()
-    read_align(data, mut at, alignment(element[0]))?
-    if size > data.len() - at { fail std.Malformed { at } }
-    let end = at + size
+    let end = read_array(data, mut at, element)?
     if element.len() == 1 && element[0] == 'y' {
-        let raw = read_take(data, mut at, size)?
+        let raw = read_take(data, mut at, end - at)?
         out.reserve(raw.len() * 4 + 2)
         out.push_byte('[')
         for i in 0..raw.len() {

@@ -1,0 +1,188 @@
+namespace vampire
+
+// Signs the desktop in and gives it every name it asks for.
+priv fn welcome(mut b: SessionBus, mut d: Daemon, mut q: Queue, activatable: Vec<str>) -> Vec<str>
+    needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } fails { std.sys.IoError, std.Malformed }
+{
+    let names: Vec<str> = []
+    d.read()?
+    d.write("OK 1\r\n")?
+    for _ in 0..4 {
+        for fd in q.news(100) { b.hear(fd, q) }
+        d.read()?
+        for m in d.messages()? {
+            match m.member {
+                "RequestName" => {
+                    names.push(named(m))
+                    d.say(answering(m, "u", ["1"]))?
+                },
+                "ListActivatableNames" => {
+                    let tokens: Vec<str> = ["${activatable.len()}"]
+                    tokens.append_cloned(activatable)
+                    d.say(answering(m, "as", tokens))?
+                },
+                _ => {},
+            }
+        }
+    }
+    names
+}
+
+priv fn named(m: Message) -> str {
+    let at = 0u64
+    (try read_text(m.body[..], mut at)).ok() ?? ""
+}
+
+priv fn answering(m: Message, signature: str, tokens: Vec<str>) -> Message {
+    Message { kind: MESSAGE_RETURN, reply_to: m.serial, sender: m.destination.clone(), signature: signature.clone(), body: strings(signature, tokens) }
+}
+
+// What the desktop answers to one call, as JSON or as the name of an error.
+priv fn asked(mut b: SessionBus, mut d: Daemon, mut q: Queue, path: str, interface: str, member: str, signature: str, tokens: Vec<str>) -> str
+    needs { std.sys.Unix, std.sys.Net, std.os.EpollSys } fails { std.sys.IoError, std.Malformed }
+{
+    d.say(Message {
+        kind: MESSAGE_CALL, sender: ":1.7", path: path.clone(), interface: interface.clone(), member: member.clone()
+        signature: signature.clone(), body: strings(signature, tokens)
+    })?
+    for fd in q.news(1000) { b.hear(fd, q) }
+    d.read()?
+    let heard = d.messages()?
+    if heard.is_empty() { return "" }
+    let last = heard[heard.len() - 1]
+    if last.kind == MESSAGE_ERROR { last.error.clone() } else { body_json(last.body[..], last.signature)? }
+}
+
+test "a notification gets an id, its hints are read, and the sender hears when it closes" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("session")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SessionBus.open(path, q)
+        defer SessionBus.close(move b)
+        assert b.naming()
+        let _ = welcome(mut b, mut d, mut q, [])?
+        assert !b.naming()
+        let note: Vec<str> = ["Mail", "0", "icon", "Hello", "<b>you</b>", "2", "default", "Open", "2", "urgency", "y", "2", "transient", "b", "true", "5000"]
+        assert asked(mut b, mut d, mut q, NOTICES_PATH, NOTICES, "Notify", "susssasa{sv}i", note)? == "[1]"
+        note[1] = "9"
+        assert asked(mut b, mut d, mut q, NOTICES_PATH, NOTICES, "Notify", "susssasa{sv}i", note)? == "[9]"
+        assert b.news.len() == 2
+        assert b.news[0] is .Arrived { note: first, timeout } && timeout == 5000 && first.id == 1 && first.app == "Mail"
+            && first.urgency == 2 && first.transient && first.actions == [NoticeAction { key: "default", label: "Open" }]
+        assert asked(mut b, mut d, mut q, NOTICES_PATH, NOTICES, "CloseNotification", "u", ["9"])? == "[]"
+        assert b.news[2] is .Withdrawn { id } && id == 9
+        assert asked(mut b, mut d, mut q, NOTICES_PATH, NOTICES, "Notify", "s", ["x"])? == "org.freedesktop.DBus.Error.UnknownMethod"
+        b.closed_notice(9, CLOSED_CLIENT, q)
+        b.invoked(1, "default", q)
+        d.read()?
+        let told = d.messages()?
+        assert told.len() == 2 && told[0].member == "NotificationClosed" && body_json(told[0].body[..], "uu")? == "[9,3]"
+        assert told[1].member == "ActionInvoked" && body_json(told[1].body[..], "us")? == "[1,\"default\"]"
+    }
+}
+
+test "a flood of notifications keeps the newest, and the oldest are told they closed" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("session")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SessionBus.open(path, q)
+        defer SessionBus.close(move b)
+        let _ = welcome(mut b, mut d, mut q, [])?
+        for _ in 0..MAX_NEWS + 1 {
+            let _ = asked(mut b, mut d, mut q, NOTICES_PATH, NOTICES, "Notify", "susssasa{sv}i", ["a", "0", "", "s", "", "0", "0", "-1"])?
+        }
+        assert b.news.len() == MAX_NEWS && b.news[0] is .Arrived { note, timeout } && note.id == 2 && timeout == -1
+    }
+}
+
+test "the portal answers for the look, and leaves the front name to a portal that can start" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("session")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SessionBus.open(path, q)
+        defer SessionBus.close(move b)
+        assert welcome(mut b, mut d, mut q, ["org.freedesktop.portal.Desktop"])? == [NOTICES, PORTAL_BACK_NAME]
+        assert b.publish(Appearance { dark: false, accent: 0xFF0033 }, q)
+        assert !b.publish(Appearance { dark: false, accent: 0xFF0033, reduce: true }, q)
+        d.read()?
+        let told = d.messages()?
+        assert told.len() == 5 && told[0].interface == PORTAL_BACK && body_json(told[0].body[..], "ssv")? == "[\"$APPEARANCE\",\"color-scheme\",2]"
+        assert body_json(told[4].body[..], "ssv")? == "[\"$APPEARANCE\",\"reduced-motion\",1]"
+        assert asked(mut b, mut d, mut q, PORTAL_PATH, PORTAL_BACK, "Read", "ss", [APPEARANCE, "accent-color"])? == "[[1.0,0.0,0.2]]"
+        assert asked(mut b, mut d, mut q, PORTAL_PATH, PORTAL_FRONT, "Read", "ss", [APPEARANCE, "color-scheme"])? == "[2]"
+        assert asked(mut b, mut d, mut q, PORTAL_PATH, PORTAL_BACK, "Read", "ss", [APPEARANCE, "nothing"])? == "org.freedesktop.portal.Error.NotFound"
+        assert asked(mut b, mut d, mut q, PORTAL_PATH, PORTAL_FRONT, "ReadAll", "as", ["1", "org.gnome.*"])? == "[{}]"
+        assert asked(mut b, mut d, mut q, PORTAL_PATH, PORTAL_FRONT, "ReadAll", "as", ["1", "org.freedesktop.*"])?.contains("\"contrast\":0")
+        assert asked(mut b, mut d, mut q, PORTAL_PATH, PROPERTIES, "Get", "ss", [PORTAL_FRONT, "version"])? == "[2]"
+        assert asked(mut b, mut d, mut q, PORTAL_PATH, "org.freedesktop.DBus.Introspectable", "Introspect", "", [])?.contains("ReadOne")
+    }
+}
+
+test "without another portal the desktop takes the front name too" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("session")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SessionBus.open(path, q)
+        defer SessionBus.close(move b)
+        assert welcome(mut b, mut d, mut q, ["org.other"])? == [NOTICES, PORTAL_BACK_NAME, PORTAL_FRONT_NAME]
+    }
+}
+
+test "media players come, change and go" {
+    provide { std.sys.Host, std.os.EpollSys, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("session")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, path) = daemon(dir.path())?
+        defer Daemon.close(move d)
+        let q = Queue.open()?
+        defer Queue.close(move q)
+        let b = SessionBus.open(path, q)
+        defer SessionBus.close(move b)
+        let _ = welcome(mut b, mut d, mut q, [])?
+        let name = "org.mpris.MediaPlayer2.tune"
+        let owner = Message { kind: MESSAGE_SIGNAL, sender: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged", signature: "sss" }
+        d.say(Message { body: strings("sss", [name.clone(), "", ":1.4"]), ..owner.clone() })?
+        d.say(Message { sender: ":1.66", body: strings("sss", [name.clone(), "", ":1.66"]), ..owner.clone() })?
+        for fd in q.news(1000) { b.hear(fd, q) }
+        d.read()?
+        let probe = d.messages()?
+        assert probe.len() == 1 && probe[0].member == "Get" && probe[0].destination == name
+        d.say(Message { sender: ":1.4", ..answering(probe[0], "v", ["s", "Playing"]) })?
+        d.say(Message { kind: MESSAGE_SIGNAL, sender: ":1.4", path: PLAYER_PATH, interface: PROPERTIES, member: "PropertiesChanged", signature: "sa{sv}as", body: strings("sa{sv}as", [PLAYER, "2", "Volume", "d", "0.5", "PlaybackStatus", "s", "Paused", "0"]) })?
+        d.say(Message { body: strings("sss", [name.clone(), ":1.4", ""]), ..owner })?
+        for fd in q.news(1000) { b.hear(fd, q) }
+        assert b.news.len() == 4
+        assert b.news[1] is .PlayerSeen { owner: who, status, .. } && who == ":1.4" && status == "Playing"
+        assert b.news[2] is .PlayerStatus { status: now, .. } && now == "Paused"
+        assert b.news[3] is .PlayerGone { name: gone } && gone == name
+        b.player(name, "PlayPause", q)
+        d.read()?
+        let sent = d.messages()?
+        assert sent.len() == 1 && sent[0].member == "PlayPause" && !sent[0].wants_reply
+    }
+}
+
+test "long text is cut between characters" {
+    assert clip("abc", 3) == "abc" && clip("abé", 3) == "ab" && clip("abéd", 4) == "abé"
+}
+
+test "the session bus is found where its address says" {
+    assert session_bus_path("unix:path=/run/user/1000/bus,guid=3", "/x") == "/run/user/1000/bus"
+    assert session_bus_path("", "/run/user/7") == "/run/user/7/bus" && session_bus_path("", "") == ""
+}

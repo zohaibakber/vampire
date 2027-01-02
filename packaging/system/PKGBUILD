@@ -11,7 +11,7 @@ depends=(
     linux-firmware-mediatek linux-firmware-other linux-firmware-radeon linux-firmware-realtek linux-firmware-whence
     btrfs-progs cryptsetup dosfstools systemd-ukify tpm2-tss zram-generator
     bluez networkmanager polkit upower wireless-regdb
-    alsa-ucm-conf pipewire pipewire-alsa pipewire-pulse sof-firmware wireplumber
+    alsa-ucm-conf pipewire pipewire-alsa pipewire-pulse rtkit sof-firmware wireplumber
     mesa vulkan-intel vulkan-radeon
     foot noto-fonts noto-fonts-emoji ttf-jetbrains-mono xdg-desktop-portal-gtk xdg-user-dirs xorg-xwayland
     blood git less man-db nano sudo

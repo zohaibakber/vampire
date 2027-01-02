@@ -35,9 +35,9 @@ priv fn Queue.control(q: Queue, op: i32, fd: i32, events: u32) -> bool needs { s
     std.os.ep_ctl(q.raw(), op, fd, std.os.ep_entry_for(std.os.host_cpu(), events, fd.to_u64())) == 0
 }
 
-// The descriptors that have something to say now. Closing one takes it out of the queue.
-fn Queue.news(mut q: Queue) -> Vec<i32> needs { std.os.EpollSys } {
-    let count = std.os.EpollSys.epoll_wait(q.raw(), mut q.ready, 64, 0) ?? 0
+// The descriptors that have something to say now, waiting at most `ms` for one. Closing one takes it out of the queue.
+fn Queue.news(mut q: Queue, ms: i32 = 0) -> Vec<i32> needs { std.os.EpollSys } {
+    let count = std.os.EpollSys.epoll_wait(q.raw(), mut q.ready, 64, ms) ?? 0
     let layout = std.os.epoll_layout(std.os.host_cpu())
     [std.os.ep_event_data(q.ready, layout, i).to_i32() for i in 0..count.to_u64()]
 }

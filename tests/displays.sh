@@ -76,7 +76,7 @@ last() { [[ $(grep -E "^$2" "$tmp/$1.log" | tail -n 1) == "$3" ]]; }
 pixel() { import -window root -crop "1x1+$1+$2" -depth 8 txt:- | grep -o '#[0-9A-F]\{6\}'; }
 is_pixel() { [[ $(pixel "$1" "$2") == "$3" ]]; }
 uncovered() { ! is_pixel "$1" "$2" "$covered"; }
-red='#C00000' green='#00C000' blue='#0000C0' yellow='#C0C000' covered='#0F0F10'
+red='#C00000' green='#00C000' blue='#0000C0' yellow='#C0C000' covered='#0A0A0A'
 
 Xvfb -displayfd 3 -screen 0 4480x1080x24 -nolisten tcp 3>"$tmp/display" 2>"$tmp/xvfb.log" &
 pids+=("$!")
@@ -195,16 +195,16 @@ plug "$laptop" "$monitor"
 await 'the monitor again' is_pixel 2240 540 "$green"
 
 ctl lock
-await 'the laptop covered' is_pixel 640 400 "$covered"
+await 'the laptop covered' is_pixel 640 200 "$covered"
 await 'the monitor covered' is_pixel 2240 540 "$covered"
 await 'no client focused' last b kbd 'kbd out'
 plug "$laptop" "$monitor" "$third"
 await 'a window for the new display' xwininfo -name DP-1
-await 'the new display covered' is_pixel 3840 360 "$covered"
+await 'the new display covered' is_pixel 3840 200 "$covered"
 ! uncovered 3306 18 || { echo 'FAIL: the new display shows its bar while locked' >&2; exit 1; }
-for at in '640 400' '2240 540' '3840 360' '640 790' '2240 1070'; do
-    read -r x y <<<"$at"
-    is_pixel "$x" "$y" "$covered" || { echo "FAIL: something shows through the lock at $at" >&2; exit 1; }
+for at in '640 200 0A0A0A' '2240 540 0A0A0A' '3840 200 0A0A0A' '640 790 050505' '2240 1070 050505'; do
+    read -r x y shade <<<"$at"
+    is_pixel "$x" "$y" "#$shade" || { echo "FAIL: something shows through the lock at $at" >&2; exit 1; }
 done
 ! has b 'enter DP-1' || { echo 'FAIL: a window moved while locked' >&2; exit 1; }
 "$tmp/xtest" key Return

@@ -14,25 +14,6 @@ const CLOSED_DISMISSED: u32 = 2
 const CLOSED_CLIENT: u32 = 3
 const CLOSED_UNDEFINED: u32 = 4
 
-extern service Notify {
-    fn start(events: EventLoop) -> bool = "notify_start"
-    fn stop() = "notify_stop"
-    fn next() -> i32 = "notify_next"
-    fn id() -> u32 = "notify_id"
-    fn timeout() -> i32 = "notify_timeout"
-    fn urgency() -> u8 = "notify_urgency"
-    fn transient() -> bool = "notify_transient"
-    fn app() -> std.ffi.CStr = "notify_app"
-    fn summary() -> std.ffi.CStr = "notify_summary"
-    fn body() -> std.ffi.CStr = "notify_body"
-    fn action_count() -> u32 = "notify_action_count"
-    fn action_key(i: u32) -> std.ffi.CStr = "notify_action_key"
-    fn action_label(i: u32) -> std.ffi.CStr = "notify_action_label"
-    fn closed(id: u32, reason: u32) = "notify_closed"
-    fn invoked(id: u32, key: [u8]) = "notify_invoked"
-    fn mpris(dest: [u8], method: [u8]) = "notify_mpris"
-}
-
 @derive(Copy, Eq, Show)
 enum Media { Play, Next, Previous }
 
@@ -90,6 +71,16 @@ struct Notices {
     local_id: u32 = 0xF0000000
     running: bool = false
     hidden: bool = false
+    inbox: Vec<NoticeNews> = []
+    outbox: Vec<NoticeOp> = []
+}
+
+// What notifications and media keys want sent on the session bus.
+@derive(Eq, Show)
+enum NoticeOp {
+    Closed { id: u32, reason: u32 }
+    Invoked { id: u32, key: str }
+    Player { name: str, method: str }
 }
 
 fn clean_body(raw: str) -> str {
@@ -405,83 +396,47 @@ fn Notices.hit_click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> C
     .Dismiss { id, remote }
 }
 
-fn Notices.start(mut n: Notices, events: EventLoop) needs { Notify } {
-    n.running = Notify.start(events)
-}
-
-fn Notices.stop(mut n: Notices) needs { Notify } {
-    if n.running { Notify.stop() }
-    n.running = false
-}
-
-fn Notices.media(n: Notices, cmd: Media) needs { Notify } {
+fn Notices.media(mut n: Notices, cmd: Media) {
     if !n.running { return }
-    let .Some(dest) = n.pick_player() else { return }
-    Notify.mpris(dest, cmd.method())
+    let .Some(name) = n.pick_player() else { return }
+    n.outbox.push(.Player { name, method: cmd.method() })
 }
 
-fn Notices.turn(mut n: Notices, now: u64) -> bool needs { Notify } {
+fn Notices.turn(mut n: Notices, now: u64) -> bool {
     let changed = false
     let had_unread = n.unread > 0
-    if n.running {
-        loop {
-            let kind = Notify.next()
-            if kind == 0 { break }
-            if kind == 1 {
-                let actions: Vec<NoticeAction> = []
-                let nact = Notify.action_count()
-                for i in 0..nact {
-                    actions.push(NoticeAction {
-                        key: Notify.action_key(i).to_str() ?? ""
-                        label: Notify.action_label(i).to_str() ?? ""
-                    })
-                }
-                let note = Notice {
-                    id: Notify.id()
-                    app: Notify.app().to_str() ?? ""
-                    summary: clean_body(Notify.summary().to_str() ?? "")
-                    body: clean_body(Notify.body().to_str() ?? "")
-                    actions
-                    urgency: Notify.urgency()
-                    transient: Notify.transient()
-                    remote: true
-                }
-                let timeout = Notify.timeout()
-                if n.receive(move note, timeout, now) is .Some(evicted) {
-                    Notify.closed(evicted, CLOSED_UNDEFINED)
-                }
+    for news in std.mem.take(mut n.inbox) {
+        match news {
+            .Arrived { note, timeout } => {
+                let card = Notice { summary: clean_body(note.summary), body: clean_body(note.body), ..note.clone() }
+                if n.receive(move card, timeout, now) is .Some(evicted) { n.outbox.push(.Closed { id: evicted, reason: CLOSED_UNDEFINED }) }
                 changed = true
-            } else if kind == 2 {
-                let id = Notify.id()
-                if n.close_id(id) is .Some(remote) {
-                    if remote { Notify.closed(id, CLOSED_CLIENT) }
-                    changed = true
-                }
-            } else if kind == 3 {
-                n.mpris_seen(Notify.app().to_str() ?? "", Notify.summary().to_str() ?? "", Notify.body().to_str() ?? "")
-            } else if kind == 4 {
-                n.mpris_gone(Notify.app().to_str() ?? "")
-            } else if kind == 5 {
-                n.mpris_status(Notify.app().to_str() ?? "", Notify.body().to_str() ?? "")
-            }
+            },
+            .Withdrawn { id } => if n.close_id(id) is .Some(remote) {
+                if remote { n.outbox.push(.Closed { id, reason: CLOSED_CLIENT }) }
+                changed = true
+            },
+            .PlayerSeen { name, owner, status } => n.mpris_seen(name, owner, status),
+            .PlayerGone { name } => n.mpris_gone(name),
+            .PlayerStatus { owner, status } => n.mpris_status(owner, status),
         }
     }
     let (expired, closed) = n.expire(now)
-    for id in closed { Notify.closed(id, CLOSED_EXPIRED) }
+    for id in closed { n.outbox.push(.Closed { id, reason: CLOSED_EXPIRED }) }
     changed || expired || (n.unread > 0) != had_unread
 }
 
-fn Notices.click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> bool needs { Notify } {
+fn Notices.click(mut n: Notices, area: Rect, x: i32, y: i32, code: u32) -> bool {
     match n.hit_click(area, x, y, code) {
         .Miss => false,
         .Dismiss { id, remote } => {
-            if remote && n.running { Notify.closed(id, CLOSED_DISMISSED) }
+            if remote && n.running { n.outbox.push(.Closed { id, reason: CLOSED_DISMISSED }) }
             true
         },
         .Invoke { id, key, remote } => {
             if remote && n.running {
-                Notify.invoked(id, key)
-                Notify.closed(id, CLOSED_DISMISSED)
+                n.outbox.push(.Invoked { id, key })
+                n.outbox.push(.Closed { id, reason: CLOSED_DISMISSED })
             }
             true
         },

@@ -108,7 +108,7 @@ def look_for(name, min_w=480, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         out = subprocess.run(['xwininfo', '-root', '-tree'], capture_output=True).stdout.decode()
-        for m in re.finditer(r'(0x[0-9a-fA-F]+)\s+"%s":[^\n]*?(\d+)x(\d+)\+' % re.escape(name), out):
+        for m in re.finditer(r'(0x[0-9a-fA-F]+)\s+"(?:[^"\n]* - )?%s":[^\n]*?(\d+)x(\d+)\+' % re.escape(name), out):
             wid, w = int(m.group(1), 16), int(m.group(2))
             if w < min_w:
                 continue
@@ -201,7 +201,7 @@ def read_pixel(px, py):
     x.XDestroyImage(c_void_p(img))
     return pix
 
-until('initial displays painted', lambda: read_pixel(818, 338) == 0x4C94FF)
+until('initial displays painted', lambda: read_pixel(794, 335) == 0xECECEE)
 
 drag(640, 150, 350, 150)
 until('HDMI-A-1 primary in toml', lambda: '[display.HDMI-A-1]' in cfg_text() and 'order = 1' in cfg_text())
@@ -218,7 +218,7 @@ print('PASS: keyboard reordering moves displays live.')
 time.sleep(0.6)
 
 click(640, 150)
-click(828, 446)
+click(800, 473)
 press_key(0xFF54)
 press_key(0xFF0D)
 until('mode 1920x1080@60 written', lambda: 'mode = "1920x1080@60"' in cfg_text())
@@ -231,7 +231,7 @@ print('PASS: refresh rate change applies live and Keep settings confirms it.')
 
 time.sleep(0.6)
 
-click(800, 410)
+click(800, 427)
 press_key(0xFF54)
 press_key(0xFF0D)
 until('mode 1280x720@60 written', lambda: 'mode = "1280x720@60"' in cfg_text())
@@ -243,27 +243,27 @@ print('PASS: Escape reverts a mode change immediately.')
 
 time.sleep(0.6)
 
-click(825, 338)
+click(805, 335)
 until('HDMI-A-1 off in toml', lambda: 'off = true' in cfg_text())
 until('HDMI-A-1 off live', lambda: 'display\tHDMI-A-1\toff\t' in ctl_displays())
 press_key(0xFF09)
 press_key(0xFF0D)
 time.sleep(0.6)
 
-click(570, 150)
+click(532, 150)
 time.sleep(0.2)
 before_guard = cfg_text()
-click(825, 338)
+click(805, 335)
 time.sleep(0.3)
 assert cfg_text() == before_guard, f"last active display was turned off!\n{cfg_text()}"
 assert 'display\teDP-1\ton\tprimary\t' in ctl_displays()
 print('PASS: the last active display cannot be turned off.')
 
-click(815, 302)
+click(810, 289)
 press_key(0xFF54)
 press_key(0xFF0D)
 time.sleep(0.2)
-click(825, 338)
+click(805, 335)
 until('HDMI-A-1 back on live', lambda: 'display\tHDMI-A-1\ton\t' in ctl_displays())
 print('PASS: a turned-off display can be selected and turned back on.')
 
@@ -296,7 +296,7 @@ print('PASS: Settings follows displays being plugged and unplugged while open.')
 
 click(640, 150)
 time.sleep(0.2)
-click(800, 410)
+click(800, 427)
 press_key(0xFF54)
 press_key(0xFF0D)
 t0 = time.monotonic()

@@ -1,0 +1,9 @@
+[Unit]
+Description=Answering the settings about versions and updates
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/vampire-system updater
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal

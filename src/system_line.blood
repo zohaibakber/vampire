@@ -1,0 +1,60 @@
+namespace vampire
+
+// A line to the part of Vampire that runs as root: one line of JSON asks, and lines of JSON answer, all without waiting.
+
+linear struct SystemLine {
+    priv fd: Option<std.os.Fd> = .None
+    priv waiting: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+fn SystemLine.open(path: str) -> SystemLine needs { Host, std.sys.Unix, std.sys.Net } {
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => return SystemLine {} }
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let _ = Host.watch(fd.borrow().raw_fd())
+    SystemLine { fd: .Some(move fd) }
+}
+
+fn SystemLine.connected(line: SystemLine) -> bool { line.fd is .Some(_) }
+
+fn SystemLine.close(move line: SystemLine) needs { std.sys.Net } {
+    let SystemLine { fd, .. } = move line
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+priv fn SystemLine.drop(mut line: SystemLine) needs { std.sys.Net } {
+    if std.mem.replace(mut line.fd, .None) is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+fn SystemLine.ask(mut line: SystemLine, text: str) needs { std.sys.Net } {
+    let sent = if line.fd is .Some(fd) { (try std.sys.Net.send(fd, std.bytes.of_str("$text\n"))).is_ok() } else { true }
+    if !sent { line.drop() }
+}
+
+// The whole lines that have come in. The rest of one waits for its end.
+fn SystemLine.hear(mut line: SystemLine) -> Vec<str> needs { std.sys.Net } {
+    let all: Vec<str> = []
+    let open = true
+    if line.fd is .Some(fd) {
+        loop {
+            let got = std.sys.Net.recv_upto(fd, mut line.waiting, 4096) catch {
+                std.sys.IoError { kind, .. } => {
+                    open = kind == .WouldBlock
+                    break
+                },
+            }
+            if got == 0 { open = false; break }
+        }
+    }
+    while std.bytes.find_byte_opt(line.waiting.view_of(), '\n') is .Some(end) {
+        all.push(std.text.from_utf8_lossy(line.waiting.view_of()[0..end]))
+        line.waiting.consume(end + 1)
+    }
+    if !open { line.drop() }
+    all
+}
+
+fn restart_computer() needs { std.sys.Process } {
+    let command = std.sys.command("systemctl")
+    command.args.push("reboot")
+    let _ = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => return }
+}

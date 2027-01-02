@@ -22,7 +22,7 @@ fn answer(text: str) needs { Machine } {
 }
 
 /// Answers until the window closes.
-fn serve() needs { Machine, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+fn serve(reply: |str| -> ()) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
     let asked = std.io.StdinLineReader.new(.default())
-    while asked.next_line()? is .Some(line) { answer(line) }
+    while asked.next_line()? is .Some(line) { reply(line) }
 }

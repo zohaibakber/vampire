@@ -1,0 +1,35 @@
+/// What the settings ask for on an installed computer: the versions on it, an update, and the way back.
+namespace vampire_system
+
+@derive(Copy, std.Json)
+struct Wish {
+    update: bool = false
+    back: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct Standing { versions: Vec<Version>, updating: bool, failed: bool }
+
+priv const WORKER: str = "vampire-update.service"
+
+// systemd runs the update, so there is only ever one, and it goes on when the window that asked is closed.
+priv fn standing() -> Standing needs { Machine } fails { Failed } {
+    let state = Machine.run(["systemctl", "show", "--property=ActiveState", "--value", WORKER], "")?.trim()
+    Standing { versions: versions()?, updating: state == "activating" || state == "active", failed: state == "failed" }
+}
+
+priv fn grant(wish: Wish) needs { Machine } fails { Failed } {
+    if wish.update { do(["systemctl", "start", "--no-block", WORKER])? }
+    if wish.back is .Some(version) { go_back(version)? }
+}
+
+/// Whatever the line asks for, the answer is how things stand after it.
+fn answer_wish(text: str) needs { Machine } {
+    try {
+        grant(std.json.decode<Wish>(text)?)?
+        Machine.tell(std.json.encode(standing()?))
+    } catch {
+        Failed { step, reason } => Machine.tell(std.json.encode(Trouble { failed: step, reason })),
+        std.json.Bad { .. } => Machine.tell(std.json.encode(Trouble { failed: "request", reason: "could not be read" })),
+    }
+}

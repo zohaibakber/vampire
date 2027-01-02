@@ -3,11 +3,19 @@ namespace vampire_system
 
 priv const TOP: str = "/run/vampire/top"
 
+@derive(std.Json)
 pub struct Version {
     pub number: u64
+    /// Its day and time, such as 2027-01-02 14:10.
     pub made: str
     pub running: bool
+    /// Whether the computer starts this one the next time.
+    pub next: bool
 }
+
+/// A start-up entry as bootctl lists it.
+@derive(std.Json)
+struct Listed { id: str = "", isDefault: bool = false }
 
 priv fn open_disk() -> u64 needs { Machine } fails { Failed } {
     let .Some(running) = running_version(Machine.read("/proc/cmdline")?) else {
@@ -116,17 +124,32 @@ pub fn update() -> u64 needs { Machine } fails { Failed } {
 
 /// Has the computer start an earlier version next time, and from then on.
 pub fn go_back(version: u64) needs { Machine } fails { Failed } {
-    for name in entries(boot_path()?)? { if entry_version(name) == .Some(version) { return do(["bootctl", "set-default", name.clone()])? } }
+    for name in entries(boot_path()?)? {
+        // The start-up menu knows an entry by its name without the count of tries.
+        if entry_version(name) == .Some(version) { return do(["bootctl", "set-default", "vampire-$version.efi"])? }
+    }
     fail Failed { step: "versions", reason: "version $version is not on this computer" }
 }
 
+/// The version the computer starts the next time, when the start-up menu says.
+fn next_start(menu: str) -> Option<u64> {
+    let all = std.json.decode<Vec<Listed>>(menu) catch { std.json.Bad { .. } => return .None }
+    for entry in all { if entry.isDefault { return entry_version(entry.id) } }
+    .None
+}
+
+/// The versions that can be started. An update that was cut off leaves a copy behind, which is not one of them.
 pub fn versions() -> Vec<Version> needs { Machine } fails { Failed } {
     let running = open_disk()?
     defer { close_disk() }
+    let next = next_start(Machine.run(["bootctl", "list", "--json=short"], "")?) ?? running
+    let whole: Vec<u64> = [running]
+    for name in entries(boot_path()?)? { if entry_version(name) is .Some(n) { whole.push(n) } }
     let all: Vec<Version> = []
     for number in numbers(Machine.list("$TOP/versions")?) {
+        if !whole.contains(number) { continue }
         let made = Machine.run(["stat", "--format=%w", "$TOP/versions/$number"], "")?
-        all.push(Version { number, made: made[0..std.num.min(16, made.len())].clone(), running: number == running })
+        all.push(Version { number, made: made[0..std.num.min(16, made.len())].clone(), running: number == running, next: number == next })
     }
     all
 }

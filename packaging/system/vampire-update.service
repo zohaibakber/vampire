@@ -1,0 +1,11 @@
+[Unit]
+Description=Making the next version of the system
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vampire-system update
+# The desktop stays quick while the packages are unpacked.
+Nice=10
+IOSchedulingClass=idle

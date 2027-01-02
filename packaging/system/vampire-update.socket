@@ -1,0 +1,12 @@
+[Unit]
+Description=Versions and updates, for the settings
+ConditionKernelCommandLine=!vampire.live
+
+[Socket]
+ListenStream=/run/vampire-update.sock
+SocketGroup=wheel
+SocketMode=0660
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

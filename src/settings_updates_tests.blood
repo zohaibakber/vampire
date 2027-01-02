@@ -1,0 +1,19 @@
+namespace vampire
+
+test "the updates page knows how things stand and what went wrong" {
+    let p = UpdatesPage { here: true }
+    p.hear("nonsense")
+    assert p.now is .None
+    p.hear(r#"{"versions":[{"number":2,"made":"2027-01-02 14:10","running":true,"next":true}],"updating":false,"failed":false}"#)
+    let .Some(now) = p.now.clone() else { assert false }
+    assert now.versions.len() == 1 && now.versions[0].running && now.reason == ""
+    p.hear(r#"{"failed":"versions","reason":"version 3 is not on this computer"}"#)
+    let .Some(after) = p.now.clone() else { assert false }
+    assert after.versions.len() == 1 && after.reason == "version 3 is not on this computer"
+}
+
+test "a version's day is written as people write it" {
+    assert day_of("2027-01-02 14:10") == "2 January 2027, 14:10"
+    assert day_of("2027-13-02 14:10") == "2027-13-02 14:10"
+    assert day_of("") == ""
+}

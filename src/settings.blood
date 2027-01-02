@@ -78,6 +78,7 @@ struct SettingsApp {
     drag_display: DisplayDrag = DisplayDrag {}
     confirm_next: Option<str> = .None
     revert: DisplayRevert = DisplayRevert {}
+    updates: UpdatesPage = UpdatesPage {}
 }
 
 fn SettingsApp.user_has(app: SettingsApp, at: TomlKey) -> bool {
@@ -102,6 +103,7 @@ fn SettingsApp.show_page(mut app: SettingsApp, page: Page) {
     app.status = ""
     app.battery = .None
     if page == .Displays { app.displays_until = 0; app.displays_at = 0 }
+    if page == .Updates { app.updates.wishes.push("{}") }
 }
 
 fn SettingsApp.reload(mut app: SettingsApp) needs { std.sys.Fs, std.sys.Env } {
@@ -476,12 +478,13 @@ priv fn SettingsApp.draw_page(mut app: SettingsApp, mut u: Ui, mut c: Column, wa
             ("Bluetooth", "Headphones, keyboards and everything else you have paired", "bluetooth", .Bluetooth),
         ]),
         .Sound => app.draw_doors(mut u, mut c, [("Volume and output", "How loud it is, and where the sound goes", "quick", .Sound)]),
+        .Updates => app.draw_updates(mut u, mut c),
         .About => app.draw_about(mut u, mut c),
     }
 }
 
 fn settings_app(args: Vec<str>) -> u8
-    needs { Host, Linux, Ctl, Pictures, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    needs { Host, Linux, Ctl, Pictures, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net }
 {
     let start_page = Page.Appearance
     if args.len() > 2 { std.sys.Stdio.eprintln("usage: vampire settings [PAGE]"); return 1 }
@@ -501,12 +504,14 @@ fn settings_app(args: Vec<str>) -> u8
     app.reload()
     u.focus = SEARCH
 
+    let line = SystemLine.open(UPDATES_SOCKET)
+    if start_page == .Updates { app.updates.wishes.push("{}") }
     let wants = std.sync.Channel<str>.new(0)
     let seen = std.sync.Channel<WallpaperPreview>.new(0)
     scope {
         let one = fork { load_wallpapers(wants, seen) }
         let other = fork { load_wallpapers(wants, seen) }
-        app.serve(mut u, wants, seen)
+        app.serve(mut u, mut line, wants, seen)
         std.sync.Channel.close(wants)
         if app.loading() {
             Host.destroy_window(u.win)
@@ -515,6 +520,7 @@ fn settings_app(args: Vec<str>) -> u8
         std.tasks.Task.join_ok(move one)
         std.tasks.Task.join_ok(move other)
     }
+    line.close()
     std.sync.Channel.release(move wants)
     std.sync.Channel.release(move seen)
     for cape in app.capes { if cape is .Some(tex) { Host.free_texture(tex) } }
@@ -546,12 +552,13 @@ priv fn SettingsApp.collect(mut app: SettingsApp, u: Ui, seen: std.sync.Channel<
     }
 }
 
-priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, wants: std.sync.Channel<str>, seen: std.sync.Channel<WallpaperPreview>)
-    needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks }
+priv fn SettingsApp.serve(mut app: SettingsApp, mut u: Ui, mut line: SystemLine, wants: std.sync.Channel<str>, seen: std.sync.Channel<WallpaperPreview>)
+    needs { Host, Ctl, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.tasks.Tasks }
 {
     while u.next() {
         u.wake = -1
         app.collect(u, seen)
+        app.keep_updates(mut u, mut line)
         if app.revert.active && revert_expired(app.revert, Host.ticks()) { app.revert_displays(mut u) }
         if (u.kind == FOCUSED || u.kind == DISPLAYS) && file_stamp_of(app.user_path) != app.user_stamp { app.reload(); u.restyle() }
         if app.page == .Displays { app.poll_displays(mut u) }

@@ -1,0 +1,127 @@
+namespace vampire
+
+// Updates: the system lives in numbered versions. This page makes the next one, and starts an earlier one again.
+
+const UPDATES_SOCKET: str = "/run/vampire-update.sock"
+// How often an update under way is asked about.
+priv const UPDATES_AGAIN_MS: i32 = 2000
+priv const UPDATE: u64 = 9100
+// A key of its own, so that a second press on Update never restarts the computer.
+priv const RESTART: u64 = 9101
+priv const EARLIER: u64 = 9110
+
+@derive(Eq, Show, std.Json)
+struct SystemVersion { number: u64, made: str, running: bool, next: bool }
+
+@derive(Eq, Show, std.Json)
+struct Standing {
+    versions: Vec<SystemVersion> = []
+    updating: bool = false
+    failed: bool = false
+    reason: str = ""
+}
+
+struct UpdatesPage {
+    // Whether this computer has versions at all: only one that Vampire installed does.
+    here: bool = false
+    now: Option<Standing> = .None
+    wishes: Vec<str> = []
+    restart: bool = false
+    again: u64 = 0
+}
+
+// An answer is how things stand, or what went wrong with the last wish.
+fn UpdatesPage.hear(mut p: UpdatesPage, text: str) {
+    let trouble = try { std.json.Cursor.new(text).str_or("reason", "")? } catch { std.json.Bad { .. } => return }
+    if !trouble.is_empty() {
+        let was = p.now.clone() ?? Standing {}
+        p.now = .Some(Standing { reason: trouble, ..was })
+        return
+    }
+    p.now = .Some(std.json.decode<Standing>(text) catch { std.json.Bad { .. } => return })
+}
+
+// "2027-01-02 14:10" as people write it.
+fn day_of(made: str) -> str {
+    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    if made.len() != 16 || !made.is_ascii() { return made.clone() }
+    let month = std.num.parse_u64(made[5..7]) ?? return made.clone()
+    let day = std.num.parse_u64(made[8..10]) ?? return made.clone()
+    if month == 0 || month > 12 { return made.clone() }
+    "$day ${months[month - 1]} ${made[0..4]}, ${made[11..16]}"
+}
+
+// Carries wishes out and takes the answers in. While an update is under way it asks again now and then.
+fn SettingsApp.keep_updates(mut app: SettingsApp, mut u: Ui, mut line: SystemLine) needs { Host, std.sys.Net, std.sys.Process } {
+    app.updates.here = line.connected()
+    for text in line.hear() { app.updates.hear(text); u.refresh() }
+    if app.page != .Updates { return }
+    for wish in std.mem.take(mut app.updates.wishes) { line.ask(wish) }
+    if app.updates.restart { app.updates.restart = false; restart_computer() }
+    if app.updates.now is .Some(now) && now.updating {
+        if Host.ticks() >= app.updates.again {
+            app.updates.again = Host.ticks() + UPDATES_AGAIN_MS.to_u64()
+            line.ask("{}")
+        }
+        u.wake = if u.wake < 0 { UPDATES_AGAIN_MS } else { std.num.min(u.wake, UPDATES_AGAIN_MS) }
+    }
+}
+
+fn SettingsApp.draw_updates(mut app: SettingsApp, mut u: Ui, mut c: Column) needs { Host } {
+    if !app.updates.here {
+        remark(u, mut c, "Vampire didn't install this system, so update it with pacman.")
+        return
+    }
+    let .Some(now) = app.updates.now.clone() else { return }
+    let t = u.theme()
+    let .Some(at) = now.versions.find_index({ v => v.running }) else { return }
+    let running = now.versions[at]
+    let waiting = now.versions.find_index({ v => v.next && !v.running })
+
+    app.open_tray(u, mut c)
+    if c.line(u, 72) is .Some(r) {
+        let side = 116
+        let words = Rect { w: r.w - side - 12, ..r }
+        let (title, about) = if now.updating {
+            ("Making the next version", "You can go on working. It starts the next time you restart.")
+        } else if waiting is .Some(i) {
+            ("Version ${now.versions[i].number} is ready", "It starts the next time you restart.")
+        } else { ("Version ${running.number}", "Made on ${day_of(running.made)}") }
+        u.firm(Rect { y: r.y + 16, h: 22, ..words }, t.text, title)
+        u.caption(Rect { y: r.y + 37, h: 20, ..words }, t.muted, about)
+        let key = Rect { x: r.x + r.w - side, y: r.y + 20, w: side, h: 32 }
+        if waiting is .Some(_) && !now.updating {
+            if u.button(RESTART, key, "Restart", true) { app.updates.restart = true; u.refresh() }
+        } else if now.updating {
+            u.label_line(r, t.muted, "Under way")
+        } else if u.button(UPDATE, key, "Update", true) {
+            app.updates.wishes.push("{\"update\":true}")
+            app.updates.now = .Some(Standing { versions: now.versions.clone(), updating: true })
+            u.refresh()
+        }
+    }
+    app.shut_tray(mut u, mut c)
+    if now.failed { remark(u, mut c, "The last update didn't work out. Nothing was changed.") }
+    else if !now.reason.is_empty() { remark(u, mut c, "That didn't work: ${now.reason}.") }
+    else { remark(u, mut c, "An update works on a copy of the system, and the last three versions stay.") }
+
+    if now.versions.len() < 2 { return }
+    section(u, mut c, "Versions on this computer")
+    app.open_tray(u, mut c)
+    for back in 0..now.versions.len() {
+        let v = now.versions[now.versions.len() - 1 - back]
+        let .Some(r) = c.line(u, LINE_ROW) else { continue }
+        u.text(Rect { w: 110, ..r }, t.text, "Version ${v.number}")
+        u.text(Rect { x: r.x + 110, w: r.w - 250, ..r }, t.muted, "${day_of(v.made)}${if v.running && !v.next { ", running now" } else { "" }}")
+        if v.next || now.updating {
+            u.label_line(r, t.muted, if v.running { "Running" } else if v.next { "Starts next" } else { "" })
+            continue
+        }
+        let word = if v.running { "Keep this" } else if v.number < running.number { "Go back" } else { "Start this" }
+        if u.button(EARLIER + v.number, Rect { x: r.x + r.w - 116, y: r.y + 8, w: 116, h: 30 }, word, false) {
+            app.updates.wishes.push("{\"back\":${v.number}}")
+            u.refresh()
+        }
+    }
+    app.shut_tray(mut u, mut c)
+}

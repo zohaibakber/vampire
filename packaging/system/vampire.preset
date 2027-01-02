@@ -7,6 +7,7 @@ enable systemd-timesyncd.service
 enable systemd-oomd.service
 enable fstrim.timer
 enable vampire-install.socket
+enable vampire-update.socket
 disable systemd-networkd.service
 disable systemd-networkd-wait-online.service
 disable systemd-homed.service

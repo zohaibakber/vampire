@@ -359,3 +359,18 @@ test "after an update only retained versions can be selected for rollback" {
         assert UpdateWorld.entries().contains("vampire-6+3.efi")
     }
 }
+
+test "the settings hear which versions can be started, and ask for an update or the way back" {
+    provide { Diary.Kept, Pretend(move Computer {}) } {
+        answer_wish("{}")
+        let two = r#"{"number":2,"made":"2027-01-02 14:10","running":false,"next":true}"#
+        let four = r#"{"number":4,"made":"2027-01-02 14:10","running":true,"next":false}"#
+        assert place(Diary.all(), "tell {\"versions\":[$two,$four],\"updating\":false,\"failed\":false}") is .Some(_)
+        answer_wish(r#"{"update":true}"#)
+        assert place(Diary.all(), "systemctl start --no-block vampire-update.service") is .Some(_)
+        answer_wish(r#"{"back":2}"#)
+        assert place(Diary.all(), "bootctl set-default vampire-2.efi") is .Some(_)
+        answer_wish(r#"{"back":3}"#)
+        assert place(Diary.all(), r#"tell {"failed":"versions""#) is .Some(_)
+    }
+}

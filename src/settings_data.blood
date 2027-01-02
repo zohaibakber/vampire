@@ -2,16 +2,16 @@ namespace vampire
 
 @derive(Copy, Eq, Show)
 enum Page {
-    Appearance, Displays, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Network, Sound, About
+    Appearance, Displays, Windows, Panel, Keyboard, Shortcuts, Apps, LockPower, Network, Sound, Updates, About
 }
 
-const PAGES: [Page; 11] = [
-    .Appearance, .Displays, .Windows, .Panel, .Keyboard, .Shortcuts, .Apps, .LockPower, .Network, .Sound, .About
+const PAGES: [Page; 12] = [
+    .Appearance, .Displays, .Windows, .Panel, .Keyboard, .Shortcuts, .Apps, .LockPower, .Network, .Sound, .Updates, .About
 ]
 
-const PAGE_NAMES: [str; 11] = [
+const PAGE_NAMES: [str; 12] = [
     "Appearance", "Displays", "Windows", "Top bar", "Keyboard", "Shortcuts",
-    "Apps", "Lock and power", "Network", "Sound", "About",
+    "Apps", "Lock and power", "Network", "Sound", "Updates", "About",
 ]
 
 fn page_index(p: Page) -> u64 {
@@ -22,7 +22,7 @@ fn page_index(p: Page) -> u64 {
 fn page_icon(p: Page) -> Icon {
     match p {
         .Appearance => .Look, .Displays => .Display, .Windows => .Windows, .Panel => .Bar, .Keyboard => .Keyboard,
-        .Shortcuts => .Keys, .Apps => .Apps, .LockPower => .Lock, .Network => .Network, .Sound => .Sound, .About => .Info,
+        .Shortcuts => .Keys, .Apps => .Apps, .LockPower => .Lock, .Network => .Network, .Sound => .Sound, .Updates => .Restart, .About => .Info,
     }
 }
 
@@ -40,6 +40,7 @@ fn parse_page(arg: str) -> Option<Page> {
         "lock" | "power" | "lock-power" | "battery" => .Some(.LockPower),
         "network" | "bluetooth" | "panels" => .Some(.Network),
         "sound" | "volume" => .Some(.Sound),
+        "updates" | "update" | "versions" => .Some(.Updates),
         "about" | "system" => .Some(.About),
         _ => .None,
     }
@@ -82,6 +83,7 @@ fn setting_catalog() -> Vec<SettingDef> {
         SettingDef { page: .Network, title: "Wi-Fi and Ethernet", keywords: "wifi network vpn", section: "", key: "" },
         SettingDef { page: .Network, title: "Bluetooth", keywords: "devices pairing headphones", section: "", key: "" },
         SettingDef { page: .Sound, title: "Volume and output", keywords: "audio speaker mic input", section: "", key: "" },
+        SettingDef { page: .Updates, title: "Updates and versions", keywords: "upgrade software system pacman rollback go back restore earlier", section: "", key: "" },
         SettingDef { page: .About, title: "About Vampire", keywords: "version processor cpu memory graphics gpu config paths system", section: "", key: "" },
     ]
 }

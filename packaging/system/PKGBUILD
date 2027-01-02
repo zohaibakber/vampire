@@ -20,14 +20,15 @@ depends=(
 backup=(etc/vampire/greetd.toml)
 source=(
     boot-complete.conf default.preset greetd.conf greetd.toml live.toml mkinitcpio.conf os-release os-release.hook start-file.hook sudoers
-    vampire-install.desktop vampire-install.socket vampire-install@.service vampire-live.service vampire-system.tmpfiles vampire-user.preset
+    vampire-install.desktop vampire-install.socket vampire-install@.service vampire-live.service vampire-system.tmpfiles
+    vampire-update.service vampire-update.socket vampire-update@.service vampire-user.preset
     vampire.preset zram-generator.conf
 )
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
 
 package() {
     local units="$pkgdir/usr/lib/systemd/system" hooks="$pkgdir/usr/share/libalpm/hooks"
-    install -Dm644 vampire-install.socket vampire-install@.service vampire-live.service -t "$units"
+    install -Dm644 vampire-install.socket vampire-install@.service vampire-live.service vampire-update.service vampire-update.socket vampire-update@.service -t "$units"
     install -Dm644 greetd.conf "$units/greetd.service.d/vampire.conf"
     install -Dm644 boot-complete.conf "$units/boot-complete.target.d/vampire.conf"
     install -Dm644 vampire.preset "$pkgdir/usr/lib/systemd/system-preset/10-vampire.preset"

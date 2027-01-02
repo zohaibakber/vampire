@@ -1,14 +1,18 @@
+# Says when the installer's window is up, and when its work on the disk is over. The keyboard steps do the rest.
 [Unit]
 After=graphical.target
 
 [Service]
-Type=oneshot
+Type=exec
 StandardOutput=file:/dev/ttyS0
 StandardError=file:/dev/ttyS0
-StandardInputText={"disk":"/dev/vda","name":"Zara Khan","account":"zara","password":"moonlight","zone":"Asia/Karachi"}
-StandardInput=data
-ExecStart=/usr/bin/vampire-system install
-ExecStart=/usr/bin/lsblk --output NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME /dev/vda
-ExecStart=/usr/bin/echo vm: done
+ExecStart=/bin/sh -ec '\
+    until pgrep -f "vampire install" >/dev/null; do sleep 1; done; \
+    sleep 3; \
+    echo vm: asking; \
+    until mountpoint -q /run/vampire/target; do sleep 1; done; \
+    while mountpoint -q /run/vampire/target; do sleep 1; done; \
+    lsblk --output NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME /dev/vda; \
+    echo vm: done'
 ExecStopPost=/usr/bin/journalctl -b -p warning --no-pager -o short-monotonic -n 60
 ExecStopPost=/usr/bin/echo vm: over

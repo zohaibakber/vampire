@@ -7,6 +7,7 @@ Conflicts=getty@tty1.service
 [Service]
 ExecStartPre=/usr/bin/systemd-sysusers --inline 'u live 1000 "Live session" /home/live /usr/bin/bash'
 ExecStartPre=/usr/bin/systemd-tmpfiles --create --inline 'd /home/live 0700 live live'
+ExecStartPre=/usr/bin/systemd-tmpfiles --create --inline 'C /home/live/.local/share/applications/vampire-install.desktop - - - - /usr/share/vampire/vampire-install.desktop'
 ExecStart=/usr/bin/greetd --config /usr/share/vampire/live.toml
 IgnoreSIGPIPE=no
 SendSIGHUP=yes

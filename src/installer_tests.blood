@@ -1,7 +1,7 @@
 namespace vampire
 
 priv fn drive(holds: Holds, beside: bool) -> Drive {
-    Drive { path: "/dev/sda", name: "Samsung", bytes: 256_000_000_000, holds, free: if beside { 96_000_000_000 } else { 0 }, beside }
+    Drive { path: "/dev/sda", name: "Samsung", make: .Ssd, bytes: 256_000_000_000, holds, free: if beside { 96_000_000_000 } else { 0 }, beside }
 }
 
 priv fn installing(move drives: Vec<Drive>) -> Installer {
@@ -83,6 +83,9 @@ test "a city brings its keyboard, unless one was chosen" {
     x.choose_layout(0)
     x.choose_city(0)
     assert x.layout_name() == "French"
+    assert x.xkb_layout() == "fr"
+    x.layout = "ru"
+    assert x.xkb_layout() == "us,ru"
 }
 
 test "the system is asked in one line and its answers are understood" {
@@ -97,7 +100,7 @@ test "the system is asked in one line and its answers are understood" {
     assert parse_heard(r#"{"step":"copying","percent":40}"#) == .Some(.Progress { step: "copying", percent: 40 })
     assert parse_heard(r#"{"failed":"mount","reason":"no"}"#) == .Some(.Trouble { step: "mount", reason: "no" })
     assert parse_heard("hm") is .None
-    let .Some(.Drives(found)) = parse_heard(r#"[{"path":"/dev/vda","name":"Disk","bytes":20,"holds":"Linux","free":1,"beside":false}]"#) else { assert false }
+    let .Some(.Drives(found)) = parse_heard(r#"[{"path":"/dev/vda","name":"Disk","make":"Usb","bytes":20,"holds":"Linux","free":1,"beside":false}]"#) else { assert false }
     assert found[0].holds == .Linux
 }
 

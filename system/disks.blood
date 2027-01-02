@@ -18,6 +18,8 @@ struct Device {
     size: u64 = 0
     model: Option<str> = .None
     ro: bool = false
+    tran: Option<str> = .None
+    rota: bool = false
     children: Vec<Partition> = []
 }
 
@@ -34,16 +36,24 @@ struct Partition {
 @derive(Copy, Eq, std.Json)
 pub enum Holds { Nothing, Windows, Linux, Files }
 
+@derive(Copy, Eq, std.Json)
+pub enum Make { Ssd, Nvme, Spinning, Usb }
+
 @derive(std.Json)
 pub struct Disk {
     pub path: str
     pub name: str
+    pub make: Make
     pub bytes: u64
     pub holds: Holds
     /// The largest piece that no partition uses.
     pub free: u64
     /// There is room for Vampire next to what is on it.
     pub beside: bool
+}
+
+fn Device.make(d: Device) -> Make {
+    match d.tran ?? "" { "usb" => .Usb, "nvme" => .Nvme, _ => if d.rota { .Spinning } else { .Ssd } }
 }
 
 fn Device.holds(d: Device) -> Holds {
@@ -76,7 +86,7 @@ fn Device.free(d: Device) -> u64 {
 }
 
 priv fn listing(disks: [str]) -> Listing needs { Machine } fails { Failed } {
-    let argv: Vec<str> = ["lsblk", "--json", "--tree", "--bytes", "--output", "PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE,START"]
+    let argv: Vec<str> = ["lsblk", "--json", "--tree", "--bytes", "--output", "PATH,TYPE,SIZE,MODEL,RO,PARTTYPE,FSTYPE,START,TRAN,ROTA"]
     for disk in disks { argv.push(disk.clone()) }
     let text = Machine.run(argv, "")?
     std.json.decode<Listing>(text) catch { e => fail Failed { step: "lsblk", reason: "$e" } }
@@ -100,7 +110,7 @@ pub fn disks() -> Vec<Disk> needs { Machine } fails { Failed } {
         let holds = d.holds()
         let name = (d.model ?? "").trim()
         all.push(Disk {
-            path: d.path.clone(), name: if name.is_empty() { "Disk" } else { name }, bytes: d.size, holds, free: d.free()
+            path: d.path.clone(), name: if name.is_empty() { "Disk" } else { name }, make: d.make(), bytes: d.size, holds, free: d.free()
             beside: holds != .Nothing && fits_beside(d.path)
         })
     }

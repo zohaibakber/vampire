@@ -1,0 +1,591 @@
+namespace vampire
+
+// The installer as it is seen: one window on the cape, its steps on the left and one question at a time on the right.
+
+priv const PANEL_WIDE: i32 = 940
+priv const PANEL_TALL: i32 = 552
+priv const STEPS_WIDE: i32 = 270
+priv const PANEL_PAD: i32 = 36
+priv const TOP: i32 = 92
+priv const LIST_MOST: u64 = 6
+
+// SDL's texture that can be drawn onto.
+priv const ONTO: i32 = 2
+
+priv const CITY: u64 = 1
+priv const KEYBOARD: u64 = 2
+priv const DRIVES: u64 = 10
+priv const WAYS: u64 = 30
+priv const NAME: u64 = 40
+priv const ACCOUNT: u64 = 41
+priv const PASSWORD: u64 = 42
+priv const AGAIN: u64 = 43
+priv const HOST_NAME: u64 = 44
+priv const LOCK: u64 = 45
+priv const SIDES: u64 = 50
+priv const GO: u64 = 60
+priv const BACK: u64 = 61
+priv const SHUT: u64 = 62
+
+// What the window asks its caller to do, since drawing touches no disk.
+@derive(Copy, Eq, Show)
+enum Wish { None, Look, Install, Restart, Leave }
+
+struct InstallerWindow {
+    x: Installer
+    // What never changes while the window keeps its size: the cape, the panel and its shadow.
+    still: Option<(Texture, i32, i32, bool)> = .None
+    map: Option<(Texture, i32, i32, u32)> = .None
+    listed: u64 = 0
+    wish: Wish = .None
+}
+
+// The map's dots as pixels: land is a dot to each cell, soft at its edge.
+fn map_pixels(w: i32, h: i32, rgb: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let pitch = w.to_f32() / MAP_WIDE.to_f32()
+    let reach = pitch * 0.34
+    for y in 0..h {
+        for x in 0..w {
+            let column = (x.to_f32() + 0.5) / pitch
+            let row = (y.to_f32() + 0.5) / pitch
+            if !is_land(column.to_i32(), row.to_i32()) { out.push(rgb); continue }
+            let across = (column - std.f32.floor(column) - 0.5) * pitch
+            let down = (row - std.f32.floor(row) - 0.5) * pitch
+            let cover = std.num.clamp(reach + 0.5 - std.f32.hypot(across, down), 0.0, 1.0)
+            out.push((cover * 255.0).to_u32() << 24 | rgb)
+        }
+    }
+    out
+}
+
+fn InstallerWindow.draw(mut app: InstallerWindow, mut u: Ui) needs { Host } {
+    let t = u.theme()
+    let (w, h) = (pixels(u.s.size, u.w), pixels(u.s.size, u.h))
+    let p = Rect { x: 0, y: 0, w: std.num.min(PANEL_WIDE, u.w - 24), h: std.num.min(PANEL_TALL, u.h - 24) }
+    p.x = (u.w - p.w) / 2
+    p.y = std.num.max(12, (u.h - p.h) / 2 - 4)
+    app.draw_still(mut u, w, h, p)
+    app.draw_side(mut u, Rect { w: STEPS_WIDE, ..p })
+
+    let body = Rect { x: p.x + STEPS_WIDE + PANEL_PAD, y: p.y, w: p.w - STEPS_WIDE - 2 * PANEL_PAD, h: p.h }
+    u.page_title(Rect { y: p.y + 36, h: 32, w: body.w - 40, ..body }, t.text, app.title())
+    let may_leave = app.x.stage.place() is .Some(_) || app.x.stage == .Failed
+    if may_leave && u.icon_button(SHUT, Rect { x: p.x + p.w - 42, y: p.y + 14, w: 28, h: 28 }, .Close, 13, false) { app.wish = .Leave }
+    let area = Rect { y: p.y + TOP, h: p.h - TOP - 74, ..body }
+    match app.x.stage {
+        .Place => app.draw_place(mut u, area),
+        .Disk => app.draw_disk(mut u, area),
+        .You => app.draw_you(mut u, area),
+        .Check => app.draw_check(mut u, area),
+        .Copying => app.draw_copying(u, area),
+        .Done => app.draw_done(u, area),
+        .Failed => app.draw_failed(u, area),
+    }
+    app.draw_foot(mut u, Rect { y: p.y + p.h - 56, h: 36, ..body })
+}
+
+priv fn InstallerWindow.title(app: InstallerWindow) -> str {
+    match app.x.stage {
+        .Place => "Where are you?",
+        .Disk => "Where should Vampire go?",
+        .You => "Who is it for?",
+        .Check => "Ready to install",
+        .Copying => "Installing Vampire",
+        .Done => "Vampire is installed",
+        .Failed => "Vampire isn't installed",
+    }
+}
+
+// Made once and shown with one copy, so that a key costs only what it changes.
+priv fn InstallerWindow.draw_still(mut app: InstallerWindow, mut u: Ui, w: i32, h: i32, p: Rect) needs { Host } {
+    let light = u.theme().light()
+    let r = u.s.canvas.r
+    let fresh = if app.still is .Some(s) { s.1 != w || s.2 != h || s.3 != light } else { true }
+    if fresh {
+        if app.still is .Some(s) { Host.free_texture(s.0) }
+        app.still = .None
+        if Host.sheet(r, ARGB, ONTO, w, h) is .Some(sheet) {
+            let _ = Host.onto(r, .Some(sheet))
+            draw_panel(mut u, w, h, p)
+            let _ = Host.onto(r, .None)
+            let _ = Host.opaque(sheet, 0)
+            app.still = .Some((sheet, w, h, light))
+            // The cape itself is not needed again.
+            u.s.trim([])
+            u.s.canvas.wallpaper = .None
+        }
+    }
+    let .Some(s) = app.still else { draw_panel(mut u, w, h, p); return }
+    let whole = BoxF { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() }
+    let _ = Host.draw_texture(r, s.0, whole, whole)
+}
+
+priv fn draw_panel(mut u: Ui, w: i32, h: i32, p: Rect) needs { Host } {
+    let t = u.theme()
+    u.s.light = t.light()
+    u.s.fit(w, h)
+    let c = u.s.canvas
+    c.backdrop(w, h)
+    Host.fill(c.r, 0, 0, w, h, if t.light() { 0x4DE9E9EC } else { 0x57000000 })
+    c.floating(u.screen(p), R_FLOAT)
+    let .Some(cape) = c.wallpaper else { return }
+    let tw = 0.0f32
+    let th = 0.0f32
+    let _ = Host.texture_size(cape, mut tw, mut th)
+    // The steps lie on a strip of the cape. It reaches under the window's body, which then covers its round corners there.
+    let b = u.screen(Rect { w: STEPS_WIDE + R_FLOAT, ..p })
+    let from = BoxF { x: tw * 0.573, y: 0.0, w: th * b.w.to_f32() / b.h.to_f32(), h: th }
+    Host.photo(c.r, cape, from, BoxF { x: b.x.to_f32(), y: b.y.to_f32(), w: b.w.to_f32(), h: b.h.to_f32() }, c.px(R_FLOAT))
+    let (top, low) = if t.light() { (0x80F2F2F4u32, 0x33F2F2F4u32) } else { (0x80000000u32, 0x1F000000u32) }
+    Host.slope(c.r, b.x, b.y, b.w, b.h, c.px(R_FLOAT), top, low)
+    u.fill(Rect { x: p.x + STEPS_WIDE, w: R_FLOAT + 1, y: p.y + 1, h: p.h - 2 }, t.surface)
+}
+
+priv fn InstallerWindow.draw_side(mut app: InstallerWindow, mut u: Ui, side: Rect) needs { Host } {
+    let t = u.theme()
+    let c = u.s.canvas
+    u.icon(Rect { x: side.x + 28, y: side.y + 32, w: 24, h: 24 }, 24, t.text, .Mark)
+    c.search().words(u.screen(Rect { x: side.x + 62, y: side.y + 30, w: side.w - 70, h: 28 }), t.text, "Vampire")
+    for i in 0..STAGES.len {
+        let stage = STAGES[i]
+        let row = Rect { x: side.x + 22, y: side.y + 90 + i.to_i32() * 50, w: side.w - 44, h: 44 }
+        let open = app.x.may_open(stage)
+        let here = app.x.stage == stage
+        let past = open || app.x.stage.place() is .None
+        if open {
+            let focused = u.reach(SIDES + i, row)
+            if focused { u.focus_ring(row, R_CONTROL) }
+            if u.over(row) { u.film(row, R_CONTROL, t.veil(18, 12)) }
+            if u.activated(focused, row) { app.x.stage = stage; u.focus = 0; u.kind = 0; u.refresh() }
+        }
+        let spot = Rect { x: side.x + 32, w: 16, ..row }
+        if past { u.icon(spot, 15, t.text, .Check) } else {
+            let size = if here { 8 } else { 5 }
+            let dot = Rect { x: spot.x + (16 - size) / 2, y: row.y + (row.h - size) / 2, w: size, h: size }
+            u.film(dot, size / 2, if here { 0xFF000000 | t.text } else { 0x61000000 | t.text & 0xFFFFFF })
+        }
+        let about = if here { match stage { .You => "Your account", .Check => "One last look", _ => "Choosing now" } } else if past { app.chosen(stage) } else { "" }
+        let words = Rect { x: side.x + 62, w: side.w - 84, ..row }
+        let ink = if here || past { t.text } else { t.muted }
+        if about.is_empty() { u.firm(words, ink, stage.name()); continue }
+        u.firm(Rect { y: row.y + 3, h: 20, ..words }, ink, stage.name())
+        u.caption(Rect { y: row.y + 22, h: 18, ..words }, t.body(), about)
+    }
+}
+
+priv fn InstallerWindow.chosen(app: InstallerWindow, stage: Stage) -> str {
+    match stage {
+        .Place => if app.x.city is .Some(at) { "${app.x.cities[at].name}, ${app.x.layout_name()}" } else { "" },
+        .Disk => if app.x.chosen_drive() is .Some(d) { d.name } else { "" },
+        .You => app.x.name.trim(),
+        _ => "",
+    }
+}
+
+priv fn InstallerWindow.draw_foot(mut app: InstallerWindow, mut u: Ui, foot: Rect) needs { Host } {
+    let t = u.theme()
+    let stage = app.x.stage
+    if stage == .Copying { return }
+    let strong = match stage {
+        .Check => if app.x.erases() { "Erase and install" } else { "Install" },
+        .Done => "Restart", .Failed => "Try again", _ => "Continue",
+    }
+    let quiet = match stage { .Place => "", .Done => "Keep looking around", _ => "Back" }
+    let missing = app.x.missing()
+    let wide = u.firm_width(strong) + 48
+    let go = Rect { x: foot.x + foot.w - wide, w: wide, ..foot }
+    if missing is .None {
+        // Enter goes on from wherever the keyboard is, but what erases a disk has to be pressed itself.
+        let entered = !app.x.erases() || stage != .Check
+        let typed = u.focus != GO && u.focus != BACK && u.focus < SIDES && u.menu is .None && entered
+            && u.kind == KEY_DOWN && (u.key == KEY_RETURN || u.key == KEY_KP_ENTER)
+        if u.button(GO, go, strong, true) || typed {
+            match stage {
+                .Done => app.wish = .Restart,
+                .Failed | .Check => app.wish = .Install,
+                _ => { app.x.next(); u.focus = app.first_field(); if app.x.stage == .Disk { app.wish = .Look } },
+            }
+            u.kind = 0
+            u.refresh()
+        }
+    } else {
+        u.film(go, R_CONTROL, t.veil(14, 10))
+        u.firm_mid(go, t.faint(), strong)
+    }
+    let shown = go.x - 8
+    if !quiet.is_empty() {
+        let w = u.firm_width(quiet) + 28
+        shown = go.x - w - 8
+        let b = Rect { x: shown, w, ..foot }
+        let focused = u.reach(BACK, b)
+        if focused { u.focus_ring(b, R_CONTROL) }
+        if u.over(b) { u.film(b, R_CONTROL, t.veil(18, 12)) }
+        u.firm_mid(b, t.body(), quiet)
+        let back = stage != .Done && u.menu is .None && u.shortcut(0, KEY_ESCAPE)
+        if u.activated(focused, b) || back {
+            if stage == .Done { app.wish = .Leave } else { app.x.back(); u.focus = app.first_field() }
+            u.kind = 0
+            u.refresh()
+        }
+    }
+    let told = missing.clone() ?? match stage {
+        .Place | .Disk | .You => "Nothing is written to the disk yet.",
+        .Check => if app.x.erases() { "This can't be undone." } else { "" },
+        _ => "",
+    }
+    let sharp = missing is .Some(_) && app.x.way is .Some(_) || stage == .Check
+    u.text(Rect { w: shown - foot.x - 12, ..foot }, if sharp && !told.is_empty() { t.warm() } else { t.muted }, told)
+}
+
+fn InstallerWindow.first_field(app: InstallerWindow) -> u64 { match app.x.stage { .Place => CITY, .You => NAME, _ => 0 } }
+
+priv fn InstallerWindow.draw_place(mut app: InstallerWindow, mut u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let entry = Rect { h: 36, ..r }
+    let found = if app.x.typed.trim().is_empty() { Vec<u64>.new() } else { search_cities(app.x.cities, app.x.typed) }
+    let open = !found.is_empty() && u.focus == CITY
+    let count = std.num.min(found.len(), LIST_MOST)
+    if open && u.kind == KEY_DOWN {
+        match u.key {
+            KEY_ARROW_DOWN => { app.listed = (app.listed + 1) % count; u.kind = 0 },
+            KEY_ARROW_UP => { app.listed = (app.listed + count - 1) % count; u.kind = 0 },
+            KEY_ESCAPE => { app.x.typed = ""; u.kind = 0; u.refresh(); open = false },
+            KEY_RETURN | KEY_KP_ENTER => {
+                app.x.choose_city(found[std.num.min(app.listed, count - 1)])
+                u.kind = 0
+                u.refresh()
+                open = false
+            },
+            _ => {},
+        }
+    }
+    // The list hides what is under it from the pointer as well as from the eye.
+    let list = Rect { x: entry.x, y: entry.y + entry.h + 6, w: entry.w, h: count.to_i32() * ROW_TALL + 10 }
+    let on_list = open && list.contains(u.x, u.y)
+
+    let map = Rect { y: r.y + 50, h: r.w * MAP_TALL / MAP_WIDE, ..r }
+    let b = u.screen(map)
+    let dots = blend(t.surface, t.text, if t.light() { 64 } else { 58 })
+    let fresh = if app.map is .Some(m) { m.1 != b.w || m.2 != b.h || m.3 != dots } else { true }
+    if fresh {
+        if app.map is .Some(m) { Host.free_texture(m.0) }
+        app.map = .None
+        if Host.sheet(u.s.canvas.r, ARGB, 0, b.w, b.h) is .Some(sheet) {
+            let _ = Host.opaque(sheet, 1)
+            let _ = Host.upload(sheet, .None, map_pixels(b.w, b.h, dots), b.w * 4)
+            app.map = .Some((sheet, b.w, b.h, dots))
+        }
+    }
+    if app.map is .Some(m) {
+        let whole = BoxF { x: 0.0, y: 0.0, w: b.w.to_f32(), h: b.h.to_f32() }
+        let _ = Host.draw_texture(u.s.canvas.r, m.0, whole, BoxF { x: b.x.to_f32(), y: b.y.to_f32(), w: whole.w, h: whole.h })
+    }
+    if u.pressed && u.over(map) && !on_list {
+        let x = (u.x - map.x).to_f32() / map.w.to_f32()
+        let y = (u.y - map.y).to_f32() / map.h.to_f32()
+        if nearest_city(app.x.cities, x, y) is .Some(at) { app.x.choose_city(at); u.refresh() }
+    }
+    if app.x.city is .Some(at) {
+        let (fx, fy) = app.x.cities[at].on_map()
+        let cx = map.x + (fx * map.w.to_f32()).to_i32()
+        let cy = map.y + (fy * map.h.to_f32()).to_i32()
+        u.film(Rect { x: cx - 11, y: cy - 11, w: 22, h: 22 }, 11, 0x2E000000 | t.text & 0xFFFFFF)
+        u.film(Rect { x: cx - 6, y: cy - 6, w: 12, h: 12 }, 6, 0xFF000000 | t.surface)
+        u.film(Rect { x: cx - 4, y: cy - 4, w: 8, h: 8 }, 4, 0xFF000000 | t.text)
+    }
+
+    let rows = Rect { y: map.y + map.h + 14, h: 84, ..r }
+    u.tray(rows)
+    let line = Rect { x: rows.x + 14, y: rows.y, w: rows.w - 28, h: 42 }
+    u.text(line, t.muted, "City")
+    let city = if app.x.city is .Some(at) { "${app.x.cities[at].name}, ${app.x.cities[at].country}" } else { "Search, or press the map" }
+    u.label_line(line, if app.x.city is .None { t.muted } else { t.text }, city)
+    u.rule(line.x, line.y + 42, line.w)
+    let keys = Rect { y: line.y + 42, ..line }
+    u.text(keys, t.muted, "Keyboard")
+    let names: Vec<str> = []
+    let now = 0u64
+    for i in 0..app.x.layouts.len() {
+        names.push(app.x.layouts[i].desc.clone())
+        if app.x.layouts[i].code == app.x.layout { now = i }
+    }
+    if menu_choice(mut u, KEYBOARD, keys, names, now, app.x.layout_name()) is .Some(i) { app.x.choose_layout(i); u.refresh() }
+
+    let was = app.x.typed.clone()
+    let _ = u.search_field(CITY, entry, mut app.x.typed, "City or country")
+    if app.x.typed != was { app.listed = 0; u.refresh() }
+    if open { app.draw_found(mut u, list, found, count) }
+}
+
+priv fn InstallerWindow.draw_found(mut app: InstallerWindow, mut u: Ui, list: Rect, found: Vec<u64>, count: u64) needs { Host } {
+    let t = u.theme()
+    u.s.canvas.card(u.screen(list), R_TRAY)
+    for i in 0..count {
+        let row = Rect { x: list.x + 5, y: list.y + 5 + i.to_i32() * ROW_TALL, w: list.w - 10, h: ROW_TALL }
+        if u.kind == MOTION && u.over(row) { app.listed = i }
+        if i == app.listed { u.key_face(row, 7) }
+        let city = app.x.cities[found[i]]
+        let words = Rect { x: row.x + 12, w: row.w - 24, ..row }
+        u.text(words, t.text, city.name)
+        u.caption_right(words, t.muted, city.country)
+        if u.pressed && u.over(row) { app.x.choose_city(found[i]); u.refresh() }
+    }
+}
+
+// The disk as it looks on a desk: a flat drive with its label, or a stick.
+priv fn draw_drive(u: Ui, x: i32, y: i32, make: Make) needs { Host } {
+    let c = u.s.canvas
+    let soft = if c.t.light() { 40 } else { 100 }
+    if make == .Usb {
+        let plug = u.screen(Rect { x: x + 16, y, w: 16, h: 12 })
+        let case = u.screen(Rect { x: x + 13, y: y + 9, w: 22, h: 27 })
+        c.shadow(case, 4, 3, 8, soft)
+        Host.slope(c.r, plug.x, plug.y, plug.w, plug.h, c.px(1), 0xFFD6D7DB, 0xFF9A9BA1)
+        Host.slope(c.r, case.x, case.y, case.w, case.h, c.px(4), 0xFF4A4B50, 0xFF2E2F33)
+        u.film(Rect { x: x + 22, y: y + 28, w: 4, h: 4 }, 2, 0xFF8CCFA6)
+        return
+    }
+    let case = u.screen(Rect { x, y, w: 48, h: 36 })
+    c.shadow(case, 6, 3, 8, soft)
+    Host.slope(c.r, case.x, case.y, case.w, case.h, c.px(6), 0xFF5A5B61, 0xFF3A3B40)
+    Host.rim(c.r, case.x, case.y, case.w, case.h, c.px(6), c.hair(), c.px(24), 0x61FFFFFF, 0x0DFFFFFF)
+    let label = Rect { x: x + 6, y: y + 6, w: 36, h: 17 }
+    u.film(label, 3, 0xFF26272B)
+    c.keycaps().words_mid(u.screen(label), 0xCFCFD4, match make { .Nvme => "NVMe", .Spinning => "HDD", _ => "SSD" })
+    u.film(Rect { x: x + 6, y: y + 27, w: 19, h: 3 }, 1, 0xFFC8A35E)
+}
+
+priv fn InstallerWindow.draw_disk(mut app: InstallerWindow, mut u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let .Some(drives) = app.x.drives.clone() else { return }
+    if drives.is_empty() { return }
+    // Three disks or more are shown in flatter rows, so that what follows keeps its place.
+    let tall = if drives.len() > 2 { 46 } else { 72 }
+    let shown = std.num.min(drives.len(), 3)
+    for i in 0..shown {
+        let d = drives[i]
+        let b = Rect { y: r.y + i.to_i32() * (tall + 8), h: tall, ..r }
+        let focused = u.reach(DRIVES + i, b)
+        let here = app.x.drive == i
+        if focused { u.focus_ring(b, 13) }
+        if here { u.key_face(b, 13) } else {
+            u.ring(b, 13, 1, t.rule())
+            if u.over(b) { u.film(b, 13, t.veil(8, 6)) }
+        }
+        let text = Rect { x: b.x + 18, w: b.w - 150, ..b }
+        if tall == 72 {
+            draw_drive(u, b.x + 17, b.y + 18, d.make)
+            text.x += 64
+            text.w -= 64
+            u.firm(Rect { y: b.y + 16, h: 22, ..text }, t.text, d.name)
+            u.caption(Rect { y: b.y + 37, h: 20, ..text }, t.muted, d.about())
+        } else {
+            u.firm(text, t.text, d.name)
+            u.caption(Rect { x: text.x + u.firm_width(d.name) + 10, w: 150, ..text }, t.muted, d.about())
+        }
+        u.label_line(Rect { w: b.w - 46, ..b }, t.body(), disk_size(d.bytes))
+        if here {
+            let mark = Rect { x: b.x + b.w - 36, y: b.y + (b.h - 20) / 2, w: 20, h: 20 }
+            u.film(mark, 10, 0xFF000000 | t.ink())
+            u.icon(mark, 12, t.background, .Check)
+        }
+        if u.activated(focused, b) && !here { app.x.choose_drive(i); u.kind = 0; u.refresh() }
+    }
+    let .Some(d) = app.x.chosen_drive() else { return }
+    let y = r.y + shown.to_i32() * (tall + 8) + 14
+    if d.holds != .Nothing {
+        let ways = Rect { y, h: 34, ..r }
+        if app.split(mut u, ways, d) is .Some(way) { app.x.choose_way(way); u.refresh() }
+        y += 34
+        if !d.beside {
+            u.caption(Rect { y: y + 6, h: 20, ..r }, t.muted, "There is no free room beside ${d.owner()}. Vampire needs 17 GB of it.")
+            y += 22
+        }
+        y += 20
+    }
+    draw_stretches(u, Rect { y, h: 44, ..r }, "Now", d, d.before(), .None)
+    if app.x.way is .Some(way) { draw_stretches(u, Rect { y: y + 52, h: 44, ..r }, "After", d, d.after(way), .Some(100)) }
+}
+
+// Two ways across the whole width. Neither is marked until one is chosen.
+priv fn InstallerWindow.split(app: InstallerWindow, mut u: Ui, r: Rect, d: Drive) -> Option<Way> needs { Host } {
+    let t = u.theme()
+    u.well(r, 10)
+    let picked: Option<Way> = .None
+    let ways: [(Way, str); 2] = [(.Beside, "Keep ${d.owner()} beside it"), (.Whole, "Use the whole disk")]
+    let half = (r.w - 6) / 2
+    for i in 0..2u64 {
+        let (way, name) = ways[i]
+        let b = Rect { x: r.x + 3 + i.to_i32() * half, y: r.y + 3, w: half, h: r.h - 6 }
+        let may = way == .Whole || d.beside
+        let here = app.x.way == .Some(way)
+        if here { u.key_face(b, 7) }
+        if !may { u.firm_mid(b, t.faint(), name); continue }
+        let focused = u.reach(WAYS + i, b)
+        if focused { u.focus_ring(inset(b, 2), 6) }
+        u.firm_mid(b, if here || u.over(b) { t.text } else { t.muted }, name)
+        if u.activated(focused, b) && !here { picked = .Some(way); u.kind = 0 }
+    }
+    picked
+}
+
+// Who has which stretch of a disk. `filled` is how much of Vampire's own is written, when it is going to have one.
+priv fn draw_stretches(u: Ui, r: Rect, label: str, d: Drive, parts: Vec<(Stretch, u64)>, filled: Option<u64>) needs { Host } {
+    let t = u.theme()
+    let bar = if label.is_empty() { Rect { ..r } } else {
+        u.text(r, t.muted, label)
+        Rect { x: r.x + 54, w: r.w - 54, ..r }
+    }
+    u.well(bar, 10)
+    let x = bar.x + 3
+    let room = bar.w - 6 - (parts.len().to_i32() - 1) * 3
+    let total = std.num.max(1, d.bytes)
+    for i in 0..parts.len() {
+        let (kind, bytes) = parts[i]
+        // A small stretch still has room for its name.
+        let share = (room.to_u64() * std.num.min(bytes, total) / total).to_i32()
+        let wide = if parts.len() == 1 { room } else if i == 0 { std.num.clamp(share, 110, room - 110) } else { bar.x + bar.w - 3 - x }
+        let b = Rect { x, y: bar.y + 3, w: wide, h: bar.h - 6 }
+        x += wide + 3
+        let words = Rect { x: b.x + 12, w: b.w - 23, ..b }
+        let size = disk_size(bytes)
+        match kind {
+            .Old => {
+                u.film(b, 7, t.veil(33, 22))
+                u.firm(words, t.body(), d.owner())
+                u.caption_right(words, t.muted, if filled is .Some(_) { "untouched" } else { size })
+            },
+            .Free => {
+                u.film(b, 7, t.veil(8, 6))
+                draw_unused(u, b)
+                u.firm(words, t.body(), "Free")
+                u.caption_right(words, t.muted, size)
+            },
+            .Vampire => {
+                let done = std.num.min(filled ?? 100, 100)
+                let over = Rect { w: std.num.max(14, (b.w.to_u64() * done / 100).to_i32()), ..b }
+                if done < 100 { u.film(b, 7, t.veil(24, 16)) }
+                if done > 0 { u.round(over, 7, t.ink()) }
+                // Until the filled part is wide enough for the name, the name runs ahead of it.
+                let named = over.w > 90
+                let name = if named { Rect { ..words } } else { Rect { x: over.x + over.w + 10, w: words.w - over.w, ..words } }
+                u.firm(name, if named { t.background } else { t.body() }, "Vampire")
+                let sized = done == 100 || over.w > b.w - 12
+                u.caption_right(words, if sized { blend(t.ink(), t.background, 170) } else { t.muted }, size)
+            },
+        }
+    }
+}
+
+// Nothing is there yet: dots like the map's, between the name and the size.
+priv fn draw_unused(u: Ui, b: Rect) needs { Host } {
+    let c = u.s.canvas
+    let t = u.theme()
+    let box = u.screen(Rect { x: b.x + 54, w: b.w - 128, ..b })
+    let step = c.px(5)
+    let side = std.num.max(1, c.px(2))
+    for row in -2i32..3i32 {
+        let y = box.y + box.h / 2 + row * step - side / 2
+        let x = box.x
+        while x + side <= box.x + box.w {
+            Host.round_box(c.r, x, y, side, side, side / 2, t.veil(40, 44))
+            x += step
+        }
+    }
+}
+
+priv fn InstallerWindow.draw_you(mut app: InstallerWindow, mut u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let rows: [(u64, str, str); 4] = [
+        (NAME, "Your name", "Zara Khan"), (ACCOUNT, "Account name", "zara"), (PASSWORD, "Password", ""), (AGAIN, "Password once more", ""),
+    ]
+    let tray = Rect { h: 4 * 46, ..r }
+    u.tray(tray)
+    for i in 0..4u64 {
+        let (id, label, hint) = rows[i]
+        let line = Rect { x: r.x + 14, y: r.y + i.to_i32() * 46, w: r.w - 28, h: 46 }
+        if i > 0 { u.rule(line.x, line.y, line.w) }
+        u.text(line, t.text, label)
+        let field = Rect { x: line.x + line.w - 300, y: line.y + 7, w: 304, h: 32 }
+        match id {
+            NAME => if u.field(NAME, field, mut app.x.name, hint) { app.x.named(); u.refresh() },
+            ACCOUNT => if u.field(ACCOUNT, field, mut app.x.account, hint) { app.x.own_account = !app.x.account.is_empty(); u.refresh() },
+            PASSWORD => if u.secret_field(PASSWORD, field, mut app.x.password, hint) { u.refresh() },
+            _ => if u.secret_field(AGAIN, field, mut app.x.again, hint) { u.refresh() },
+        }
+    }
+    let more = Rect { y: tray.y + tray.h + 16, h: 46 + 62, ..r }
+    u.tray(more)
+    let host = Rect { x: r.x + 14, y: more.y, w: r.w - 28, h: 46 }
+    u.text(host, t.text, "This computer's name")
+    if u.field(HOST_NAME, Rect { x: host.x + host.w - 300, y: host.y + 7, w: 304, h: 32 }, mut app.x.host, "vampire") { u.refresh() }
+    u.rule(host.x, host.y + 46, host.w)
+    let lock = Rect { y: host.y + 46, h: 62, ..host }
+    u.text(Rect { y: lock.y + 10, h: 22, w: lock.w - 50, ..lock }, t.text, "Lock the disk with this password")
+    u.caption(Rect { y: lock.y + 31, h: 20, w: lock.w - 50, ..lock }, t.muted, "Nobody can read your files without it. There is no way back in if you forget it.")
+    let _ = u.toggle(LOCK, lock, mut app.x.locked)
+}
+
+priv fn InstallerWindow.draw_check(mut app: InstallerWindow, mut u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let .Some(d) = app.x.chosen_drive() else { return }
+    let .Some(way) = app.x.way else { return }
+    let city = if app.x.city is .Some(at) { app.x.cities[at].name.clone() } else { "" }
+    let rows: [(str, str); 4] = [
+        ("Place", "$city, ${app.x.layout_name()} keyboard")
+        ("You", "${app.x.name.trim()}, account ${app.x.account}")
+        ("This computer", app.x.host.clone())
+        ("Disk lock", if app.x.locked { "On, with your password" } else { "Off" })
+    ]
+    u.tray(Rect { h: 4 * 42, ..r })
+    for i in 0..4u64 {
+        let line = Rect { x: r.x + 14, y: r.y + i.to_i32() * 42, w: r.w - 28, h: 42 }
+        if i > 0 { u.rule(line.x, line.y, line.w) }
+        u.text(line, t.muted, rows[i].0)
+        u.label_line(Rect { x: line.x + 130, w: line.w - 130, ..line }, t.text, rows[i].1)
+    }
+    let y = r.y + 4 * 42 + 22
+    u.firm(Rect { y, h: 22, ..r }, t.text, d.name)
+    draw_stretches(u, Rect { y: y + 30, h: 44, ..r }, "", d, d.after(way), .Some(100))
+    let note = Rect { y: y + 90, h: 22, ..r }
+    if app.x.erases() {
+        u.text(note, t.danger(), "Everything on it will be erased.")
+        note.y += 26
+    }
+    u.text(note, t.body(), "Keep Secure Boot off in this computer's settings, or Vampire won't start.")
+}
+
+priv fn InstallerWindow.draw_copying(app: InstallerWindow, u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let .Some(d) = app.x.chosen_drive() else { return }
+    let .Some(way) = app.x.way else { return }
+    let full = app.x.filled()
+    let line = Rect { y: r.y + 64, h: 40, ..r }
+    draw_drive(u, line.x, line.y + 2, d.make)
+    u.firm(Rect { x: r.x + 64, y: line.y, w: r.w - 160, h: 22 }, t.text, d.name)
+    u.caption(Rect { x: r.x + 64, y: line.y + 21, w: r.w - 160, h: 20 }, t.muted, app.x.doing())
+    let figure = u.s.canvas.page_title()
+    figure.words_right(u.screen(line), t.text, "$full%")
+    draw_stretches(u, Rect { y: line.y + 62, h: 54, ..r }, "", d, d.after(way), .Some(std.num.min(full, 99)))
+    u.text(Rect { y: line.y + 134, h: 22, ..r }, t.muted, "Keep the computer on and the stick in.")
+}
+
+priv fn InstallerWindow.draw_done(app: InstallerWindow, u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let .Some(d) = app.x.chosen_drive() else { return }
+    draw_drive(u, r.x, r.y + 64, d.make)
+    u.firm(Rect { x: r.x + 64, y: r.y + 62, w: r.w - 64, h: 22 }, t.text, d.name)
+    u.caption(Rect { x: r.x + 64, y: r.y + 83, w: r.w - 64, h: 20 }, t.muted, if app.x.locked { "Locked with your password" } else { "Not locked" })
+    u.text(Rect { y: r.y + 128, h: 22, ..r }, t.body(), "Take the stick out once the screen goes dark.")
+    if app.x.locked { u.text(Rect { y: r.y + 154, h: 22, ..r }, t.body(), "Your password is asked for as soon as the computer starts.") }
+}
+
+priv fn InstallerWindow.draw_failed(app: InstallerWindow, u: Ui, r: Rect) needs { Host } {
+    let t = u.theme()
+    let started = !app.x.step.is_empty()
+    u.text(Rect { y: r.y + 12, h: 22, ..r }, t.body(), if started { "It stopped before it was finished, so the disk won't start yet." } else { "Nothing was written to the disk." })
+    u.text(Rect { y: r.y + 38, h: 22, ..r }, t.body(), "You can try again, or go back and pick another disk.")
+    u.tray(Rect { y: r.y + 80, h: 56, ..r })
+    u.text(Rect { x: r.x + 14, y: r.y + 80, w: r.w - 28, h: 56 }, t.muted, app.x.trouble)
+}

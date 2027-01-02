@@ -17,7 +17,8 @@ pub struct Plan {
     pub host: str = "vampire"
     pub zone: str = "UTC"
     pub locale: str = LOCALE
-    pub keymap: str = "us"
+    /// The keyboard's XKB layout, or two with a comma between them: the first is the one a computer starts with.
+    pub layout: str = "us"
 }
 
 @derive(Copy, Eq)
@@ -28,6 +29,7 @@ fn Step.word(s: Step) -> str { match s { .Disk => "disk", .Copying => "copying",
 priv const TARGET: str = "/run/vampire/target"
 priv const DEFINITIONS: str = "/run/vampire/repart.d"
 priv const KEY: str = "/run/vampire/key"
+priv const KEYBOARDS: str = "/usr/share/systemd/kbd-model-map"
 priv const MAPPED: str = "vampire-target"
 
 priv fn plain_name(text: str, most: u64) -> bool {
@@ -41,11 +43,36 @@ priv fn plain_name(text: str, most: u64) -> bool {
     !text.ends_with("-")
 }
 
+priv fn plain_layout(text: str) -> bool {
+    if text.is_empty() || text.len() > 32 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= 'a' && c <= 'z' || c == ',' || c == '_') { return false }
+    }
+    true
+}
+
+/// The text console's name for a keyboard, out of systemd's own table. The disk's password is typed on it.
+fn console_keymap(table: str, layout: str) -> str {
+    let first = layout.split(",")[0]
+    for line in table.lines() {
+        let row = line.split_whitespace()
+        if row.len() >= 4 && !line.starts_with("#") && row[1] == first && row[3] == "-" { return row[0].clone() }
+    }
+    "us"
+}
+
+fn keyboard(table: str, layout: str) -> str {
+    let switch = if layout.contains(",") { "XKBOPTIONS=grp:alt_shift_toggle\n" } else { "" }
+    "KEYMAP=${console_keymap(table, layout)}\nXKBLAYOUT=$layout\n$switch"
+}
+
 /// What is wrong with a plan, in words for the person who made it.
 pub fn Plan.fault(p: Plan) -> Option<str> {
     if !p.disk.starts_with("/dev/") || p.disk.contains("..") { return .Some("Pick a disk") }
     if !plain_name(p.account, 32) || p.account == "root" { return .Some("Use small letters, digits and hyphens for the account, starting with a letter") }
     if !plain_name(p.host, 63) { return .Some("Use small letters, digits and hyphens for the computer's name, starting with a letter") }
+    if !plain_layout(p.layout) { return .Some("Pick a keyboard") }
     if p.password.is_empty() { return .Some("Choose a password") }
     if p.password.contains("\n") || p.name.contains("\n") || p.name.contains(":") { return .Some("Leave : and line breaks out of the name") }
     .None
@@ -57,7 +84,7 @@ fn partitions(p: Plan, source: str, root_id: str) -> Vec<(str, str)> {
     let lock = if p.locked { "Encrypt=key-file\nKeyFile=$KEY\n" } else { "" }
     [
         ("10-start.conf", "[Partition]\nType=$boot\nFormat=vfat\nSizeMinBytes=1G\nSizeMaxBytes=1G\n"),
-        ("20-root.conf", "[Partition]\nType=root\nLabel=vampire\nUUID=$root_id\nCopyBlocks=$source\n${lock}SizeMinBytes=16G\n"),
+        ("20-root.conf", "[Partition]\nType=root\nLabel=vampire\nUUID=$root_id\nCopyBlocks=$source\nGrowFileSystem=no\n${lock}SizeMinBytes=16G\n"),
     ]
 }
 
@@ -177,8 +204,9 @@ priv fn settle(p: Plan, files_id: str) needs { Machine } fails { Failed } {
     for name in ["hostname", "locale.conf", "localtime", "vconsole.conf", "machine-id"] { Machine.remove("$TARGET/etc/$name")? }
     do([
         "systemd-firstboot", "--root=$TARGET", "--setup-machine-id", "--hostname=${p.host}", "--locale=${p.locale}",
-        "--keymap=${p.keymap}", "--timezone=${p.zone}",
+        "--timezone=${p.zone}",
     ])?
+    Machine.write("$TARGET/etc/vconsole.conf", keyboard(Machine.read(KEYBOARDS)?, p.layout), false)?
     if p.locale != LOCALE {
         Machine.write("$TARGET/etc/locale.gen", "$LOCALE UTF-8\n${p.locale} UTF-8\n", false)?
         do(["chroot", TARGET, "locale-gen"])?

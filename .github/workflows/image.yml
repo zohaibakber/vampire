@@ -129,7 +129,10 @@ jobs:
         working-directory: tools/vm
         run: |
           truncate --size=32G /tmp/disk.img
-          "$RUNNER_TEMP/vm" /tmp/install install.service /tmp/image/vampire.raw /tmp/disk.img -- "wait=vm: over" off
+          "$RUNNER_TEMP/vm" /tmp/install install.service /tmp/image/vampire.raw /tmp/disk.img -- "wait=vm: asking" \
+            shot=place type=karachi sleep=1 key=ret sleep=1 key=ret sleep=2 shot=disk key=ret sleep=1 \
+            "type=Zara Khan" key=tab key=tab type=moonlight key=tab type=moonlight sleep=2 shot=you key=ret sleep=2 shot=check key=ret \
+            sleep=3 shot=copying "wait=vm: over" shot=done off
           grep -q "^vm: done" /tmp/install/serial.log
 
       - name: Start what was installed

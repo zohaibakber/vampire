@@ -66,6 +66,16 @@ void text_reset(void) {
     if (compose) xkb_compose_state_reset(compose);
 }
 
+// The keyboard is read from the environment again at the next key.
+void text_relayout(void) {
+    xkb_compose_state_unref(compose);
+    xkb_state_unref(state);
+    xkb_keymap_unref(keymap);
+    compose = NULL;
+    state = NULL;
+    keymap = NULL;
+}
+
 bool text_environment(const char *assignment, size_t len) {
     char *kept = len && !assignment[len - 1] ? strdup(assignment) : NULL;
     return kept && !putenv(kept);

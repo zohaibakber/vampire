@@ -42,7 +42,7 @@ test "disks requests a tree, filters the live stick and recognizes existing part
         ]},
         {"path":"/dev/sdb","type":"disk","size":64000000000,"model":"Read Only","ro":true,"children":[]},
         {"path":"/dev/sdc","type":"disk","size":10000000000,"model":"Too Small","ro":false,"children":[]},
-        {"path":"/dev/nvme0n1","type":"disk","size":256060514304,"model":"  Main NVMe  ","ro":false,"children":[
+        {"path":"/dev/nvme0n1","type":"disk","size":256060514304,"model":"  Main NVMe  ","tran":"nvme","ro":false,"children":[
             {"path":"/dev/nvme0n1p1","type":"part","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","fstype":"vfat"},
             {"path":"/dev/nvme0n1p2","type":"part","parttype":null,"fstype":"ntfs"}
         ]},
@@ -53,6 +53,8 @@ test "disks requests a tree, filters the live stick and recognizes existing part
         assert found.len() == 2
         assert found[0].path == "/dev/nvme0n1"
         assert found[0].name == "Main NVMe"
+        assert found[0].make == .Nvme
+        assert found[1].make == .Ssd
         assert found[0].holds == .Windows
         assert found[0].beside
         assert found[1].path == "/dev/nvme1n1"

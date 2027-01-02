@@ -535,7 +535,12 @@ fn Ui.scroll(mut u: Ui, id: u64, area: Rect, total: i32, mut at: i32) needs { Ho
 }
 
 fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
-    u.typed_into(id, r, mut text, empty, false)
+    u.typed_into(id, r, mut text, empty, .Boxed)
+}
+
+// What is typed shows as dots and can't be copied out.
+fn Ui.secret_field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
+    u.typed_into(id, r, mut text, empty, .Secret)
 }
 
 // What a window filters or searches with. It is only marked as focused once something is typed in it, because it nearly
@@ -543,10 +548,29 @@ fn Ui.field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool need
 fn Ui.search_field(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str) -> bool needs { Host } {
     u.well(r, R_CONTROL)
     u.icon(Rect { x: r.x + 8, w: 16, ..r }, 15, u.theme().muted, .Search)
-    u.typed_into(id, Rect { x: r.x + 20, w: r.w - 20, ..r }, mut text, empty, true)
+    u.typed_into(id, Rect { x: r.x + 20, w: r.w - 20, ..r }, mut text, empty, .Bare)
 }
 
-priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, bare: bool) -> bool needs { Host } {
+@derive(Copy, Eq)
+priv enum Entry { Boxed, Bare, Secret }
+
+priv const DOT: str = "•"
+
+priv fn letters(text: str) -> u64 {
+    let n = 0u64
+    for _ in text.chars() { n += 1 }
+    n
+}
+priv fn hidden(text: str) -> str { DOT.repeat(letters(text)) }
+// Places in what is typed and in the dots that stand for it.
+priv fn hidden_at(text: str, at: u64) -> u64 { letters(text[0..at]) * DOT.len() }
+priv fn typed_at(text: str, at: u64) -> u64 {
+    let i = 0u64
+    for _ in 0..at / DOT.len() { i = following(text, i) }
+    i
+}
+
+priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, entry: Entry) -> bool needs { Host } {
     let t = u.theme()
     let had = u.focus == id
     let focused = u.reach(id, r)
@@ -557,29 +581,37 @@ priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, ba
     }
     u.caret = if focused { text.floor_char_boundary(std.num.min(u.caret, text.len())) } else { u.caret }
     u.anchor = if focused { text.floor_char_boundary(std.num.min(u.anchor, text.len())) } else { u.anchor }
-    let changed = focused && u.menu is .None && (u.kind == KEY_DOWN || u.kind == TEXT_INPUT) && u.edit(mut text)
+    let taking = u.mods & (CTRL | ALT | SUPER) == CTRL && (u.key == 'c' || u.key == 'x')
+    let changed = focused && u.menu is .None && !(entry == .Secret && taking) && (u.kind == KEY_DOWN || u.kind == TEXT_INPUT) && u.edit(mut text)
     let radius = std.num.min(R_CONTROL, r.h / 2)
     let c = u.s.canvas
-    if !bare {
+    if entry != .Bare {
         u.well(r, radius)
         if focused { u.focus_ring(inset(r, 3), radius - 3) }
     }
     let room = Rect { x: r.x + 11, y: r.y + 1, w: std.num.max(8, r.w - 22), h: r.h - 2 }
     if text.is_empty() { c.words(u.screen(room), t.muted, empty) }
+    let secret = entry == .Secret
+    let shown = if secret { hidden(text) } else { text.clone() }
     if !focused || !u.active {
-        if !text.is_empty() { c.words(u.screen(room), t.text, text) }
+        if !text.is_empty() { c.words(u.screen(room), t.text, shown) }
         return changed
     }
     let box = u.screen(room)
     let pointer = pixels(u.s.size, u.x)
-    let before = c.width_to(text, u.caret)
+    let caret = if secret { hidden_at(text, u.caret) } else { u.caret }
+    let before = c.width_to(shown, caret)
     let pre = u.preedit.clone()
     let pre_w = if pre.is_empty() { 0 } else { c.width(pre) }
     let left = box.x - std.num.max(0, before + pre_w - box.w + 2)
     if u.pressed && u.over(r) && had {
-        u.caret = c.caret_at(text, pointer - left)
+        let at = c.caret_at(shown, pointer - left)
+        u.caret = if secret { typed_at(text, at) } else { at }
         u.anchor = u.caret
-    } else if u.drag == id { u.caret = c.caret_at(text, pointer - left) }
+    } else if u.drag == id {
+        let at = c.caret_at(shown, pointer - left)
+        u.caret = if secret { typed_at(text, at) } else { at }
+    }
     if u.pressed && u.over(r) { u.drag = id }
     let outer = u.clip
     u.clip(Rect { x: room.x - 4, w: room.w + 8, ..room })
@@ -587,11 +619,12 @@ priv fn Ui.typed_into(mut u: Ui, id: u64, r: Rect, mut text: str, empty: str, ba
     let to = std.num.max(u.caret, u.anchor)
     let gap = c.px(5)
     if from != to {
-        let x = c.width_to(text, from)
-        Host.round_box(c.r, left + x, box.y + gap, c.width_to(text, to) - x, box.h - gap * 2, c.px(3), 0xFF000000 | t.tint(120))
+        let (start, end) = if secret { (hidden_at(text, from), hidden_at(text, to)) } else { (from, to) }
+        let x = c.width_to(shown, start)
+        Host.round_box(c.r, left + x, box.y + gap, c.width_to(shown, end) - x, box.h - gap * 2, c.px(3), 0xFF000000 | t.tint(120))
     }
-    if pre.is_empty() {
-        c.label(left, c.baseline(box), t.text, text)
+    if pre.is_empty() || secret {
+        c.label(left, c.baseline(box), t.text, shown)
     } else {
         c.label(left, c.baseline(box), t.text, text[0..u.caret].clone())
         c.label(left + before, c.baseline(box), t.text, pre)

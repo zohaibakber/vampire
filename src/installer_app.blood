@@ -1,0 +1,98 @@
+namespace vampire
+
+// The installer's window and its line to the system, which does the work as root.
+
+const INSTALLER_SOCKET: str = "/run/vampire-install.sock"
+// A wait with an end comes back when the line has news, and looks again after this long if the news was missed.
+priv const INSTALLER_WAIT_MS: i32 = 60_000
+
+// Takes what has come in, without waiting. Lines that are whole are heard, and the rest waits for its end.
+priv fn InstallerWindow.hear(mut app: InstallerWindow, line: std.os.Fd, mut waiting: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    let open = true
+    loop {
+        let got = std.sys.Net.recv_upto(line, mut waiting, 4096) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { open = false }
+                break
+            },
+        }
+        if got == 0 { open = false; break }
+    }
+    let news = false
+    while std.bytes.find_byte_opt(waiting.view_of(), '\n') is .Some(end) {
+        if parse_heard(std.text.from_utf8_lossy(waiting.view_of()[0..end])) is .Some(heard) { app.x.hear(move heard); news = true }
+        waiting.consume(end + 1)
+    }
+    if !open { app.cut_off() }
+    news || !open
+}
+
+priv fn InstallerWindow.cut_off(mut app: InstallerWindow) {
+    if app.x.stage != .Done && app.x.stage != .Failed { app.x.hear(.Trouble { step: "installer", reason: "the system stopped answering" }) }
+}
+
+priv fn restart() needs { std.sys.Process } {
+    let command = std.sys.command("systemctl")
+    command.args.push("reboot")
+    let _ = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => return }
+}
+
+fn install_app(args: Vec<str>) -> u8
+    needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net }
+{
+    let path = if args.len() > 1 { args[1].clone() } else { INSTALLER_SOCKET }
+    let fd = std.sys.Unix.connect(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("vampire install: this works when the computer was started from Vampire's USB stick")
+            return 1
+        },
+    }
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let .Some(u) = Ui.open("vampire-install", "Install Vampire", 1040, 660) else {
+        std.sys.Net.close(move fd) ?? ()
+        return 1
+    }
+    let _ = Host.fullscreen(u.win, true)
+    let app = InstallerWindow { x: Installer {
+        cities: parse_cities(std.sys.Fs.read_text("/usr/share/zoneinfo/zone.tab") ?? "", std.sys.Fs.read_text("/usr/share/zoneinfo/iso3166.tab") ?? "")
+        layouts: parse_evdev_lst(std.sys.Fs.read_text("/usr/share/X11/xkb/rules/evdev.lst") ?? "").layouts
+    }, wish: .Look }
+    let _ = Host.watch(fd.borrow().raw_fd())
+    u.focus = app.first_field()
+    u.wake = INSTALLER_WAIT_MS
+    let keyboard = std.sys.Env.var("XKB_DEFAULT_LAYOUT") ?? ""
+    let waiting = std.bytes.Bytes.new()
+    while u.next() {
+        if app.hear(fd, mut waiting) { u.refresh() }
+        app.draw(mut u)
+        u.end()
+        if app.x.xkb_layout() != keyboard {
+            keyboard = app.x.xkb_layout()
+            let _ = Host.environment("XKB_DEFAULT_LAYOUT=$keyboard\0")
+            Host.relayout()
+        }
+        match std.mem.replace(mut app.wish, .None) {
+            .None => {},
+            .Look => app.ask(fd, "{}"),
+            .Install => if app.x.answers() is .Some(plan) {
+                app.x.stage = .Copying
+                app.x.step = ""
+                app.x.percent = 0
+                app.ask(fd, plan)
+                u.refresh()
+            },
+            .Restart => restart(),
+            .Leave => break,
+        }
+    }
+    if app.map is .Some(m) { Host.free_texture(m.0) }
+    if app.still is .Some(s) { Host.free_texture(s.0) }
+    std.sys.Net.close(move fd) ?? ()
+    u.s.trim([])
+    u.close()
+    0
+}
+
+priv fn InstallerWindow.ask(mut app: InstallerWindow, line: std.os.Fd, text: str) needs { std.sys.Net } {
+    std.sys.Net.send(line, std.bytes.of_str("$text\n")) catch { std.sys.IoError { .. } => app.cut_off() }
+}

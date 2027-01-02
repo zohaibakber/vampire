@@ -44,6 +44,7 @@ extern service Host {
     fn paste() -> std.ffi.CStr = "text_paste"
     fn retitle(win: Window, @ptr title: [u8]) -> bool = "SDL_SetWindowTitle"
     fn minimum(win: Window, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
+    fn fullscreen(win: Window, on: bool) -> bool = "SDL_SetWindowFullscreen"
     fn destroy_window(win: Window) = "SDL_DestroyWindow"
     fn renderer(win: Window, name: Option<std.ffi.CStr>) -> Option<Renderer> = "SDL_CreateRenderer"
     fn destroy_renderer(r: Renderer) = "SDL_DestroyRenderer"
@@ -66,6 +67,7 @@ extern service Host {
     fn typed(code: u32, down: bool) -> std.ffi.CStr = "text_key"
     fn caps() -> bool = "text_caps"
     fn forget_keys() = "text_reset"
+    fn relayout() = "text_relayout"
 
     fn picture(data: [u8], w: i32, h: i32, turn: u32) -> Option<Surface> = "picture_decode"
     fn free_picture(s: Surface) = "SDL_DestroySurface"

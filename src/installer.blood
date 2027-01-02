@@ -16,9 +16,12 @@ fn Stage.place(s: Stage) -> Option<u64> { STAGES.find_index({ each => each == s 
 @derive(Copy, Eq, Show, std.Json)
 enum Holds { Nothing, Windows, Linux, Files }
 
+@derive(Copy, Eq, Show, std.Json)
+enum Make { Ssd, Nvme, Spinning, Usb }
+
 // A disk as `vampire-system installer` tells of it.
 @derive(Eq, Show, std.Json)
-struct Drive { path: str, name: str, bytes: u64, holds: Holds, free: u64, beside: bool }
+struct Drive { path: str, name: str, make: Make, bytes: u64, holds: Holds, free: u64, beside: bool }
 
 // How Vampire takes its room on a disk.
 @derive(Copy, Eq, Show)
@@ -71,13 +74,20 @@ struct Installer {
 }
 
 // What keyboards are usually sold with in a country. Everywhere else it is the American one.
-priv const KEYBOARDS: [(str, str); 32] = [
-    ("Austria", "de"), ("Belgium", "be"), ("Brazil", "br"), ("Bulgaria", "bg"), ("Croatia", "hr"), ("Czech Republic", "cz"),
-    ("Denmark", "dk"), ("Estonia", "ee"), ("Finland", "fi"), ("France", "fr"), ("Germany", "de"), ("Greece", "gr"),
-    ("Hungary", "hu"), ("Iceland", "is"), ("Ireland", "ie"), ("Israel", "il"), ("Italy", "it"), ("Japan", "jp"),
+priv const KEYBOARDS: [(str, str); 27] = [
+    ("Austria", "de"), ("Belgium", "be"), ("Brazil", "br"), ("Croatia", "hr"), ("Czech Republic", "cz"),
+    ("Denmark", "dk"), ("Estonia", "ee"), ("Finland", "fi"), ("France", "fr"), ("Germany", "de"), 
+    ("Hungary", "hu"), ("Iceland", "is"), ("Ireland", "ie"), ("Italy", "it"), ("Japan", "jp"),
     ("Latvia", "lv"), ("Lithuania", "lt"), ("Mexico", "latam"), ("Norway", "no"), ("Portugal", "pt"), ("Romania", "ro"),
-    ("Russia", "ru"), ("Serbia", "rs"), ("Slovakia", "sk"), ("Slovenia", "si"), ("Spain", "es"), ("Sweden", "se"),
+    ("Slovakia", "sk"), ("Slovenia", "si"), ("Spain", "es"), ("Sweden", "se"),
     ("Turkey", "tr"), ("Britain (UK)", "gb"),
+]
+
+// Keyboards without the letters a to z. Names, passwords and commands need those, so these come second to the American one
+// and Alt with Shift goes from one to the other.
+priv const OTHER_SCRIPTS: [str; 31] = [
+    "af", "am", "ara", "bd", "bg", "bt", "by", "et", "ge", "gr", "il", "in", "iq", "ir", "kg", "kh", "kz", "la", "lk", "ma", "mk",
+    "mm", "mn", "mv", "np", "pk", "rs", "ru", "th", "tj", "ua",
 ]
 
 fn usual_keyboard(country: str) -> str {
@@ -96,6 +106,12 @@ fn Installer.choose_layout(mut x: Installer, at: u64) {
     if at >= x.layouts.len() { return }
     x.layout = x.layouts[at].code.clone()
     x.own_layout = true
+}
+
+// As the keyboard's own settings have it. What is typed in the installer goes by it too, so that the password is the same later.
+fn Installer.xkb_layout(x: Installer) -> str {
+    for code in OTHER_SCRIPTS { if code == x.layout { return "us,$code" } }
+    x.layout.clone()
 }
 
 fn Installer.layout_name(x: Installer) -> str {
@@ -213,7 +229,7 @@ fn Installer.answers(x: Installer) -> Option<str> {
     let .Some(city) = x.city else { return .None }
     .Some(std.json.encode(Asked { install: .Some(Answers {
         disk: d.path, beside: way == .Beside, locked: x.locked, name: x.name.trim(), account: x.account.clone()
-        password: x.password.clone(), host: x.host.clone(), zone: x.cities[city].zone.clone(), layout: x.layout.clone()
+        password: x.password.clone(), host: x.host.clone(), zone: x.cities[city].zone.clone(), layout: x.xkb_layout()
     }) }))
 }
 

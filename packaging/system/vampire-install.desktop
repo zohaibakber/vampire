@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Install Vampire
+Comment=Put Vampire on this computer's disk
+Exec=vampire install
+Icon=drive-harddisk
+Terminal=false
+Type=Application
+Categories=System;
+StartupWMClass=vampire-install

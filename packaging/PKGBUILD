@@ -6,7 +6,7 @@ pkgdesc='A Wayland desktop with its own compositor, shell and greeter'
 arch=(x86_64)
 url='https://github.com/zohaibakber/vampire'
 license=('custom:unreleased')
-depends=(cairo dbus fontconfig glib2 glibc greetd libdrm libinput libjpeg-turbo librsvg libwebp libxcb
+depends=(cairo dbus fontconfig glib2 glibc greetd hicolor-icon-theme libdrm libinput libjpeg-turbo librsvg libwebp libxcb
          libxkbcommon mesa noto-fonts pam sdl3 sdl3_ttf switchblade systemd systemd-libs wayland xdg-desktop-portal)
 makedepends=(blood clang git wayland-protocols)
 optdepends=('xorg-xwayland: X11 apps' 'foot: terminal' 'xdg-desktop-portal-gtk: file chooser')

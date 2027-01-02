@@ -26,7 +26,7 @@ jobs:
           pacman -Syu --needed --noconfirm clang git wayland wayland-protocols \
             sdl3 sdl3_ttf libxkbcommon libxcb libinput systemd-libs pam fontconfig \
             libdrm mesa libglvnd libjpeg-turbo libwebp ttf-dejavu cairo librsvg curl harfbuzz libpng vulkan-icd-loader \
-            dbus python-dbus python-gobject xorg-server-xvfb xorg-xwininfo libxtst vulkan-swrast imagemagick
+            dbus python-dbus python-gobject hicolor-icon-theme xorg-server-xvfb xorg-xwininfo libxtst vulkan-swrast imagemagick
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

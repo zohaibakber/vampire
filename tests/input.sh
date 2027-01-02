@@ -43,6 +43,7 @@ await() {
         sleep 0.02
     done
     echo "FAIL: timed out waiting for $what" >&2
+    [[ $1 != is_pixel ]] || for x in {-16..16..4}; do echo "$(($2 + x)),$3 is $(pixel $(($2 + x)) "$3")" >&2; done
     exit 1
 }
 has() { grep -Eqx -- "$2" "$tmp/$1.log" 2>/dev/null; }

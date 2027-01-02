@@ -103,7 +103,7 @@ start() {
 start one
 xp=$(pgrep -P "$server" -x Xwayland)
 await 'X window' is_pixel 20 100 '#00A000'
-await 'the installed icon for the X11 class' is_pixel 179 12 '#A234E0'
+await 'the installed icon for the X11 class' is_pixel 228 12 '#A234E0'
 await 'focus on the first window' has one focus
 "$tmp/xtest" key a
 await keyboard has one 'key 38'

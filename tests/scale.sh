@@ -213,18 +213,18 @@ print("PASS: GTK4 at 150%")
 PY
 fi
 
-selected() { color "$1" "$2" 282829; }
+selected() { color "$1" "$2" 353539; }
 SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings_pid=$!
 pids+=("$settings_pid")
-await selected 30 150
+await selected 40 160
 settings 2
-await selected 36 190
-if selected 36 262; then exit 1; fi
-"$tmp/dnd" down 60 262
+await selected 40 112
+if selected 40 178; then exit 1; fi
+"$tmp/dnd" down 60 156
 "$tmp/dnd" up
-await selected 36 262
-if selected 36 190; then exit 1; fi
+await selected 40 178
+if selected 40 112; then exit 1; fi
 kill "$settings_pid"
 wait "$settings_pid" || true
 echo 'PASS: Settings repainted at native density.'

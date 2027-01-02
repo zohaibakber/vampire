@@ -100,7 +100,7 @@ fn Look.dress(mut s: Look, cfg: Config) -> bool needs { Host, std.sys.Fs } {
     true
 }
 
-fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host } {
+fn Look.fit(mut s: Look, w: i32, h: i32) needs { Host, std.tasks.Tasks } {
     if s.wallpaper != FOLDS { return }
     for sheet in s.sheets {
         if sheet.0 == w && sheet.1 == h {

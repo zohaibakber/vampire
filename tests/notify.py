@@ -188,11 +188,12 @@ def main():
     POP = (680, 52, 352, 120)
     # The date, time and available devices move the bell along the status bar.
     STATUS = (600, 13, 400, 2)
-    ACCENT = bytes((0xFF, 0x94, 0x4C))
+    ACCENT = bytes((0xF5, 0xBE, 0xA9))
 
     def unread_dot():
         data = region(*STATUS)
-        return any(data[i:i + 3] == ACCENT for i in range(0, len(data), 3))
+        # Samples lie four pixels apart, so one may fall on the dot's soft edge.
+        return any(max(abs(data[i + k] - ACCENT[k]) for k in range(3)) < 16 for i in range(0, len(data), 3))
 
     pump(0.25)
     base_pop = region(*POP)
@@ -236,7 +237,7 @@ def main():
     action_events.clear()
     act_id = notify(summary="Msg", body="tap reply", actions=["default", "Open", "reply", "Reply"], timeout=0)
     wait_for(lambda: region(*POP) != base_pop, "action card visible")
-    click(800, 124, button=1)
+    click(765, 120, button=1)
     wait_for(lambda: (act_id, "reply") in action_events and (act_id, 2) in closed_events, "action button signal")
 
     action_events.clear()

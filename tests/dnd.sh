@@ -399,9 +399,9 @@ await 'touch drag received intact' has t2 'dnd_received text/plain touch-drag-ok
 await 'touch drag finished' has dst2 'src_finished'
 
 leaves=$(count dst2 'kbd leave') enters=$(count dst2 'kbd enter')
-touch_cmd 'down 50 0.021 0.027'
-touch_cmd 'up 50 0.021 0.027'
-await 'touch on Apps button stole focus' seen dst2 'kbd leave' $((leaves + 1))
+touch_cmd 'down 50 0.971 0.027'
+touch_cmd 'up 50 0.971 0.027'
+await 'touch on the clock to open the power menu' seen dst2 'kbd leave' $((leaves + 1))
 touch_cmd 'down 51 0.01 0.15'
 touch_cmd 'up 51 0.01 0.15'
 await 'touch outside dismissed overlay' seen dst2 'kbd enter' $((enters + 1))
@@ -415,12 +415,12 @@ await 'close focused tile' has t2 'closed'
 WAYLAND_DISPLAY=$socket SDL_VIDEO_DRIVER=wayland "${VAMPIRE:-$root/vampire}" settings 2>"$tmp/settings.log" &
 settings=$!
 pids+=("$settings")
-await 'Settings on its first page' is_pixel 540 114 '#282829'
-! is_pixel 540 150 '#282829' || { echo 'FAIL: two pages marked' >&2; exit 1; }
-touch_cmd 'down 60 0.533 0.227'
-touch_cmd 'up 60 0.533 0.227'
-await 'a tap turning the page' is_pixel 540 150 '#282829'
-! is_pixel 540 114 '#282829' || { echo 'FAIL: the old page stayed marked' >&2; exit 1; }
+await 'Settings on its first page' is_pixel 540 74 '#353539'
+! is_pixel 540 107 '#353539' || { echo 'FAIL: two pages marked' >&2; exit 1; }
+touch_cmd 'down 60 0.521 0.147'
+touch_cmd 'up 60 0.521 0.147'
+await 'a tap turning the page' is_pixel 540 107 '#353539'
+! is_pixel 540 74 '#353539' || { echo 'FAIL: the old page stayed marked' >&2; exit 1; }
 kill "$settings"
 
 touch_cmd detach

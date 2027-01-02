@@ -1,39 +1,44 @@
 # Vampire design language
 
-Vampire is a tiling desktop you drive from the keyboard. It looks like one dark sheet with a lamp behind it: near-black
-surfaces, quiet type, one line of light on whatever you are using.
+Vampire is a tiling desktop you drive from the keyboard. It looks like a dark room with one lamp: near-black surfaces, quiet
+type, and light only on what you are using.
 
-The look grew out of [Switchblade](https://anoma.ly/switchblade/), the launcher bundled with Vampire. Every Vampire surface is
-built the way that panel is: something to type into, rows, and a foot that says what the keys do. The manners come from
-macOS. Neither is copied. Vampire has no Dock, no title bars and no window buttons, and it draws its own icons and wallpaper.
+The manners come from macOS and the first look grew out of [Switchblade](https://anoma.ly/switchblade/), the launcher bundled
+with Vampire. Neither is copied. Vampire has no Dock, no title bars and no window buttons, and it draws its own icons, mark
+and wallpaper.
 
 ## Five rules
 
-1. **Type first.** Open a surface and start typing. The big line at the top filters, finds or goes there.
-2. **One row, one foot.** Lists use the same row everywhere. The foot names the main act and its key, so nobody has to
-   remember them.
-3. **The accent is a pointer.** It marks where you type, what is chosen among equals, what is on, and what is unread.
-   It never fills a surface or a button.
-4. **Light, not lines.** Depth comes from shade, a lit edge and a soft shadow. A line only separates rows and columns.
+1. **Layers, not outlines.** Every surface has a place in depth, and its tone says which: canvas, far tile, tile, tray, float.
+   An edge is lit from above, as an object's would be, and never drawn all round in one colour.
+2. **Controls are made of something.** What you press or have chosen is a key that stands up. What slides or takes typing is a
+   well cut in. Nothing is a tinted rectangle.
+3. **One thing per screen that matters.** The battery's day, the small desktop in Settings, the clock on the lock screen. The
+   rest steps back.
+4. **The accent is a pointer.** It marks the caret, the keyboard's place among controls and what is unread. What is on or
+   filled is ink: nearly white on dark, nearly black on light. Red belongs to the one lined fold in the wallpaper.
 5. **Never a spinner.** The old view stays until the new one is ready. A long wait is said in words, with how far it is.
 
 ## Type
 
-[Inter](https://github.com/rsms/inter) in Regular, Medium and SemiBold, with Inter Display for the lock clock and the battery
-figure. It is built into the program, under the SIL Open Font License.
+[Inter](https://github.com/rsms/inter) in Regular, Medium and SemiBold, with Inter Display SemiBold for page titles and large
+figures. It is built into the program, under the SIL Open Font License.
 
 | Role | Size | Weight | For |
 |---|---|---|---|
-| Typed | 18.5 | Regular | The line at the top of a surface, questions in dialogs |
-| Title | 14.5 | SemiBold | Page and card titles |
+| Clock | 138 | SemiBold, Display | Lock and login |
+| Sum | 44 | SemiBold, Display | Calculator |
+| Figure | 30 | SemiBold, Display | Battery |
+| Page | 21 | SemiBold, Display | Titles of pages, panels and dialogs, the date on the lock screen |
+| Typed | 17 | Regular | Calculator keys |
+| Title | 13.5 | SemiBold | The open app, the time, headings in a tile |
 | Text | 13.5 | Regular | Rows and everything else |
-| Label | 12.5 | Medium | The bar, the foot, chips, headings of groups, counts |
-| Small | 12 | Regular | Values, details, help |
-| Key | 11 | Medium | Keycaps |
-| Clock | 124 | Medium, Display | Lock and login |
-| Figure | 52 | Light, Display | Battery |
+| Label | 13 | Medium | What stands beside text: values, the document, the date |
+| Small | 12 | Regular | Help and details |
+| Key | 10.5 | Medium | Keycaps |
 
-Sizes are in design units. At a text size of 14, one unit is one pixel, and everything scales with that one setting.
+Sizes are in design units. At a text size of 14, one unit is one pixel, and everything scales with that one setting. Figures
+in large type sit closer together than words, and large type stands on an edge by its ink, not by its box.
 
 ## Colour
 
@@ -41,41 +46,54 @@ Seven colours make a theme and the rest are mixed from them (`src/style.blood`),
 
 | Token | Dark | Light |
 |---|---|---|
-| `background` | `#0F0F10` | `#FCFCFD` |
-| `surface` | `#1A1A1B` | `#FFFFFF` |
-| `raised` | `#272728` | `#EDEDF0` |
-| `line` | `#222223` | `#E9E9EB` |
-| `text` | `#E8E8EA` | `#1D1D20` |
-| `muted` | `#8E8E93` | `#6E6E74` |
-| `accent` | `#4C94FF` | `#1A73E8` |
+| `background` | `#131314` | `#FAFAFB` |
+| `surface` | `#1E1E20` | `#FCFCFD` |
+| `raised` | `#343438` | `#FFFFFF` |
+| `line` | `#2A2A2D` | `#E4E4E8` |
+| `text` | `#F1F1F3` | `#17171A` |
+| `muted` | `#98989F` | `#66666E` |
+| `accent` | `#A9BEF5` | `#3F5FC4` |
 
-- The chosen row is the background leaned 12% towards the text in dark, 9% in light. A row under the pointer is a third as strong,
-  so the two are never taken for each other.
-- A window without the keyboard steps back: its ground is a shade darker in dark, a shade greyer in light.
+From back to front: **canvas** under everything and under lists that choose what a window shows, **far** for a tile without the
+keyboard, **background** for the tile with it, **tray** for rows that belong together, **surface** for what floats, **raised**
+for a key. In dark each is lighter than the one behind it. In light the same order runs up to white.
+
 - Accents: blue, violet, pink, orange, green and graphite. Each has a deeper partner for light mode. Any other colour can be
   set in `vampire.toml`.
 - What stands in the middle of the screen dims the rest: 34% in dark, 22% in light. Panels that hang from the bar don't dim.
 - Red, amber and green ink are only for words that report trouble, a warning or success.
 
-Settings written for the six colour themes Vampire once had still load. A shipped palette becomes today's dark or light, and
-colours of your own are kept.
+Settings written for any look Vampire had before still load. A shipped palette becomes today's dark or light, and colours of
+your own are kept.
 
 ## Shape and space
 
 | Thing | Radius | | Measure | Units |
 |---|---|---|---|---|
-| Panel | 22 | | Bar | 36 |
-| Card, lock field | 18 | | Header with the typed line | 56 |
-| Window | 16 | | Foot | 44 |
-| Row | 12 | | Row | 36, 40 in panels |
-| Control | 8 | | Edge to row | 12 |
-| Keycap | 5 | | Edge to words | 19 |
+| Panel, dialog | 18 | | Bar | 34 |
+| Notification | 16 | | Gap between tiles | 8 |
+| Tile | 12 | | Panel header | 52 |
+| Tray, well in a panel | 11 | | Row in a list | 36 |
+| Key, field, bar button | 8 | | Row in a tray | 46 |
+| Keycap | 5 | | Edge to row, edge to words | 8, 18 |
 
 Bigger things are rounder, and a corner inside another is tighter than the one around it. Words, icons and values share one
-left and one right edge in a surface.
+left and one right edge in a surface. Every slider on a page begins and ends at the same place.
 
-Every surface has a hairline edge that is brightest at the top. The window in use has a stronger one and a deeper shadow.
-That, and nothing in the accent, is how you see where the keyboard is.
+## Materials
+
+`src/style.blood` has one function for each, and everything on screen is made of these.
+
+| Material | What it is |
+|---|---|
+| `key` | A step lighter at the top, a lit top edge, a short shadow. Chosen, held or ready to press |
+| `well` | Darker than its ground, shaded at the top, light on the lower edge. Slides, fields, lists of choices |
+| `tray` | One tone up with a hairline. Rows that belong together |
+| `floating`, `card` | Opaque, two shadows, a lit top edge. Panels, dialogs, notifications, levels |
+| `primary` | Solid ink. The one act a dialog is about |
+
+The tile in use has a brighter top edge and a deeper shadow, and the others sit a shade back. That, and nothing in the accent,
+is how you see where the keyboard is.
 
 ## Motion
 
@@ -91,28 +109,37 @@ shows the answer. **Reduce motion** turns all of it off.
 
 ## The parts
 
-**Bar.** Words and icons on the wallpaper, with no ground of its own. The mark, the workspaces, the focused app's icon and name.
-The icon comes from the app's desktop entry. If it can't be loaded, use a picture of the app's kind or its initials.
-Press the name to fill the screen with the window, or the cross beside it to close it. On the right are notifications,
-Bluetooth, network, brightness, sound, battery, date and time. What the computer doesn't have isn't there.
+**Wallpaper.** A black cape falling in pleats, lit from the upper left, with one fold turned to its red lining. In light it is
+the same cloth in bone. It is worked out once for each screen size, on every core of the processor, so showing it is one copy.
 
-**Tiles.** Windows tile with a gap of 8. The program gets the whole tile, cut to its corners.
+**Bar.** On the wallpaper, with a shade behind it so words read. The mark opens Switchblade. Each desktop is a map of its
+tiles, the one in use brightest. Then the focused app's icon and name, and what is open in it. The icon comes from the app's
+desktop entry. If it can't be loaded, use a picture of the app's kind or its initials. Press the name to fill the screen with
+the window, or the cross beside it to close it. On the right are notifications, Bluetooth, network, brightness, sound, battery,
+date and time. The battery's figure stands close to the battery and away from the speaker, so nobody reads it as the volume.
+What the computer doesn't have isn't there.
 
-**Launcher.** The mark on the bar opens Switchblade. The file shortcut opens its Search Files view.
+**Quick panel.** The battery: its figure, the time left and until when, and the day drawn as a line with the rest of it dashed.
+Only the minute and the percentage are kept, for one day, in `~/.local/state/vampire/battery`. Then brightness and volume as
+keys in wells, the outputs, a key for each radio and for alerts, and lock, sleep and shut down. On a small screen with large
+text the later parts give way first.
 
-**Panels.** 360 wide, under the bar's right end: sound, brightness and battery in one, network, Bluetooth, notifications.
+**Lists in panels.** Network, Bluetooth, notifications and power share one row. The chosen row is a key. What can be on or off
+has a switch.
 
-**Quick panel.** The battery's figure with what the computer itself reports: time left, charging, capacity against new. When
-the battery is full there is no time to give, so none is shown. Then a slider for brightness, one for volume, and the outputs.
+**Notifications.** One card shows, the newest. Those before it peep out from behind it and come forward as it leaves. Opening
+the list puts them away.
 
-**Notifications.** The app's icon, a title, one line, up to two acts. Opening the list puts the cards away.
+**Dialogs.** The title is the question. The act is named for what it does, and it is the only solid thing there.
 
-**Dialogs.** The title is the question. The act is named for what it does.
+**Lock and login.** The date, the time and one field, at the lower left, on one edge. The wallpaper has the rest.
 
-**Lock and login.** The time, the date, one field. Nothing else is on the screen.
+**Settings.** The page's name is the title, and the bar says which page is open. Appearance, Windows and Top bar open on a small
+desktop drawn from the settings as they stand, so a change shows at once. A mark under a slider shows where it usually stands.
+Lists open in place of the page and filter as you type. Every change is saved at once and can be undone.
 
-**Settings.** Type to find a setting. Lists open in place of the page and filter as you type. Every change is saved at once and
-can be undone.
+**System Monitor.** The processor's last minutes as a line, memory shared out among what holds the most, disk and network in
+words, and the busiest apps. A browser's helpers count as the browser.
 
 ## Words
 
@@ -123,12 +150,12 @@ message says what happened and what to do next. Keys are shown as they are print
 
 Checked on 31 December 2026, when macOS 27.3.1 was current.
 
-- **Windows of one shape.** macOS 27 gave every window the same, smaller corner. Vampire uses 16 for every tile.
+- **Windows of one shape.** macOS 27 gave every window the same, smaller corner. Vampire uses 12 for every tile.
 - **Calmer glass.** Apple made its glass more opaque, so that what lies on it reads better. Vampire's surfaces are solid. Nothing is
   blurred live, which a small laptop would pay for on every frame.
 - **A clearer active window.** Vampire marks it with light and shade.
 - **Fewer icons in menus.** Vampire's menus have words and keys.
-- **Even toolbars and sidebars that reach the edge.** Vampire's header, columns and foot run edge to edge.
+- **Even toolbars and sidebars that reach the edge.** Vampire's list of pages runs edge to edge.
 
 Left out on purpose: the Dock, window buttons, floating windows, glass, and tinted icons.
 

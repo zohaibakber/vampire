@@ -41,7 +41,7 @@ fn wallpaper_name(path: str) -> str {
 }
 
 // The cape, the last picture of one's own, and the door to all the others.
-priv fn SettingsApp.draw_wallpaper_row(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+priv fn SettingsApp.draw_wallpaper_row(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, std.tasks.Tasks } {
     let t = u.theme()
     let at = key("theme", "wallpaper")
     let .Some(r) = app.line(mut u, mut c, "Wallpaper", at, 1220) else { return }
@@ -73,7 +73,7 @@ priv fn wallpaper_button(mut u: Ui, id: u64, b: Rect, picture: Option<Texture>, 
     u.activated(focused, b) && !chosen
 }
 
-fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, std.tasks.Tasks } {
     app.draw_preview(mut u, mut c, wants)
     app.open_tray(u, mut c)
     if app.line(mut u, mut c, "Look", key("theme", "appearance"), 990) is .Some(r) {
@@ -106,7 +106,7 @@ fn SettingsApp.draw_appearance(mut app: SettingsApp, mut u: Ui, mut c: Column, w
 }
 
 // Every wallpaper as a picture of itself.
-fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, std.tasks.Tasks } {
     let t = u.theme()
     let at = key("theme", "wallpaper")
     let q = std.text.lower(app.search.trim())
@@ -159,7 +159,7 @@ fn SettingsApp.draw_wallpapers(mut app: SettingsApp, mut u: Ui, mut c: Column, w
     if picked is .Some(path) { app.change_text(at, path) }
 }
 
-fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, std.tasks.Tasks } {
     app.draw_preview(mut u, mut c, wants)
     let base = app.base_cfg.clone()
     app.open_tray(u, mut c)
@@ -169,7 +169,7 @@ fn SettingsApp.draw_windows(mut app: SettingsApp, mut u: Ui, mut c: Column, want
     app.shut_tray(mut u, mut c)
 }
 
-fn SettingsApp.draw_bar(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host } {
+fn SettingsApp.draw_bar(mut app: SettingsApp, mut u: Ui, mut c: Column, wants: std.sync.Channel<str>) needs { Host, std.tasks.Tasks } {
     app.draw_preview(mut u, mut c, wants)
     app.open_tray(u, mut c)
     app.toggle_row(mut u, mut c, "Show the top bar", key("panel", "show"), 2300, app.cfg.bar)
